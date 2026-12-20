@@ -67,6 +67,8 @@ pub struct Engine {
     global: Arc<RateLimiter>,
     /// Gelerntes Verbindungslimit pro Host.
     hosts: Arc<Mutex<HashMap<String, usize>>>,
+    /// Nur fuer Tests: So viele Bytes passen noch auf die Platte.
+    room: Arc<AtomicU64>,
 }
 
 /// Teildatei zu einem Ziel: Endung angehaengt, damit `a.zip` und `a.rar` sich nicht treffen.
@@ -136,7 +138,14 @@ impl Engine {
             cfg: Mutex::new(cfg),
             global: Arc::new(RateLimiter::unlimited()),
             hosts: Default::default(),
+            room: Arc::new(AtomicU64::new(u64::MAX)),
         })
+    }
+
+    /// Tut so, als waere die Platte nach `bytes` voll (nur Tests).
+    #[doc(hidden)]
+    pub fn set_room(&self, bytes: u64) {
+        self.room.store(bytes, Ordering::SeqCst);
     }
 
     pub fn client(&self) -> reqwest::Client {
@@ -338,6 +347,7 @@ impl Engine {
             global: self.global.clone(),
             host,
             hosts: self.hosts.clone(),
+            room: self.room.clone(),
         });
 
         let task = {
@@ -431,6 +441,7 @@ struct Shared {
     global: Arc<RateLimiter>,
     host: String,
     hosts: Arc<Mutex<HashMap<String, usize>>>,
+    room: Arc<AtomicU64>,
 }
 
 impl Known {
@@ -441,6 +452,15 @@ impl Known {
 }
 
 impl Shared {
+    async fn write(&self, off: u64, data: Vec<u8>) -> std::io::Result<()> {
+        let n = data.len() as u64;
+        let left = |room: u64| if room == u64::MAX { Some(room) } else { room.checked_sub(n) };
+        if self.room.fetch_update(Ordering::SeqCst, Ordering::SeqCst, left).is_err() {
+            return Err(std::io::ErrorKind::StorageFull.into());
+        }
+        write_at(self.file.clone(), off, data).await
+    }
+
     /// Wartet hoechstens `read_timeout` auf den Antwortkopf.
     async fn send(&self, rq: reqwest::RequestBuilder) -> Result<reqwest::Response> {
         tokio::select! {
@@ -659,11 +679,15 @@ async fn run_ranged(sh: Arc<Shared>, conns: usize) -> Result<()> {
         let sh = sh.clone();
         set.spawn(worker(sh));
     }
-    let mut last_err = None;
+    let (mut last_err, mut full) = (None, false);
     while let Some(r) = set.join_next().await {
         match r {
             Ok(Ok(())) => {}
-            Ok(Err(e)) => last_err = Some(e),
+            Ok(Err(e)) if !full => {
+                full = e.is_disk_full();
+                last_err = Some(e);
+            }
+            Ok(Err(_)) => {}
             Err(e) => last_err = Some(Error::Io(std::io::Error::other(e))),
         }
     }
@@ -674,7 +698,7 @@ async fn run_ranged(sh: Arc<Shared>, conns: usize) -> Result<()> {
     if sh.fatal.load(Ordering::SeqCst) {
         return Err(Error::Changed);
     }
-    if sh.cancel.is_cancelled() {
+    if sh.cancel.is_cancelled() && !full {
         return Err(Error::Cancelled);
     }
     Err(last_err.unwrap_or(Error::Incomplete))
@@ -721,6 +745,10 @@ async fn worker(sh: Arc<Shared>) -> Result<()> {
                 if matches!(e, Error::Changed) {
                     sh.fatal.store(true, Ordering::SeqCst);
                     sh.cancel.cancel();
+                    return Err(e);
+                }
+                if e.is_disk_full() {
+                    sh.cancel.cancel(); // die anderen Verbindungen scheitern genauso
                     return Err(e);
                 }
                 if e.is_throttle() {
@@ -777,7 +805,7 @@ fn write_all_at(f: &File, mut buf: &[u8], mut off: u64) -> std::io::Result<()> {
 /// bis Minuten volle Last, in denen sich der Prozess nicht beenden laesst. Kennt das Laufwerk
 /// das nicht (FAT), bleibt es beim alten Verhalten.
 #[cfg(windows)]
-fn mark_sparse(f: &File) {
+pub fn mark_sparse(f: &File) {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE};
     let mut n = 0;
@@ -788,7 +816,7 @@ fn mark_sparse(f: &File) {
 }
 
 #[cfg(not(windows))]
-fn mark_sparse(_: &File) {}
+pub fn mark_sparse(_: &File) {}
 
 #[cfg(unix)]
 fn write_all_at(f: &File, buf: &[u8], off: u64) -> std::io::Result<()> {
@@ -870,7 +898,7 @@ async fn fetch(sh: &Arc<Shared>, job: Job) -> Result<()> {
         if buf.len() >= BUF || at_end || (!buf.is_empty() && last_flush.elapsed() >= FLUSH_EVERY) {
             last_flush = tokio::time::Instant::now();
             let data = std::mem::replace(&mut buf, Vec::with_capacity(BUF));
-            if let Err(e) = write_at(sh.file.clone(), buf_off, data).await {
+            if let Err(e) = sh.write(buf_off, data).await {
                 break Err(e.into());
             }
             sh.plan.lock().unwrap().commit(job.id, cursor);
@@ -882,7 +910,7 @@ async fn fetch(sh: &Arc<Shared>, job: Job) -> Result<()> {
     };
 
     if !buf.is_empty() {
-        write_at(sh.file.clone(), buf_off, buf).await?;
+        sh.write(buf_off, buf).await?;
         sh.plan.lock().unwrap().commit(job.id, cursor);
     }
     res?;
@@ -901,6 +929,7 @@ async fn run_single(sh: Arc<Shared>) -> Result<()> {
         match single_attempt(&sh).await {
             Ok(()) => return Ok(()),
             Err(e @ (Error::Cancelled | Error::Changed | Error::WrongSize)) => return Err(e),
+            Err(e) if e.is_disk_full() => return Err(e),
             Err(e) => {
                 // Zweimal sauber beendet und beide Male gleich viel zu wenig: kein Netzfehler
                 let got = matches!(e, Error::Incomplete).then(|| sh.single_done.load(Ordering::Relaxed));
@@ -962,14 +991,14 @@ async fn single_attempt(sh: &Arc<Shared>) -> Result<()> {
         buf.extend_from_slice(&chunk);
         if buf.len() >= BUF {
             let len = buf.len() as u64;
-            write_at(sh.file.clone(), off, std::mem::replace(&mut buf, Vec::with_capacity(BUF))).await?;
+            sh.write(off, std::mem::replace(&mut buf, Vec::with_capacity(BUF))).await?;
             off += len;
             sh.single_done.store(off, Ordering::Relaxed);
         }
     }
     let len = buf.len() as u64;
     if len > 0 {
-        write_at(sh.file.clone(), off, buf).await?;
+        sh.write(off, buf).await?;
         off += len;
     }
     sh.single_done.store(off, Ordering::Relaxed);

@@ -18,6 +18,9 @@
   const wholeArchive = $derived(it ? archivePick(archiveParts(it, dl.visible).length, archiveParts(it, dl.items).length) : null);
   const live = $derived(it ? dl.live[it.id] : undefined);
   const reaction = $derived(it ? dl.reaction(it.id) : null);
+  const missing = $derived(!!it && dl.files.isMissing(it));
+  const moving = $derived(!!it && dl.files.isMoving(it.id));
+  const marked = $derived(dl.markedItems.map((i) => i.id));
   const locked = $derived(!!it && !!dl.pending[it.id]);
   const spd = $derived(it?.state === "running" ? (live?.speed ?? 0) : 0);
 
@@ -98,6 +101,11 @@
       </dl>
       <div class="buttons">
         <button class="btn" disabled={dl.bulk !== null} title={tr("Alle ausgewählten von vorn laden")} onclick={() => dl.requestReload(dl.markedItems.map((i) => i.id))}><Icon name="retry" />{tr("Neu laden")}</button>
+        {#if marked.some((id) => dl.files.isMoving(id))}
+          <button class="btn" onclick={() => dl.files.cancel(marked)}>{tr("Verschieben abbrechen")}</button>
+        {:else if !dl.markedItems.every((i) => dl.files.isMissing(i))}
+          <button class="btn" title={tr("Dateien aller ausgewählten in einen anderen Ordner verschieben")} onclick={() => dl.files.askMove(marked)}><Icon name="folder" />{tr("Verschieben nach …")}</button>
+        {/if}
       </div>
     {:else if it}
       <div class="head">
@@ -105,7 +113,7 @@
         <div class="title">
           <div class="name">{it.filename}</div>
           <div class="state {it.state}" aria-live="polite">{
-            reaction ?? tr(STATE_LABEL[it.state])
+            reaction ?? tr(missing ? "Datei nicht mehr da" : STATE_LABEL[it.state])
           }</div>
         </div>
         <button class="icon-btn" aria-label={tr("Schließen")} onclick={() => (dl.selected = null)}><Icon name="close" /></button>
@@ -154,16 +162,22 @@
           <button class="btn" disabled={locked} onclick={() => dl.pause(it.id)}><Icon name="pause" />{tr("Pausieren")}</button>
         {:else if it.state !== "done"}
           <button class="btn primary" disabled={locked} onclick={() => dl.resume(it.id)}><Icon name={it.state === "failed" ? "retry" : "play"} />{tr(it.state === "failed" ? "Erneut" : "Fortsetzen")}</button>
-        {:else}
+        {:else if !missing}
           <button class="btn primary" onclick={() => dl.openFile(it.id)}><Icon name="open" />{tr("Öffnen")}</button>
         {/if}
-        <button class="btn" disabled={locked} title={tr("Datei von vorn laden, eine fertige bleibt bis dahin liegen")} onclick={() => dl.requestReload([it.id])}><Icon name="retry" />{tr("Neu laden")}</button>
-        {#if dl.canExtract(it)}
+        <button class="btn" class:primary={missing} disabled={locked} title={tr("Datei von vorn laden, eine fertige bleibt bis dahin liegen")} onclick={() => dl.requestReload([it.id])}><Icon name="retry" />{tr("Neu laden")}</button>
+        {#if dl.canExtract(it) && !missing}
           <button class="btn" onclick={() => dl.offerArchive(it)}>{tr("Entpacken")}</button>
           <button class="btn" title={tr("Sucht beschädigte und fehlende Teile, ohne zu entpacken")} onclick={() => dl.offerArchive(it, true)}>{tr("Archiv prüfen")}</button>
         {/if}
         {#if wholeArchive}
           <button class="btn" onclick={() => dl.selectArchive(it)}>{wholeArchive}</button>
+        {/if}
+        {#if moving}
+          <button class="btn" onclick={() => dl.files.cancel([it.id])}>{tr("Verschieben abbrechen")}</button>
+        {:else if !missing}
+          <button class="btn" onclick={() => dl.files.askMove([it.id])}>{tr("Verschieben nach …")}</button>
+          <button class="btn" title={tr("Umbenennen (F2)")} onclick={() => dl.files.askRename(it.id)}>{tr("Umbenennen …")}</button>
         {/if}
         <button class="btn" onclick={() => dl.showInFolder(it.id)}><Icon name="folder" />{tr("Ordner")}</button>
         <button class="btn danger" title={tr("Eintrag und Datei löschen (Umschalt+Entf)")} onclick={() => dl.requestRemoval([it.id], { files: true })}><Icon name="trash" />{tr("Löschen …")}</button>

@@ -56,7 +56,7 @@ const constants = (code: string) =>
   [...code.matchAll(/\b(?:label|keys|l|one|d):\s*"([^"]+)"/g), ...code.matchAll(/^\s+(?:waiting|open|working|captcha|manual|paused): "([^"]+)"/gm), ...code.matchAll(/, "(\{n\} [^"]+)"\]/g)].map((m) => m[1]);
 
 const holes = (s: string) => (s.match(/\{[^}]*\}/g) ?? []).sort();
-const SAME = /^(\d+ MB\/s|Alt\+[↑↓]|Mica( Alt)?|Acrylic|Torrents?|Magnets?|Videos?|Enter|Name|Status|down|link|video|archive|folder|document)$/;
+const SAME = /^(\d+ MB\/s|Alt\+[↑↓]|Mica( Alt)?|Acrylic|Torrents?|Magnets?|Videos?|Enter|F2|Name|Status|down|link|video|archive|folder|document)$/;
 
 describe("Übersetzung", () => {
   afterEach(() => void (i18n.lang = "de"));

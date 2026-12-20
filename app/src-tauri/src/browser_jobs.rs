@@ -55,6 +55,8 @@ pub enum Existing {
 pub struct Wish {
     pub filename: Option<String>,
     pub folder: Option<String>,
+    /// Im LinkGrabber gewaehlter Ordner, geht dem des Browsers vor
+    pub dir: Option<String>,
     pub existing: Option<Existing>,
     /// Eintrag der Liste, der hier seinen frischen Link bekommt
     pub entry: Option<i64>,

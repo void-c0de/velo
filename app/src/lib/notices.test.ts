@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { capToasts, describeAdded, describeBatch, describeFailed, describeFinished, describeNotRemoved } from "./notices";
+import { capToasts, describeAdded, describeBatch, describeFailed, describeFinished, describeNotRemoved, describeMoved } from "./notices";
 
 const NONE = { new: 0, resumed: 0, already: 0, browser: 0, errors: [] as string[] };
 
@@ -39,6 +39,12 @@ describe("describeBatch", () => {
       text: "1 hinzugefügt, 1 über den Browser, 2 fehlgeschlagen. x: weg",
     });
   });
+  it("sagt bei gewähltem Ordner, dass Angefangenes und Fertiges nicht umzieht", () => {
+    const hint = "Fortgesetzte und schon geladene Dateien bleiben in ihrem bisherigen Ordner";
+    expect(describeBatch({ ...NONE, resumed: 1 }, true)?.text).toBe(`1 fortgesetzt. ${hint}`);
+    expect(describeBatch({ ...NONE, already: 1, errors: ["x: weg"] }, true)?.text).toBe(`1 schon vorhanden, 1 fehlgeschlagen. ${hint}. x: weg`);
+    expect(describeBatch({ ...NONE, new: 1 }, true)?.text).toBe("1 hinzugefügt");
+  });
   it("leer ergibt keine Meldung", () => {
     expect(describeBatch(NONE)).toBeNull();
   });
@@ -64,5 +70,18 @@ describe("capToasts", () => {
   it("behält nur die neuesten", () => {
     expect(capToasts([1, 2, 3, 4, 5], 3)).toEqual([3, 4, 5]);
     expect(capToasts([1], 3)).toEqual([1]);
+  });
+});
+
+describe("describeMoved", () => {
+  const ok = (id: number) => ({ id, path: "D:/a", error: null });
+  const bad = (id: number, error: string) => ({ id, path: "C:/a", error });
+  it("zählt Erfolge und nennt den letzten Grund", () => {
+    expect(describeMoved([ok(1)])).toEqual({ kind: "success", text: "1 Datei verschoben" });
+    expect(describeMoved([ok(1), ok(2), bad(3, "Abgebrochen")])).toEqual({ kind: "success", text: "2 Dateien verschoben" });
+    expect(describeMoved([bad(1, "Abgebrochen")])).toEqual({ kind: "info", text: "Verschieben abgebrochen" });
+    expect(describeMoved([ok(1), bad(2, "voll")])).toEqual({ kind: "error", text: "1 Datei verschoben. Nicht verschoben: voll" });
+    expect(describeMoved([bad(1, "weg"), bad(2, "voll")])).toEqual({ kind: "error", text: "2 Dateien nicht verschoben, zuletzt: voll" });
+    expect(describeMoved([])).toBeNull();
   });
 });

@@ -9,6 +9,8 @@
 
 mod access;
 mod auto;
+mod relocate;
+mod room;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -20,6 +22,8 @@ use std::net::IpAddr;
 use serde::{Deserialize, Serialize};
 use velo_engine::{Download, Engine, EngineConfig, ProbeInfo, Request, SegView};
 pub use access::Access;
+pub use relocate::{MoveView, Moved};
+pub use room::{RESERVE, drive};
 pub use velo_store::State;
 use velo_store::{DownloadRow, NewDownload, Store};
 
@@ -44,8 +48,12 @@ pub enum Error {
     HosterWait(u64),
     #[error("{0}")]
     Schedule(String),
-    #[error("Zu wenig Speicherplatz auf dem Ziellaufwerk: es fehlen {0:.1} GB")]
-    Space(f64),
+    /// Wartet, bis Platz ist. `bytes` braucht der Download selbst noch.
+    #[error("Wartet auf Platz auf {drive} (es fehlen {missing:.1} GB)")]
+    Space { drive: String, missing: f64, bytes: u64 },
+    /// Verschieben oder Umbenennen geht gerade nicht
+    #[error("{0}")]
+    Move(String),
     #[error("Auf dem Server liegt jetzt eine andere Datei: {new} statt {old} Bytes. Das Geladene bleibt erhalten, „Neu laden“ holt die neue Datei.")]
     OtherSize { old: u64, new: u64 },
     #[error("Der Server liefert jetzt „{new}“ statt „{old}“. Bitte den Link prüfen.")]
@@ -336,6 +344,19 @@ struct Inner {
     /// „Neu laden“ gewaehlt. Das Geladene verfaellt erst, wenn der Server die Datei liefert.
     /// Zuletzt sperren.
     anew: Mutex<HashSet<i64>>,
+    free: Mutex<room::FreeSpace>,
+    /// Passt nicht auf das Laufwerk und wartet. Darin nichts anderes sperren.
+    no_space: Mutex<HashMap<i64, room::Need>>,
+    /// Umzuege, auch wartende. Darin nichts anderes sperren.
+    moves: Mutex<HashMap<i64, Arc<relocate::Move>>>,
+    /// Es wird immer nur eine Datei auf einmal verschoben
+    turn: tokio::sync::Mutex<()>,
+    /// Unterbrochene Umzuege: nicht starten, bis klar ist, wo die Daten liegen
+    away: Mutex<HashSet<i64>>,
+    /// An diesen Dateien arbeitet gerade ein Umzug oder das Aufraeumen danach
+    mending: Mutex<HashSet<i64>>,
+    tending: std::sync::atomic::AtomicBool,
+    probe: Mutex<relocate::Probe>,
     /// Frisch aufgeloeste Links (nur allgemeiner Aufloeser)
     located: Mutex<HashMap<String, (Instant, Located)>>,
 }
@@ -473,6 +494,7 @@ impl Manager {
             .get_kv(SETTINGS_KEY)?
             .and_then(|j| serde_json::from_str::<Settings>(&j).ok())
             .unwrap_or(defaults);
+        let away = relocate::interrupted(&store)?;
         let m = Self {
             inner: Arc::new(Inner {
                 engine: Engine::new(EngineConfig::default())?,
@@ -495,6 +517,14 @@ impl Manager {
                 pixeldrain_auth: Default::default(),
                 offered: Default::default(),
                 anew: Default::default(),
+                free: Mutex::new(Arc::new(velo_engine::disk::free_space)),
+                no_space: Default::default(),
+                moves: Default::default(),
+                turn: Default::default(),
+                away: Mutex::new(away),
+                mending: Default::default(),
+                tending: Default::default(),
+                probe: Default::default(),
                 located: Default::default(),
             }),
         };
@@ -1090,6 +1120,19 @@ impl Manager {
             {
                 done = Some((path, size));
             }
+            // Fertig, aber die Datei ist weg: denselben Eintrag neu laden statt eines zweiten am selben Ort
+            if done.is_none() && opts.start && opts.scheduled_at.is_none() && retry_at.is_none() {
+                let key = path_key(&dir.join(&name));
+                let rows = self.inner.store.lock().unwrap().list()?;
+                let old = rows.into_iter().find(|r| r.state == State::Done && r.url == url && path_key(&r.path) == key);
+                if let Some(row) = old
+                    && self.is_gone(&row)
+                {
+                    self.restart(&[row.id], false, |st, id| st.set_source(id, url, &opts.headers)).await?;
+                    self.launch(unix_seconds());
+                    return Ok((self.get(row.id)?, Added::New));
+                }
+            }
         }
         if let Some((path, size)) = done {
             let mut st = self.inner.store.lock().unwrap();
@@ -1186,8 +1229,10 @@ impl Manager {
     fn reserve(&self, dir: &Path, name: &str) -> Result<PathBuf> {
         // Namen unfertiger Eintraege bleiben belegt, auch wenn ihr Platzhalter verschwunden ist
         let open: HashSet<String> = {
-            let paths = self.inner.store.lock().unwrap().paths()?;
-            paths.iter().filter(|(_, s)| *s != State::Done).map(|(p, _)| path_key(p)).collect()
+            let st = self.inner.store.lock().unwrap();
+            let mut open = relocate::journal_targets(&st)?;
+            open.extend(st.paths()?.iter().filter(|(_, s)| *s != State::Done).map(|(p, _)| path_key(p)));
+            open
         };
         for p in names(dir, name).filter(|p| !open.contains(&path_key(p))) {
             match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
@@ -1269,7 +1314,8 @@ impl Manager {
                 if st.get(id)?.state == State::Queued {
                     st.set_state(id, State::Paused, None)?;
                 }
-                if free {
+                // Ein Umzug geht zu Ende, danach bleibt der Eintrag pausiert
+                if free || self.is_moving(id) {
                     return Ok(None);
                 }
             }
@@ -1290,8 +1336,9 @@ impl Manager {
                 return Ok(());
             }
             st.set_state(id, State::Queued, None)?;
-            // Termin oder Wartezeit des Hosters gilt weiter
-            if !due(&st.get(id)?, now) {
+            self.inner.no_space.lock().unwrap().remove(&id);
+            // Termin oder Wartezeit des Hosters gilt weiter, ein Umzug geht vor
+            if !due(&st.get(id)?, now) || self.is_moving(id) {
                 return Ok(());
             }
         }
@@ -1308,6 +1355,7 @@ impl Manager {
     pub async fn remove(&self, id: i64, delete_file: bool) -> Result<()> {
         {
             let _queue = self.inner.queue.lock().await;
+            self.settle_files(&[id]).await;
             let gone = self.remove_row(id, |_| delete_file).await?;
             self.delete_files(&[gone])?;
         }
@@ -1335,6 +1383,7 @@ impl Manager {
             // Fertige Dateien auch spaeter wiedererkennen
             st.set_kv(&key, &v)?;
         }
+        self.forget_move(&st, id)?;
         st.delete(id)?;
         self.inner.offered.lock().unwrap().remove(&id);
         self.inner.anew.lock().unwrap().remove(&id);
@@ -1373,6 +1422,7 @@ impl Manager {
             let _queue = self.inner.queue.lock().await;
             let mut rows = self.inner.store.lock().unwrap().list()?;
             rows.retain(|r| all || r.state == State::Done);
+            self.settle_files(&rows.iter().map(|r| r.id).collect::<Vec<_>>()).await;
             // Laufende zuletzt, sonst ruecken dabei wartende nach
             rows.sort_by_key(|r| r.state == State::Running);
             let mut failed = Ok(());
@@ -1461,6 +1511,8 @@ impl Manager {
         adjust: impl Fn(&Store, i64) -> velo_store::Result<()>,
     ) -> Result<()> {
         let _queue = self.inner.queue.lock().await;
+        self.not_moving(ids)?;
+        self.mend_items(ids).await?;
         self.halt_rows(|id| ids.contains(&id)).await?;
         let mut rows = self.inner.store.lock().unwrap().list()?;
         rows.sort_by_key(|r| (r.position, r.id));
@@ -1491,6 +1543,7 @@ impl Manager {
             }
             self.inner.ended.lock().unwrap().retain(|t| t.id != row.id);
             self.inner.retries.lock().unwrap().remove(&row.id);
+            self.inner.no_space.lock().unwrap().remove(&row.id);
             if row.state == State::Done || target.is_some() {
                 st.reset(row.id)?;
             } else {
@@ -1559,6 +1612,7 @@ impl Manager {
         let mut out = Removed::default();
         {
             let _queue = self.inner.queue.lock().await;
+            self.settle_files(ids).await;
             self.halt_rows(|id| ids.contains(&id)).await?;
             let rows = self.inner.store.lock().unwrap().list()?;
             let mut uses: HashMap<String, usize> = HashMap::new();
@@ -1629,37 +1683,12 @@ impl Manager {
                 if wanted(r.id) && matches!(r.state, State::Paused | State::Failed) {
                     st.set_state(r.id, State::Queued, None)?;
                     self.inner.retries.lock().unwrap().remove(&r.id);
+                    self.inner.no_space.lock().unwrap().remove(&r.id);
                 }
             }
         }
         self.launch(unix_seconds());
         Ok(())
-    }
-
-    /// Reicht der Platz? Laufende Downloads belegen ihren Rest erst nach und nach.
-    /// Merkt den Platz gleich in `busy` vor: Gleichzeitige Starts sehen einander.
-    fn check_space(&self, id: i64, path: &Path, info: &ProbeInfo, resume: Option<&Vec<(u64, u64)>>) -> Result<()> {
-        let Some(size) = info.size else { return Ok(()) };
-        let own: u64 = resume.map_or(size, |rem| rem.iter().map(|(a, b)| b - a).sum());
-        if own == 0 {
-            return Ok(());
-        }
-        let need = own + {
-            let running = self.inner.running.lock().unwrap();
-            let mut busy = self.inner.busy.lock().unwrap();
-            let loads = running.values().map(|r| {
-                let p = r.dl.progress_with(false);
-                (r.path.as_path(), p.total.unwrap_or(0).saturating_sub(p.done))
-            });
-            let starts = busy.values().flatten().map(|(p, n)| (p.as_path(), *n));
-            let pending = pending_on_drive(path, loads.chain(starts));
-            busy.insert(id, Some((path.to_path_buf(), own)));
-            pending
-        };
-        match velo_engine::disk::free_space(path) {
-            Some(free) if free < need => Err(Error::Space((need - free) as f64 / 1e9)),
-            _ => Ok(()),
-        }
     }
 
     /// Startet wartende Downloads, solange Plaetze frei sind, und wartet, bis alle Starts
@@ -1670,6 +1699,7 @@ impl Manager {
 
     async fn fill_slots_with_clock(&self, clock: impl Fn() -> i64) {
         self.pause_due(clock()).await;
+        self.tend().await;
         self.launch(clock());
         while !self.inner.starting.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -1750,6 +1780,8 @@ impl Manager {
             rows.retain(|r| {
                 due(r, now) && !running.contains(&r.id) && !starting.contains_key(&r.id) && !busy.contains_key(&r.id)
             });
+            let held = self.held_back();
+            rows.retain(|r| !held.contains(&r.id));
             let retries = self.inner.retries.lock().unwrap();
             rows.retain(|r| Some(r.id) == first || retries.get(&r.id).is_none_or(|t| t.at <= Instant::now()));
         }
@@ -1783,12 +1815,25 @@ impl Manager {
                 Error::Unreachable(_) => true,
                 _ => false,
             };
+            // Platte voll: warten statt scheitern
+            let full = match &e {
+                Error::Space { bytes, .. } => Some(*bytes),
+                Error::Engine(e) if e.is_disk_full() && self.try_later(row.id, false) => Some(0),
+                _ => None,
+            };
             let st = self.inner.store.lock().unwrap();
             let _ = match e {
                 Error::HosterWait(seconds) => st.defer(row.id, retry_deadline(seconds)),
                 _ if crowded => st.defer(row.id, retry_deadline(EXTRA_RETRY)),
                 // VPN waehrend des Starts weggefallen: wartet, bis es wieder da ist
                 _ if self.net_guard().is_err() => Ok(()),
+                e if full.is_some() => {
+                    let path = st.get(row.id).map_or(row.path, |r| r.path);
+                    let bytes = full.filter(|n| *n > 0).or(row.info.size).unwrap_or(0);
+                    self.wait_for_room(row.id, &path, bytes);
+                    let text = if matches!(e, Error::Space { .. }) { e } else { room::too_full(&path, bytes, bytes) };
+                    st.set_state(row.id, State::Queued, Some(&text.to_string()))
+                }
                 _ if lost && self.try_later(row.id, false) => st.set_state(row.id, State::Queued, Some(OFFLINE)),
                 e => {
                     // „Erneut versuchen“ macht dort weiter, wo es aufgehoert hat
@@ -1815,8 +1860,9 @@ impl Manager {
     }
 
     fn has_waiting(&self) -> bool {
-        let now = unix_seconds();
-        self.inner.store.lock().unwrap().list().is_ok_and(|rows| rows.iter().any(|r| due(r, now)))
+        let (now, held) = (unix_seconds(), self.held_back());
+        let waits = |r: &DownloadRow| due(r, now) && !held.contains(&r.id) && !self.is_moving(r.id);
+        self.inner.store.lock().unwrap().list().is_ok_and(|rows| rows.iter().any(waits))
     }
 
     async fn start_row(&self, row: &DownloadRow, serial: u64) -> Result<()> {
@@ -1953,7 +1999,8 @@ impl Manager {
                 if let Some(r) = &result {
                     let throttled = matches!(r, Err(e) if e.is_throttle());
                     let lost = matches!(r, Err(e) if lost_connection(e));
-                    finished.push((id, out.len(), throttled, all_loaded(&p), lost.then_some(p.received > 0)));
+                    let full = matches!(r, Err(e) if e.is_disk_full());
+                    finished.push((id, out.len(), throttled, all_loaded(&p), lost.then_some(p.received > 0), full));
                 }
                 out.push(Tick {
                     id,
@@ -1969,8 +2016,8 @@ impl Manager {
             // Noch unter der Sperre eintragen: Pause und Entfernen sehen so nie einen Download,
             // der weder laeuft noch beendet ist.
             let mut left = running.len() - finished.len();
-            for &(id, at, throttled, complete, lost) in &finished {
-                running.remove(&id);
+            for &(id, at, throttled, complete, lost, full) in &finished {
+                let run = running.remove(&id);
                 let t: &mut Tick = &mut out[at];
                 // Laeuft nur noch das Extra zu viel? Dann nicht als Fehler werten.
                 let extra = throttled && left >= self.settings().max_parallel.max(1) && self.extra_throttled(left);
@@ -1983,6 +2030,14 @@ impl Manager {
                     && self.try_later(id, progress)
                 {
                     (t.state, t.error) = (State::Queued, Some(OFFLINE.into()));
+                }
+                if full
+                    && let Some(run) = &run
+                    && self.try_later(id, run.last_received > 0)
+                {
+                    let rest = t.total.unwrap_or(0).saturating_sub(t.done);
+                    self.wait_for_room(id, &run.path, rest);
+                    (t.state, t.error) = (State::Queued, Some(room::too_full(&run.path, rest, rest).to_string()));
                 }
                 let mut st = self.inner.store.lock().unwrap();
                 // Auch ohne Erfolg: Fehlt nur noch das Umbenennen, holt es der naechste Start nach
@@ -2055,6 +2110,7 @@ impl Manager {
                     let me = me.clone();
                     tokio::spawn(async move {
                         me.pause_due(unix_seconds()).await;
+                        me.tend().await;
                         me.launch(unix_seconds());
                     });
                 }
@@ -2114,12 +2170,6 @@ fn swapped(row: &DownloadRow, now: &ProbeInfo, page_name: Option<&str>, started:
         (Some(old), Some(new)) if started && old != new => Err(Error::OtherSize { old, new }),
         _ => Ok(()),
     }
-}
-
-/// Was andere Downloads auf dem Laufwerk von `path` noch belegen werden.
-fn pending_on_drive<'a>(path: &Path, others: impl Iterator<Item = (&'a Path, u64)>) -> u64 {
-    let drive = |p: &Path| p.components().next().map(|c| c.as_os_str().to_ascii_lowercase());
-    others.filter(|(p, _)| drive(p) == drive(path)).map(|(_, rest)| rest).sum()
 }
 
 /// Gleiche Fassung laut ETag, sonst laut Datum? `None`, wenn einer Seite die Angabe fehlt.
@@ -2309,7 +2359,7 @@ mod tests {
     #[test]
     fn platzbedarf_zaehlt_pro_laufwerk() {
         let others = [("C:/a/1", 10), ("D:/b/2", 200), ("c:\\x\\3", 5)].map(|(p, n)| (Path::new(p), n));
-        let sum = |p: &str| pending_on_drive(Path::new(p), others.into_iter());
+        let sum = |p: &str| room::pending_on_drive(Path::new(p), others.into_iter());
         assert_eq!((sum("C:/neu"), sum("d:\\neu"), sum("E:/neu")), (15, 200, 0));
     }
 

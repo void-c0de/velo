@@ -55,6 +55,26 @@ export const CORE_EN = {
   "Windows meldet Fehler {code:#x}": "Windows reported error {code:#x}",
   "Papierkorb gibt es nur unter Windows": "The Recycle Bin is only available on Windows",
 
+  // Verschieben, Umbenennen, voller Datenträger
+  "Wartet auf Platz auf {drive} (es fehlen {missing:.1} GB)": "Waiting for space on {drive} ({missing:.1} GB short)",
+  "Das Laufwerk mit der Datei ist nicht erreichbar.": "The drive with this file is not available.",
+  "Die Datei wird gerade verschoben.": "The file is being moved right now.",
+  "Das Archiv wird gerade entpackt oder geprüft.": "The archive is being extracted or checked right now.",
+  "Die Datei wird gerade von einem anderen Programm benutzt.": "The file is in use by another program.",
+  "Dort liegt ein Ordner mit diesem Namen.": "There is a folder with this name.",
+  "Am Ziel ist inzwischen eine andere Datei entstanden.": "Another file has appeared at the destination.",
+  "Der Zieldatenträger ist voll.": "The destination drive is full.",
+  "Der Name darf keine Schrägstriche enthalten.": "The name must not contain slashes.",
+  "Bitte einen Namen angeben.": "Please enter a name.",
+  "Der Server kann nicht fortsetzen. Das geht erst, wenn der Download fertig ist.": "The server does not support resuming. This is possible once the download has finished.",
+  "Mehrere Einträge benutzen diese Datei.": "Several downloads use this file.",
+  "Dort liegt inzwischen eine andere Datei.": "There is a different file there now.",
+  "„{name}“ liegt dort schon.": "“{name}” already exists there.",
+  "Zu wenig Platz auf {drive}. Es fehlen {missing:.1} GB.": "Not enough space on {drive}. {missing:.1} GB more needed.",
+  "Die Datei hat sich gerade geändert.": "The file has just changed.",
+  "Die Kopie ist unvollständig.": "The copy is incomplete.",
+  "Die alte Datei liegt noch dort, bis die neue fertig ist. Danach geht es.": "The old file stays there until the new one has finished. After that it will work.",
+
   // Konten
   "Die Windows-Anmeldeinformationsverwaltung konnte nicht verwendet werden.": "Windows Credential Manager could not be used.",
   "benötigt den Windows-Anmeldeinformationsspeicher": "requires Windows Credential Manager",

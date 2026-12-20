@@ -16,9 +16,15 @@ use crate::archive::{self, Tested, Watch};
 use crate::archive_parts::{self as parts, Kind, Part, Problem};
 use crate::{AppState, Res, err, leftovers, rar5};
 
-/// Laufender Auftrag. Der Inhalt ist sein Abbruchschalter.
+/// Der laufende Auftrag, falls es einen gibt.
 #[derive(Clone, Default)]
-pub struct ArchiveJob(Arc<Mutex<Option<Arc<AtomicBool>>>>);
+pub struct ArchiveJob(Arc<Mutex<Option<Current>>>);
+
+struct Current {
+    cancelled: Arc<AtomicBool>,
+    /// Eintraege mit den Archivteilen
+    ids: Vec<i64>,
+}
 
 /// Gibt den Platz frei, sobald der Auftrag endet.
 struct Turn {
@@ -33,13 +39,13 @@ impl Drop for Turn {
 }
 
 impl ArchiveJob {
-    fn start(&self) -> Res<Turn> {
+    fn start(&self, ids: Vec<i64>) -> Res<Turn> {
         let mut slot = self.0.lock().unwrap();
         if slot.is_some() {
             return Err("Velo entpackt oder prüft gerade ein anderes Archiv.".into());
         }
         let cancelled = Arc::new(AtomicBool::new(false));
-        *slot = Some(cancelled.clone());
+        *slot = Some(Current { cancelled: cancelled.clone(), ids });
         Ok(Turn { job: self.clone(), cancelled })
     }
 
@@ -47,9 +53,17 @@ impl ArchiveJob {
         self.0.lock().unwrap().is_some()
     }
 
+    /// Fehler, solange Velo einen Teil dieses Eintrags liest. Er darf dann nicht wegziehen.
+    pub fn not_reading(&self, id: i64) -> Res<()> {
+        match &*self.0.lock().unwrap() {
+            Some(c) if c.ids.contains(&id) => Err("Das Archiv wird gerade entpackt oder geprüft.".into()),
+            _ => Ok(()),
+        }
+    }
+
     pub fn cancel(&self) {
-        if let Some(cancelled) = &*self.0.lock().unwrap() {
-            cancelled.store(true, Ordering::Relaxed);
+        if let Some(c) = &*self.0.lock().unwrap() {
+            c.cancelled.store(true, Ordering::Relaxed);
         }
     }
 
@@ -149,12 +163,15 @@ fn all_problems(all: &[Part], mut found: Vec<Problem>, t: &Tested, watch: Watch)
     Ok(found)
 }
 
+/// Der Eintrag und die ganze Liste. Kein Teil des Archivs darf gerade umziehen.
 fn ready(s: &AppState, id: i64) -> Res<(Item, Vec<Item>)> {
     let item = s.mgr.get(id).map_err(err)?;
     if item.state != velo_store::State::Done {
         return Err("Das Archiv wird erst nach Abschluss des Downloads entpackt.".into());
     }
-    Ok((item, s.mgr.list().map_err(err)?))
+    let items = s.mgr.list().map_err(err)?;
+    s.mgr.not_moving(&parts::siblings(&item, &items)).map_err(err)?;
+    Ok((item, items))
 }
 
 /// 7-Zip braucht immer den ersten Teil.
@@ -172,10 +189,14 @@ fn tool(app: &tauri::AppHandle) -> Res<PathBuf> {
 /// Fuehrt `work` als einzigen Auftrag im Hintergrund aus.
 async fn run<T: Send + 'static>(
     job: &ArchiveJob,
+    mgr: &velo_core::Manager,
+    ids: Vec<i64>,
     progress: Channel<u8>,
     work: impl FnOnce(Watch) -> Res<T> + Send + 'static,
 ) -> Res<T> {
-    let turn = job.start()?;
+    let turn = job.start(ids.clone())?;
+    // Erst anmelden, dann nachsehen: So faengt dazwischen kein Umzug an
+    mgr.not_moving(&ids).map_err(err)?;
     crate::waiting::blocking(move || {
         let send = |percent| drop(progress.send(percent));
         work(Watch { cancelled: &turn.cancelled, progress: &send })
@@ -204,7 +225,8 @@ pub async fn test_archive(
     on_progress: Channel<u8>,
 ) -> Res<TestResult> {
     let ((item, items), tool) = (ready(&s, id)?, tool(&app)?);
-    run(&job, on_progress, move |watch| {
+    let ids = parts::siblings(&item, &items);
+    run(&job, &s.mgr, ids, on_progress, move |watch| {
         let all = parts::parts(&item, &items);
         let look = parts::check(&all);
         let t = archive::test(&tool, &first(&all, &item), password.as_deref(), watch)?;
@@ -224,7 +246,8 @@ pub async fn extract_archive(
     on_progress: Channel<u8>,
 ) -> Res<String> {
     let ((item, items), tool, mgr) = (ready(&s, id)?, tool(&app)?, s.mgr.clone());
-    run(&job, on_progress, move |watch| {
+    let ids = parts::siblings(&item, &items);
+    run(&job, &s.mgr, ids, on_progress, move |watch| {
         let path = first(&parts::parts(&item, &items), &item);
         let staging = OnceCell::new();
         let staged = |dir: &Path| {
@@ -259,8 +282,9 @@ mod tests {
     async fn nur_ein_auftrag_und_er_laesst_sich_abbrechen() {
         let job = ArchiveJob::default();
         job.cancel(); // nichts zu tun
-        let turn = job.start().unwrap();
-        assert!(job.active() && job.start().is_err());
+        let turn = job.start(vec![1, 2]).unwrap();
+        assert!(job.active() && job.start(vec![]).is_err());
+        assert!(job.not_reading(2).is_err() && job.not_reading(3).is_ok());
         assert!(!turn.cancelled.load(Ordering::Relaxed));
         let worker = std::thread::spawn(move || {
             while !turn.cancelled.load(Ordering::Relaxed) {
@@ -270,7 +294,7 @@ mod tests {
         job.stop().await;
         assert!(!job.active());
         worker.join().unwrap();
-        assert!(!job.start().unwrap().cancelled.load(Ordering::Relaxed), "der naechste laeuft normal");
+        assert!(!job.start(vec![]).unwrap().cancelled.load(Ordering::Relaxed), "der naechste laeuft normal");
     }
 
     /// `bad`: dieser Teil ist beschaedigt. Liefert Nummer und Art der gemeldeten Teile.

@@ -388,6 +388,27 @@ impl Store {
         Ok(())
     }
 
+    /// Alle Eintraege, deren Schluessel mit `prefix` beginnt.
+    pub fn kv_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let mut st = self.db.prepare_cached("SELECT key, value FROM kv WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key")?;
+        let rows = st.query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Alles in `work` zusammen oder gar nicht, und danach auch bei einem Stromausfall noch da.
+    pub fn durable<T>(&self, work: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        self.db.pragma_update(None, "synchronous", "FULL")?;
+        let run = || {
+            let tx = self.db.unchecked_transaction()?;
+            let out = work(self)?;
+            tx.commit()?;
+            Ok(out)
+        };
+        let out = run();
+        let _ = self.db.pragma_update(None, "synchronous", "NORMAL");
+        out
+    }
+
     /// Nach einem Absturz: "laufende" Downloads warten wieder und laden von selbst weiter.
     pub fn recover_after_crash(&self) -> Result<usize> {
         Ok(self.db.execute("UPDATE downloads SET state = 'queued', pause_at = NULL WHERE state = 'running'", [])?)
@@ -429,6 +450,19 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Result<DownloadRow>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dauerhaft_heisst_ganz_oder_gar_nicht() {
+        let st = Store::open_in_memory().unwrap();
+        st.durable(|s| s.set_kv("umzug:1", "a")).unwrap();
+        let r: Result<()> = st.durable(|s| {
+            s.set_kv("umzug:2", "b")?;
+            Err(Error::NotFound(2))
+        });
+        assert!(r.is_err());
+        st.set_kv("umzUg_x", "c").unwrap();
+        assert_eq!(st.kv_prefix("umzug:").unwrap(), [("umzug:1".to_string(), "a".to_string())]);
+    }
 
     #[test]
     fn schluessel_wert_speicher() {

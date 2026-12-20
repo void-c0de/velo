@@ -44,6 +44,34 @@ export interface Removed {
   failed: { id: number; reason: string }[];
 }
 
+/** Laufender (`active`) oder wartender Umzug. Ohne `total` wird nicht kopiert. */
+export interface MoveView {
+  id: number;
+  done: number;
+  total: number;
+  active: boolean;
+}
+
+/** Antwort von `move_items` je Eintrag */
+export interface Moved {
+  id: number;
+  path: string;
+  error: string | null;
+}
+
+/** Knopf in einem Hinweis */
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
+/** Antwort von `disk_space`. `free`: null, wenn unbekannt */
+export interface DiskSpace {
+  dir: string;
+  drive: string;
+  free: number | null;
+}
+
 /** Was mit einer Datei passiert, die schon am Ziel liegt */
 export type Existing = "skip" | "rename" | "replace";
 

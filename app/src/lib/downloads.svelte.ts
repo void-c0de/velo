@@ -8,6 +8,7 @@ import { SvelteSet } from "svelte/reactivity";
 import { kindOf } from "./format";
 import { reloadPlan } from "./archive";
 import { copyText } from "./clipboard";
+import { Files } from "./files.svelte";
 import { updates } from "./updates.svelte";
 import { grabber } from "./linkgrabber.svelte";
 import { LatestWriter } from "./latest";
@@ -18,7 +19,7 @@ import { capToasts, describeAdded, describeFailed, describeFinished, describeNot
 import { applyMove, planMove, possibleMoves, queueOrder, type Move, type Plan } from "./order";
 import { needsConfirm } from "./removal";
 import { byClick, byKey, markOnly, NONE, pick, trim, type Mods, type Selection } from "./selection";
-import type { Added, BrowserJob, Duplicate, FileMode, Filter, GrabLink, GrabPackage, Item, NetStatus, PartProblem, Pending, Removed, SegView, Settings, Tick } from "./types";
+import type { Added, BrowserJob, Duplicate, FileMode, Filter, GrabLink, GrabPackage, Item, NetStatus, PartProblem, Pending, Removed, SegView, Settings, Tick, ToastAction } from "./types";
 
 export interface Live {
   speed: number;
@@ -56,6 +57,7 @@ export interface Reveal {
 
 export interface Toast extends Notice {
   id: number;
+  action?: ToastAction;
 }
 
 const HISTORY = 300;
@@ -69,6 +71,8 @@ const SLOW_MS = 5000;
 const LIST_TIMEOUT_MS = 10_000;
 
 class Downloads {
+  /** Verschieben, Umbenennen, fehlende Dateien */
+  readonly files = new Files(this);
   items = $state<Item[]>([]);
   live = $state<Record<number, Live>>({});
   filter = $state<Filter>("all");
@@ -196,6 +200,7 @@ class Downloads {
     await listen<Notice>("velo://notice", (e) => void this.toast(e.payload.kind, trm(e.payload.text)));
     await listen<BrowserJob[]>("velo://browser-jobs", (e) => (this.browserJobs = e.payload));
     this.browserJobs = await invoke<BrowserJob[]>("browser_jobs");
+    await this.files.init();
     await listen("velo://clicknload", () => this.#takeClicknLoad());
     await this.#takePending();
     await this.#takeClicknLoad();
@@ -323,6 +328,7 @@ class Downloads {
   /** Das Ende eines Downloads meldet das Backend genau einmal. */
   #ended(it: Item, t: Tick) {
     if (t.state === "done") {
+      this.files.missing.delete(it.id);
       this.#announce("done", it.filename, describeFinished);
       const archive = archiveToOffer(it, this.items);
       if (archive) this.offerArchive(archive);
@@ -406,13 +412,13 @@ class Downloads {
    * `replace`: dieser Hinweis bekommt den neuen Text, statt dass einer dazukommt.
    * `stays`: bleibt stehen, bis `#dismiss` ihn wegnimmt.
    */
-  toast(kind: Toast["kind"], text: string, replace?: number, stays = false): number {
+  toast(kind: Toast["kind"], text: string, replace?: number, stays = false, action?: ToastAction): number {
     const old = this.toasts.find((t) => t.id === replace);
     const id = old?.id ?? ++this.#toastId;
-    if (old) Object.assign(old, { kind, text });
-    else this.toasts = capToasts([...this.toasts, { id, kind, text }], MAX_TOASTS);
+    if (old) Object.assign(old, { kind, text, action });
+    else this.toasts = capToasts([...this.toasts, { id, kind, text, action }], MAX_TOASTS);
     clearTimeout(this.#toastTimers.get(id));
-    if (!stays) this.#toastTimers.set(id, setTimeout(() => this.#dismiss(id), kind === "error" ? 7000 : 3500));
+    if (!stays) this.#toastTimers.set(id, setTimeout(() => this.#dismiss(id), kind === "error" || action ? 7000 : 3500));
     return id;
   }
 
@@ -515,6 +521,8 @@ class Downloads {
   /** Was ein Klick gerade auslöst, sonst null */
   reaction(id: number): string | null {
     if (this.pending[id] === "pause") return tr("Wird pausiert …");
+    const moving = this.files.text(id);
+    if (moving) return moving;
     if (this.pending[id] === "start" || this.starting[id]) return tr("Wird gestartet …");
     return null;
   }
@@ -780,6 +788,8 @@ class Downloads {
           archive: one && archivePick(archiveParts(one, this.visible).length, archiveParts(one, this.items).length),
           busy: one ? !!this.pending[one.id] : this.bulk !== null,
           starting: !!one && !!this.starting[one.id],
+          moving: ids.some((id) => this.files.isMoving(id)),
+          missing: items.every((i) => this.files.isMissing(i)),
         });
     this.menu = { ...at, ids, entries, order };
   }
@@ -858,7 +868,8 @@ class Downloads {
   /** Enter und Doppelklick: Fertiges öffnen, Angehaltenes fortsetzen. Mehrere öffnet es nie. */
   async activate() {
     const [it] = this.markedItems;
-    if (!this.multi && it?.state === "done") await this.openFile(it.id);
+    if (!this.multi && it && this.files.isMissing(it)) this.requestReload([it.id]);
+    else if (!this.multi && it?.state === "done") await this.openFile(it.id);
     else await this.resumeMarked();
   }
 

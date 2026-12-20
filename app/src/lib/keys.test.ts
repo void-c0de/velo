@@ -19,6 +19,15 @@ describe("keyAction", () => {
     expect(act("a", ctrl)).toBe("select");
   });
 
+  it("F2 benennt genau einen um, auch mit dem Fokus auf einem Knopf", () => {
+    expect(keyAction(key("F2"), place())).toBe("rename");
+    expect(keyAction(key("F2"), place({ button: true }))).toBe("rename");
+    expect(keyAction(key("F2"), place({ row: 4, marked: 0 }))).toBe("rename");
+    expect(keyAction(key("F2"), place({ marked: 2 }))).toBe("select");
+    expect(keyAction(key("F2", ctrl), place())).toBe("select");
+    expect(keyAction(key("F2"), place({ field: true }))).toBeNull();
+  });
+
   it("hinter einem Dialog oder Menü passiert nichts", () => {
     for (const e of [key("Delete"), key("Enter"), key(" "), key("ArrowDown"), key("f", ctrl), key(",", ctrl)]) {
       expect(keyAction(e, place({ dialog: true }))).toBeNull();

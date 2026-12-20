@@ -31,6 +31,12 @@ impl Error {
     pub fn is_throttle(&self) -> bool {
         matches!(self, Error::Throttled(_))
     }
+
+    /// Kein Platz mehr auf dem Ziellaufwerk. Erneute Versuche helfen erst, wenn wieder Platz ist.
+    pub fn is_disk_full(&self) -> bool {
+        use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+        matches!(self, Error::Io(e) if matches!(e.kind(), StorageFull | QuotaExceeded))
+    }
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

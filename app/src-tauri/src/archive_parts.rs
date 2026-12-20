@@ -96,6 +96,14 @@ fn name_like(like: &str, n: u32) -> String {
     }
 }
 
+/// Eintraege, deren Name zum selben Archiv gehoert, in jedem Ordner: Beim Verschieben liegen die
+/// Teile eine Zeit lang verteilt.
+pub fn siblings(item: &Item, items: &[Item]) -> Vec<i64> {
+    let set = part_of(&item.filename).map(|(s, _)| s);
+    let same = |i: &&Item| i.id == item.id || (set.is_some() && part_of(&i.filename).map(|(s, _)| s) == set);
+    items.iter().filter(same).map(|i| i.id).collect()
+}
+
 /// Alle Teile desselben Archivs im selben Ordner, aus der Liste und von der Platte, Teil 1 zuerst.
 pub fn parts(item: &Item, items: &[Item]) -> Vec<Part> {
     let path = PathBuf::from(&item.path);
@@ -280,6 +288,10 @@ pub mod tests {
         assert_eq!(problems(&items[..1]), []);
         let single = listed(dir.path(), &[("b.zip", b"PK")]);
         assert_eq!(problems(&single), []);
+        // Teil 1 ist schon umgezogen, die anderen gehoeren trotzdem noch dazu
+        let mut halb = listed(dir.path(), &[("a.part1.rar", b"1"), ("A.part2.rar", b"2"), ("b.zip", b"PK"), ("c.zip", b"PK")]);
+        halb[0].path = dir.path().join("neu/a.part1.rar").to_string_lossy().into_owned();
+        assert_eq!((siblings(&halb[0], &halb), siblings(&halb[2], &halb)), (vec![1, 2], vec![3]));
     }
 
     #[test]

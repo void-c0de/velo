@@ -1,7 +1,7 @@
 // Texte der Hinweise. Viele gleichartige Ereignisse werden zu einer Meldung.
 
 import { tr, trm, trn } from "./i18n.svelte";
-import type { Added } from "./types";
+import type { Added, Moved } from "./types";
 
 export interface Notice {
   kind: "info" | "error" | "success";
@@ -18,7 +18,8 @@ export interface AddSummary {
   errors: string[];
 }
 
-export function describeBatch(s: AddSummary): Notice | null {
+/** `ownDir`: Für die Sammlung war ein Ordner gewählt. Was schon in der Liste stand, zieht nicht dorthin um. */
+export function describeBatch(s: AddSummary, ownDir = false): Notice | null {
   const all: [number, string][] = [
     [s.new, "{n} hinzugefügt"],
     [s.resumed, "{n} fortgesetzt"],
@@ -28,7 +29,10 @@ export function describeBatch(s: AddSummary): Notice | null {
   ];
   const parts = all.filter(([n]) => n);
   if (!parts.length) return null;
-  const text = parts.map(([n, label]) => tr(label, { n })).join(", ");
+  let text = parts.map(([n, label]) => tr(label, { n })).join(", ");
+  if (ownDir && s.resumed + s.already > 0) {
+    text += `. ${tr("Fortgesetzte und schon geladene Dateien bleiben in ihrem bisherigen Ordner")}`;
+  }
   if (s.errors.length) return { kind: "error", text: `${text}. ${s.errors[0]}` };
   return { kind: s.new + s.resumed > 0 ? "success" : "info", text };
 }
@@ -54,6 +58,19 @@ export function describeFailed(list: { name: string; error: string }[]): Notice 
   const { name, error } = list[list.length - 1];
   const last = `${name}: ${trm(error)}`;
   return { kind: "error", text: list.length === 1 ? last : tr("{n} Downloads fehlgeschlagen, zuletzt {last}", { n: list.length, last }) };
+}
+
+export function describeMoved(list: Moved[]): Notice | null {
+  const n = list.filter((m) => !m.error).length;
+  const failed = list.filter((m) => m.error && m.error !== "Abgebrochen");
+  const done = trn(n, "{n} Datei verschoben", "{n} Dateien verschoben");
+  if (failed.length) {
+    const last = trm(failed[failed.length - 1].error);
+    const text = trn(failed.length, "Nicht verschoben: {last}", "{n} Dateien nicht verschoben, zuletzt: {last}", { last });
+    return { kind: "error", text: n ? `${done}. ${text}` : text };
+  }
+  if (n) return { kind: "success", text: done };
+  return list.length ? { kind: "info", text: tr("Verschieben abgebrochen") } : null;
 }
 
 export function describeNotRemoved(list: { name: string; reason: string }[]): Notice {

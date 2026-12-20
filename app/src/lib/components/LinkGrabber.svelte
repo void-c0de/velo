@@ -27,6 +27,9 @@
     page: { l: "Webseiten", one: "Seite", icon: "document" },
   };
 
+  /** Auswahl „Anderer Ordner …“, kein gültiger Pfad */
+  const OTHER = "?";
+
   const EXISTING: { v: Existing; l: string }[] = [
     { v: "skip", l: "Überspringen" },
     { v: "rename", l: "Umbenennen" },
@@ -84,9 +87,9 @@
       dl.toast("error", tr("Wähle einen Starttermin in der Zukunft."));
       return;
     }
-    const pkgs = grabber.pkgs;
+    const { pkgs, dir } = grabber;
     const sum = await grabber.addSelected(scheduledAt);
-    const notice = describeBatch(sum);
+    const notice = describeBatch(sum, dir !== null);
     if (notice) dl.toast(notice.kind, notice.text);
     if (sum.new + sum.resumed + sum.already + sum.browser === 0) return;
     // Inzwischen geschlossen oder eine neue Sammlung gezeigt? Dann bleibt der Dialog, wie er ist
@@ -96,6 +99,11 @@
       grabber.close();
     }
     await dl.reload();
+  }
+
+  function pickDir(to: string) {
+    if (to !== OTHER) void grabber.setDir(to || null);
+    else grabber.chooseDir().catch((e) => dl.toast("error", trm(e)));
   }
 
   const rowKind = (r: Row): LinkKind => grabber.kindOf(r);
@@ -242,6 +250,29 @@
     </div>
 
     <div class="schedule-options">
+      <label class="toggle dir">
+        {tr("Speichern in:")}
+        <select
+          value={grabber.dir ?? ""}
+          title={grabber.dir ?? dl.settings?.download_dir}
+          disabled={grabber.adding}
+          onchange={(e) => {
+            const to = e.currentTarget.value;
+            // Bis ein Ordner gewählt ist, gilt der alte
+            e.currentTarget.value = grabber.dir ?? "";
+            pickDir(to);
+          }}
+        >
+          <option value="">{dl.settings?.download_dir ?? ""}</option>
+          {#each grabber.folders.filter((d) => d !== dl.settings?.download_dir) as d (d)}<option value={d}>{d}</option>{/each}
+          <option value={OTHER}>{tr("Anderer Ordner …")}</option>
+        </select>
+      </label>
+      {#if grabber.lacking}
+        <span class="space lacking num" role="status">{tr("Es fehlen {size}", { size: bytes(grabber.lacking) })}</span>
+      {:else if grabber.space?.free != null}
+        <span class="space num">{tr("{size} frei", { size: bytes(grabber.space.free) })}</span>
+      {/if}
       <label class="toggle">
         <input type="checkbox" bind:checked={grabber.planStart} />
         {tr("Später starten")}
@@ -291,6 +322,17 @@
     flex-wrap: wrap;
     gap: 12px;
     padding: 8px 18px;
+  }
+  .dir select {
+    max-width: 260px;
+    text-overflow: ellipsis;
+  }
+  .space {
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+  .space.lacking {
+    color: var(--warn);
   }
   .start-time input {
     color: var(--text);

@@ -27,6 +27,27 @@ pub fn free_space(_: &Path) -> Option<u64> {
     None
 }
 
+/// Bytes, die eine Datei auf dem Laufwerk wirklich belegt. Luecken zaehlen nicht, 0 ohne Datei.
+#[cfg(windows)]
+pub fn allocated(path: &Path) -> u64 {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::GetLastError;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut high = 0;
+    // SAFETY: nullterminierter Pfad, gueltiger Ausgabezeiger
+    let low = unsafe { windows_sys::Win32::Storage::FileSystem::GetCompressedFileSizeW(wide.as_ptr(), &mut high) };
+    // SAFETY: liest nur den Fehlerwert dieses Threads. u32::MAX ist auch eine gueltige Laenge.
+    if low == u32::MAX && unsafe { GetLastError() } != 0 {
+        return 0;
+    }
+    u64::from(high) << 32 | u64::from(low)
+}
+
+#[cfg(not(windows))]
+pub fn allocated(_: &Path) -> u64 {
+    0
+}
+
 /// Ab dieser Laenge (UTF-16) kann der Papierkorb nicht mit Pfaden umgehen.
 const MAX_TRASH_PATH: usize = 260;
 

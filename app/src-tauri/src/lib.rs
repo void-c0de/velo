@@ -14,6 +14,7 @@ mod folders;
 mod keep;
 mod hoster_accounts;
 mod leftovers;
+mod moves;
 mod notify;
 mod rar5;
 mod reload;
@@ -36,7 +37,7 @@ use velo_engine::net::NetInterface;
 
 use archive_jobs::ArchiveJob;
 use browser_jobs::{Existing, Wish};
-use folders::package_dir;
+use folders::wanted_dir;
 use waiting::{adapters, blocking, net_guard};
 
 struct AppState {
@@ -83,19 +84,20 @@ async fn add_url(
     start: Option<bool>,
     filename: Option<String>,
     folder: Option<String>,
+    dir: Option<String>,
     headers: Option<Vec<(String, String)>>,
     timing: Option<DownloadTiming>,
     browser: Option<bool>,
     existing: Option<Existing>,
 ) -> Res<Option<velo_core::Added>> {
     let url = url.trim().to_string();
-    let wish = Wish { filename: filename.clone(), folder: folder.clone(), existing, entry: None };
+    let wish = Wish { filename: filename.clone(), folder: folder.clone(), dir: dir.clone(), existing, entry: None };
+    let m = s.mgr.clone();
+    let dir = blocking(move || wanted_dir(&m, folder, dir, None)).await??;
     if browser == Some(true) {
         queue_browser(&app, &s.mgr, &s.browser, &url, wish).await?;
         return Ok(None);
     }
-    let m = s.mgr.clone();
-    let dir = blocking(move || package_dir(&m, folder, None)).await?;
     let opts = AddOptions {
         start: start.unwrap_or(true),
         retry_at: timing.as_ref().and_then(|t| t.retry_at),
@@ -339,19 +341,21 @@ async fn on_bridge(app: tauri::AppHandle, mgr: Manager, pending: Arc<Mutex<Vec<G
             let wish = found.as_ref().map(|j| j.wish.clone()).unwrap_or_default();
             let (folder, filename) = (wish.folder, wish.filename.or(filename));
             // „Ersetzen“ im LinkGrabber meint die Datei in Velos Ordner, nicht die im Ordner des Browsers
-            let dir = dir.filter(|_| wish.existing != Some(Existing::Replace));
+            let dir = dir.filter(|_| wish.existing != Some(Existing::Replace) && wish.dir.is_none());
+            let target = target.filter(|_| wish.dir.is_none());
             let (notice, name) = (app.clone(), filename.clone().unwrap_or_else(|| url.clone()));
             let work = async move {
                 pump_browser(&app, &mgr, &browser).await;
                 let m = mgr.clone();
                 let wanted = dir.clone();
-                let job = found.clone();
+                let (job, chosen) = (found.clone(), wish.dir);
                 let (entry, dir, missing) = match blocking(move || {
                     let entry = job.and_then(|j| reload::waiting_entry(&m, &j));
                     let missing = wanted.filter(|d| entry.is_none() && !std::path::Path::new(d).is_dir());
-                    (entry, package_dir(&m, folder, dir), missing)
+                    wanted_dir(&m, folder, chosen, dir).map(|dir| (entry, dir, missing))
                 })
                 .await
+                .flatten()
                 {
                     Ok(found) => found,
                     Err(e) => return Reply::err(e),
@@ -469,9 +473,10 @@ async fn resume_all(s: State<'_, AppState>) -> Res<()> {
 
 /// Ordnerauswahl von Windows. `None`: abgebrochen.
 #[tauri::command]
-async fn choose_folder(app: tauri::AppHandle, current: Option<String>) -> Res<Option<String>> {
+async fn choose_folder(app: tauri::AppHandle, current: Option<String>, title: Option<String>) -> Res<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
-    let mut d = app.dialog().file().set_title(local("Speicherort für Downloads", "Download folder"));
+    let title = title.unwrap_or_else(|| local("Speicherort für Downloads", "Download folder").into());
+    let mut d = app.dialog().file().set_title(title);
     if let Some(dir) = current.filter(|d| std::path::Path::new(d).is_dir()) {
         d = d.set_directory(dir);
     }
@@ -483,6 +488,9 @@ async fn choose_folder(app: tauri::AppHandle, current: Option<String>) -> Res<Op
 async fn open_file(app: tauri::AppHandle, s: State<'_, AppState>, id: i64) -> Res<()> {
     let m = s.mgr.clone();
     blocking(move || {
+        if m.is_moving(id) {
+            return Err("Die Datei wird gerade verschoben.".into());
+        }
         let path = std::path::PathBuf::from(m.get(id).map_err(err)?.path);
         folders::existing_file(&path)?;
         app.opener().open_path(path.to_string_lossy(), None::<&str>).map_err(err)
@@ -748,6 +756,7 @@ pub fn run() {
                 browser.lock().unwrap().restore(&saved, Instant::now());
             }
             activity::watch(app.handle().clone(), mgr.clone(), browser.clone(), app.state::<ArchiveJob>().inner().clone());
+            moves::watch(app.handle().clone(), mgr.clone());
             let (h, m, b) = (app.handle().clone(), mgr.clone(), browser.clone());
             tauri::async_runtime::spawn(async move {
                 loop {
@@ -838,6 +847,11 @@ pub fn run() {
             pause_all,
             resume_all,
             choose_folder,
+            moves::move_items,
+            moves::cancel_move,
+            moves::rename_item,
+            moves::missing_files,
+            moves::disk_space,
             archive_jobs::check_archive_parts,
             archive_jobs::test_archive,
             archive_jobs::extract_archive,

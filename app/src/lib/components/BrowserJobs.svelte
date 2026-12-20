@@ -63,7 +63,7 @@
 
 <style>
   .jobs {
-    margin: 0 16px 10px;
+    margin: 0 16px 10px 6px;
     padding: 8px 12px;
     border-radius: 12px;
     background: var(--fill-1);

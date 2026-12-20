@@ -19,7 +19,7 @@ export interface Place {
 
 export type KeyAction =
   | "settings" | "add" | "search"
-  | "remove" | "delete" | "copy" | "activate" | "folder" | "toggle"
+  | "remove" | "delete" | "copy" | "activate" | "folder" | "toggle" | "rename"
   /** nur die Zeile im Fokus auswählen */
   | "mark"
   /** vielleicht eine Taste der Auswahl, das entscheidet `dl.selectByKey` */
@@ -38,6 +38,7 @@ export function keyAction(e: Key, { dialog, field, button, row, marked }: Place)
   if (move) return { move };
   if (!marked && row === null) return "select";
   if (key === "delete") return e.shiftKey ? "delete" : "remove";
+  if (key === "f2" && !e.ctrlKey && !e.shiftKey && !e.altKey && (marked === 1 || row !== null)) return "rename";
   if (e.ctrlKey && !e.shiftKey && !e.altKey && key === "c") return "copy";
   if (button) return "select";
   if (key === "enter" && !e.shiftKey && !e.altKey) return e.ctrlKey ? "folder" : "activate";

@@ -19,6 +19,15 @@ pub fn package_dir(mgr: &Manager, folder: Option<String>, browser: Option<String
     }
 }
 
+/// Wie `package_dir`, aber mit dem Ordner, den der Nutzer im LinkGrabber gewaehlt hat. Fehlt der,
+/// ist das ein Fehler: Nie still woanders speichern.
+pub fn wanted_dir(mgr: &Manager, folder: Option<String>, chosen: Option<String>, browser: Option<String>) -> Res<Option<PathBuf>> {
+    match &chosen {
+        Some(d) if !Path::new(d).is_absolute() || !Path::new(d).is_dir() => Err(format!("Ordner nicht gefunden: {}", Path::new(d).display())),
+        _ => Ok(package_dir(mgr, folder, chosen.or(browser))),
+    }
+}
+
 #[derive(serde::Deserialize)]
 pub struct Target {
     folder: Option<String>,
@@ -27,15 +36,15 @@ pub struct Target {
 
 /// Groessen der Dateien, die dort schon liegen, `null` fuer freie Ziele.
 #[tauri::command]
-pub async fn existing_targets(s: tauri::State<'_, AppState>, targets: Vec<Target>) -> Res<Vec<Option<u64>>> {
+pub async fn existing_targets(s: tauri::State<'_, AppState>, targets: Vec<Target>, dir: Option<String>) -> Res<Vec<Option<u64>>> {
     let m = s.mgr.clone();
-    blocking(move || existing(&m, targets)).await?
+    blocking(move || existing(&m, targets, dir.as_deref())).await?
 }
 
-fn existing(mgr: &Manager, targets: Vec<Target>) -> Res<Vec<Option<u64>>> {
-    let own = mgr.settings().download_dir;
+fn existing(mgr: &Manager, targets: Vec<Target>, dir: Option<&str>) -> Res<Vec<Option<u64>>> {
+    let own = dir.map_or_else(|| mgr.settings().download_dir, PathBuf::from);
     let path = |t: Target| {
-        package_dir(mgr, t.folder, None).unwrap_or_else(|| own.clone()).join(velo_engine::filename::sanitize(&t.filename))
+        package_dir(mgr, t.folder, dir.map(Into::into)).unwrap_or_else(|| own.clone()).join(velo_engine::filename::sanitize(&t.filename))
     };
     mgr.existing_files(&targets.into_iter().map(path).collect::<Vec<_>>()).map_err(err)
 }
@@ -163,8 +172,29 @@ mod tests {
             // Unerlaubte Zeichen wie beim Anlegen ersetzt
             target(Some("Paket"), "a?b.zip"),
             target(None, ""),
-        ]);
+        ], None);
         assert_eq!(found, Ok(vec![Some(3), None, Some(5), None]));
+    }
+
+    #[test]
+    fn gewaehlter_ordner_gilt_oder_meldet_einen_fehler() {
+        let f = Fixture::new();
+        let text = |p: &Path| p.to_string_lossy().into_owned();
+        let (filme, browser) = (f.path("Filme"), f.path("Browser"));
+        std::fs::create_dir(&filme).unwrap();
+        std::fs::create_dir(&browser).unwrap();
+        std::fs::write(filme.join("a.zip"), b"1234").unwrap();
+        // Geht dem Ordner des Browsers vor, der Paketordner liegt darunter
+        let dir = wanted_dir(&f.mgr, Some("Paket".into()), Some(text(&filme)), Some(text(&browser)));
+        assert_eq!(dir, Ok(Some(filme.join("Paket"))));
+        assert_eq!(wanted_dir(&f.mgr, None, None, Some(text(&browser))), Ok(Some(browser.clone())));
+        // Nie still woanders speichern
+        for weg in [text(&f.path("gibt es nicht")), "Filme".into()] {
+            let r = wanted_dir(&f.mgr, None, Some(weg.clone()), Some(text(&browser)));
+            assert_eq!(r, Err(format!("Ordner nicht gefunden: {weg}")));
+        }
+        let da = vec![Target { folder: None, filename: "a.zip".into() }];
+        assert_eq!(existing(&f.mgr, da, Some(&text(&filme))), Ok(vec![Some(4)]));
     }
 
     #[test]

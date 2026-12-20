@@ -9,11 +9,13 @@
   import DownloadList from "$lib/components/DownloadList.svelte";
   import DropOverlay from "$lib/components/DropOverlay.svelte";
   import Sidebar from "$lib/components/Sidebar.svelte";
+  import FileJobs from "$lib/components/FileJobs.svelte";
   import LinkGrabber from "$lib/components/LinkGrabber.svelte";
   import PerfOverlay from "$lib/components/PerfOverlay.svelte";
   import DuplicateDialog from "$lib/components/DuplicateDialog.svelte";
   import ReloadDialog from "$lib/components/ReloadDialog.svelte";
   import RemoveDialog from "$lib/components/RemoveDialog.svelte";
+  import RenameDialog from "$lib/components/RenameDialog.svelte";
   import SettingsDialog from "$lib/components/SettingsDialog.svelte";
   import Toasts from "$lib/components/Toasts.svelte";
   import Toolbar from "$lib/components/Toolbar.svelte";
@@ -69,6 +71,7 @@
     activate: () => dl.activate(),
     folder: () => dl.selected !== null && dl.showInFolder(dl.selected),
     toggle: () => dl.togglePause(),
+    rename: () => dl.selected !== null && dl.files.askRename(dl.selected),
     mark: () => {},
   };
 </script>
@@ -82,6 +85,7 @@
     <main>
       <Toolbar bind:addInput bind:searchInput />
       <BrowserJobs />
+      <FileJobs />
       <ActionBar />
       <DownloadList />
     </main>
@@ -95,6 +99,7 @@
 <ContextMenu />
 <RemoveDialog />
 <ReloadDialog />
+<RenameDialog />
 <DuplicateDialog />
 <ArchiveDialog />
 <Toasts />

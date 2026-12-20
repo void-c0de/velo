@@ -24,6 +24,7 @@
   const kind = $derived(kindOf(item.filename));
   const reaction = $derived(dl.reaction(item.id));
   const locked = $derived(!!dl.pending[item.id]);
+  const missing = $derived(dl.files.isMissing(item));
   const selected = $derived(dl.marked.has(item.id));
 
   let checkEl = $state<HTMLElement>();
@@ -56,6 +57,7 @@
         ].filter(Boolean).join("  ·  ");
       }
       case "done":
+        if (missing) return tr("Datei nicht mehr da");
         return item.finished_at ? `${bytes(size)} · ${finishedText(item.finished_at, dl.clock)}` : bytes(size);
       case "paused":
         return tr("Pausiert · {done} von {size}", { done: bytes(item.done), size: bytes(size) }) + (item.resumable ? "" : " · " + tr("Server kann nicht fortsetzen"));
@@ -72,6 +74,7 @@
 <div
   class="row {item.state}"
   class:selected
+  class:missing
   class:solo={selected && !dl.multi}
   data-id={item.id}
   role="button"
@@ -89,7 +92,7 @@
       <span class="name" title={item.filename}>{item.filename}</span>
       {#if item.state === "running"}
         <span class="spd num">{speed(spd)}</span>
-      {:else if item.state === "done"}
+      {:else if item.state === "done" && !missing}
         <span class="ok" bind:this={checkEl}><Icon name="check" size={15} /></span>
       {/if}
     </div>
@@ -109,6 +112,8 @@
       <button class="icon-btn" title={tr("Fortsetzen")} aria-label={tr("Fortsetzen")} disabled={locked} onclick={(e) => (e.stopPropagation(), dl.resume(item.id))}><Icon name="play" /></button>
     {:else if item.state === "failed"}
       <button class="icon-btn" title={tr("Erneut versuchen")} aria-label={tr("Erneut versuchen")} disabled={locked} onclick={(e) => (e.stopPropagation(), dl.resume(item.id))}><Icon name="retry" /></button>
+    {:else if missing}
+      <button class="icon-btn" title={tr("Neu laden")} aria-label={tr("Neu laden")} disabled={locked} onclick={(e) => (e.stopPropagation(), dl.requestReload([item.id]))}><Icon name="retry" /></button>
     {:else}
       <button class="icon-btn" title={tr("Öffnen")} aria-label={tr("Öffnen")} onclick={(e) => (e.stopPropagation(), dl.openFile(item.id))}><Icon name="open" /></button>
     {/if}
@@ -139,6 +144,10 @@
   /* Mehrere markiert: deutlich von der Zeile unter der Maus zu unterscheiden */
   .row.selected:not(.solo) {
     background: var(--accent-soft);
+  }
+  .row.missing .name,
+  .row.missing .bar {
+    opacity: 0.5;
   }
   .shine {
     position: absolute;

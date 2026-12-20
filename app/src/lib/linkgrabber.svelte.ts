@@ -5,7 +5,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { checkOrder, hidePages, onlyNew } from "./grabfilter";
 import { LatestWriter } from "./latest";
 import type { AddSummary } from "./notices";
-import type { Added, Existing, GrabLink, GrabPackage, LinkCheck, LinkKind } from "./types";
+import { rememberFolder, storedFolders } from "./space";
+import type { Added, DiskSpace, Existing, GrabLink, GrabPackage, LinkCheck, LinkKind } from "./types";
 
 export interface Row {
   link: GrabLink;
@@ -50,6 +51,10 @@ class LinkGrabber {
   startLocal = $state("");
   /** Vorgabe für schon vorhandene Dateien. „auto“: gleiche Größe überspringen, sonst entscheidet der Kern. */
   existing = $state<Existing | "auto">("auto");
+  /** Ordner nur für diese Sammlung, null: der aus den Einstellungen */
+  dir = $state<string | null>(null);
+  folders = $state<string[]>([]);
+  space = $state<DiskSpace | null>(null);
   #run = 0;
   #targets = new LatestWriter<void>(() => this.#findExisting());
 
@@ -60,6 +65,8 @@ class LinkGrabber {
   /** Ausgewählte, deren Datei es am Ziel schon gibt */
   conflicts = $derived(this.selectedRows.filter((r) => this.choice(r)).length);
   selectedSize = $derived(this.selectedRows.reduce((a, r) => a + (r.check?.size ?? 0), 0));
+  /** So viel fehlt am gewählten Ort, sonst 0 */
+  lacking = $derived(this.space?.free == null ? 0 : Math.max(0, this.selectedSize - this.space.free));
   #pages = $derived(this.rows.filter((r) => this.kindOf(r) === "page").length);
   hidesPages = $derived(hidePages(this.rows.map((r) => ({ kind: this.kindOf(r), done: !!r.check })), this.showPages));
   /** Ausgeblendete, schon gepruefte Webseiten */
@@ -86,6 +93,8 @@ class LinkGrabber {
       this.planStart = false;
       this.startLocal = "";
       this.existing = "auto";
+      this.folders = storedFolders();
+      void this.setDir(null);
     }
     if (plan) this.planStart = true;
     const fresh = onlyNew(links, packages, new Set(this.rows.map((r) => r.link.url)));
@@ -203,6 +212,25 @@ class LinkGrabber {
     void this.refreshTargets();
   }
 
+  /** Anderer Ordner für diese Sammlung */
+  async setDir(dir: string | null) {
+    this.dir = dir;
+    this.space = null;
+    if (dir) this.folders = rememberFolder(dir);
+    void this.refreshTargets();
+    try {
+      const space = await invoke<DiskSpace | undefined>("disk_space", { dir });
+      if (this.dir === dir) this.space = space ?? null;
+    } catch {
+      // Dann steht nur der Ordner da
+    }
+  }
+
+  async chooseDir() {
+    const dir = await invoke<string | null>("choose_folder", { current: this.dir ?? this.space?.dir ?? null, title: tr("Speichern in") });
+    if (dir) await this.setDir(dir);
+  }
+
   /** Neue Vorgabe für alle, einzeln Gewähltes fällt weg. */
   setExisting(to: Existing | "auto") {
     this.existing = to;
@@ -221,6 +249,10 @@ class LinkGrabber {
 
   #folder(p: Pkg): string | null {
     return this.folderPerPackage && p.rows.length > 1 ? p.name : null;
+  }
+
+  get #chosen() {
+    return this.dir ? { dir: this.dir } : {};
   }
 
   /** Name, den Velo vorgibt. null: Der Server entscheidet beim Anlegen. */
@@ -248,7 +280,7 @@ class LinkGrabber {
       }),
     );
     if (!asked.length) return;
-    const sizes = (await invoke<(number | null)[]>("existing_targets", { targets: asked.map((a) => a.target) })) ?? [];
+    const sizes = (await invoke<(number | null)[]>("existing_targets", { targets: asked.map((a) => a.target), ...this.#chosen })) ?? [];
     asked.forEach(({ row }, i) => (row.exists = sizes[i] ?? null));
   }
 
@@ -293,7 +325,7 @@ class LinkGrabber {
         continue;
       }
       try {
-        const how = await invoke<Added | null>("add_url", { url: j.url, start: true, filename: j.filename, folder: j.folder, headers: j.headers, timing: { retryAt: j.retryAt, scheduledAt }, browser: j.browser, existing: j.existing });
+        const how = await invoke<Added | null>("add_url", { url: j.url, start: true, filename: j.filename, folder: j.folder, headers: j.headers, timing: { retryAt: j.retryAt, scheduledAt }, browser: j.browser, existing: j.existing, ...this.#chosen });
         sum[how ?? "browser"]++;
       } catch (e) {
         sum.errors.push(`${j.url}: ${trm(e)}`);

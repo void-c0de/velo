@@ -7,7 +7,7 @@ import { needsConfirm } from "./removal";
 import type { Item } from "./types";
 
 export type Action =
-  | "open" | "folder" | "extract" | "start" | "pause" | "resume" | "reload" | Move | "archive"
+  | "open" | "folder" | "extract" | "start" | "pause" | "resume" | "reload" | Move | "archive" | "relocate" | "rename" | "stopmove"
   | "copy" | "remove" | "delete" | "all" | "downloads";
 
 export interface Entry {
@@ -26,6 +26,10 @@ export interface MenuContext {
   busy: boolean;
   /** gestartet, aber noch nicht am Laden */
   starting: boolean;
+  /** Dateien ziehen gerade um oder warten darauf */
+  moving: boolean;
+  /** Alle Dateien sind verschwunden */
+  missing: boolean;
 }
 
 const MOVE_ENTRY: Record<Move, Entry> = {
@@ -36,16 +40,16 @@ const MOVE_ENTRY: Record<Move, Entry> = {
 };
 
 /** Gruppen von Einträgen, dazwischen steht eine Linie. */
-export function menuFor(items: Item[], { moves, archive, busy, starting }: MenuContext): Entry[][] {
+export function menuFor(items: Item[], { moves, archive, busy, starting, moving, missing }: MenuContext): Entry[][] {
   const one = items.length === 1 ? items[0] : null;
   const t = tally(items);
   const move = (m: Move): Entry => ({ id: m, label: tr(MOVE_ENTRY[m].label), keys: tr(MOVE_ENTRY[m].keys!) });
   const failedOnly = items.every((i) => i.state === "done" || i.state === "failed");
   const groups: (Entry | false | null)[][] = [
     [
-      one?.state === "done" && { id: "open", label: tr("Öffnen"), keys: "Enter" },
+      one?.state === "done" && !missing && { id: "open", label: tr("Öffnen"), keys: "Enter" },
       one && { id: "folder", label: tr("Im Ordner zeigen"), keys: tr("Strg+Enter") },
-      one?.state === "done" && isArchive(one.filename) && { id: "extract", label: tr("Entpacken …") },
+      one?.state === "done" && !missing && isArchive(one.filename) && { id: "extract", label: tr("Entpacken …") },
     ],
     busy
       ? []
@@ -54,6 +58,12 @@ export function menuFor(items: Item[], { moves, archive, busy, starting }: MenuC
           t.pausable > 0 && { id: "pause", label: tr("Pausieren"), keys: tr("Leertaste") },
           t.resumable > 0 && { id: "resume", label: tr(failedOnly ? "Erneut versuchen" : "Fortsetzen"), keys: t.pausable ? undefined : tr("Leertaste") },
           { id: "reload", label: tr(needsConfirm(items) ? "Neu laden …" : "Neu laden") },
+        ],
+    moving
+      ? [{ id: "stopmove", label: tr("Verschieben abbrechen") }]
+      : [
+          !missing && { id: "relocate", label: tr("Verschieben nach …") },
+          one && !missing && { id: "rename", label: tr("Umbenennen …"), keys: "F2" },
         ],
     [...moves.map(move), archive !== null && { id: "archive", label: archive }],
     [

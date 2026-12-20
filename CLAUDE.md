@@ -62,6 +62,8 @@ Alles liegt im Projektordner. Nicht im Git: `target/` (Build), `dist/` (Erweiter
 - **Warteschlange**: Reihenfolge steht in `downloads.position`. Die Oberfläche rechnet jeden Schritt in „vor Eintrag X“ um (`order.ts`, `Manager::reorder`).
 - **Entfernen** (`remove_items`): erst die Datei, dann der Eintrag. Angefangenes geht immer mit, Fertiges bleibt, kommt in den Papierkorb oder wird gelöscht (`FileMode`).
 - **Speicherort**: Downloads aus dem Browser landen in dem Ordner, den der Browser vorgibt, sonst in Velos Ordner.
+- **Verschieben und Umbenennen** (`relocate.rs`): Vor dem ersten Handgriff steht `umzug:<id>` in `kv`, das Original bleibt, bis der Eintrag auf die neue Datei zeigt. Kopiert wird nur auf ein anderes Laufwerk, bei Teildateien nur das Geladene. Nach einem Absturz klärt `mend`, wo die Daten liegen, vorher startet der Eintrag nicht (`away`). Eine kopierte Teildatei zählt ohne ihr Original nie als Stand (`copied`), und Reste eines gescheiterten Umzugs räumt Velo nur noch weg (`given_up`). Archivteile bekommen nie einen anderen Namen.
+- **Voller Datenträger** (`room.rs`): Was nicht passt, wartet in `no_space`, statt zu scheitern. Gerechnet wird pro Laufwerk, 500 MB bleiben frei. `tend` fragt nur den freien Platz ab, nie den Server.
 - **LinkGrabber** (`grabfilter.ts`): zeigt nur Downloads, Webseiten auf Wunsch. Sind nur Webseiten da, werden sie gezeigt. Dateinamen hinter `#` zählen als Name.
 - Hoster-Tests laufen offline gegen gespeicherte Seiten (`Hosters::with_override`, `Manager::override_hoster`).
 - Keine Captcha-Umgehung, keine Umgehung verschleierter Schutzmechanismen (z. B. Gofile `wt.obf.js` → nicht unterstützt).

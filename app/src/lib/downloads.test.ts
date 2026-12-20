@@ -828,7 +828,7 @@ describe("Kontextmenü", () => {
     const { dl } = await load(list());
     dl.openMenu({ x: 1, y: 2 }, 2);
     expect([[...dl.marked], dl.menu?.ids]).toEqual([[2], [2]]);
-    expect(actions(dl)).toEqual(["folder", "start", "pause", "reload", "down", "bottom", "copy", "remove"]);
+    expect(actions(dl)).toEqual(["folder", "start", "pause", "reload", "relocate", "rename", "down", "bottom", "copy", "remove"]);
     dl.menu = null;
     dl.click(3, { shiftKey: true });
     dl.openMenu({ x: 1, y: 2 }, 2);
@@ -1177,5 +1177,91 @@ describe("LinkGrabber", () => {
     h.ok({ url: "https://x.test/a", kind: "direct", status: "online", size: 1, filename: null, content_type: null, resumable: true, message: null });
     await flush();
     expect(grabber.pkgs[0].rows[0].selected).toBe(false);
+  });
+});
+
+describe("Dateien", () => {
+  const CHECK = 11_000;
+
+  it("verschiebt mehrere, zeigt den Stand und führt danach zum Ordner", async () => {
+    const { dl } = await load([item(1, "done"), item(2, "paused")]);
+    const h = held();
+    api.handlers.choose_folder = () => "D:\\Filme";
+    api.handlers.move_items = () => h.p;
+    const done = dl.files.askMove([1, 2]);
+    await flush();
+    expect(api.calls.filter((c) => c.cmd === "move_items").map((c) => c.args)).toEqual([{ ids: [1, 2], dir: "D:\\Filme" }]);
+    api.events["velo://moves"]({ payload: [{ id: 1, done: 45, total: 100, active: true }, { id: 2, done: 0, total: 0, active: false }] });
+    expect([1, 2].map((id) => dl.reaction(id))).toEqual(["Wird verschoben … 45 %", "Wartet aufs Verschieben"]);
+    dl.openMenu({ x: 0, y: 0 }, 1);
+    expect(dl.menu?.entries.flat().map((e) => e.id)).toContain("stopmove");
+    await dl.files.cancel([2]);
+    expect(api.calls.at(-1)).toEqual({ cmd: "cancel_move", args: { ids: [2] } });
+    api.events["velo://moves"]({ payload: [] });
+    h.ok([{ id: 1, path: "D:/Filme/1.bin", error: null }, { id: 2, path: "C:/2.bin", error: "Abgebrochen" }]);
+    await done;
+    expect(dl.reaction(1)).toBeNull();
+    const toast = dl.toasts.at(-1)!;
+    expect(toast.text).toBe("1 Datei verschoben");
+    toast.action!.run();
+    expect(api.calls.at(-1)).toEqual({ cmd: "show_in_folder", args: { id: 1 } });
+  });
+
+  it("ohne gewählten Ordner passiert nichts", async () => {
+    const { dl } = await load([item(1, "done")]);
+    api.handlers.choose_folder = () => null;
+    await dl.files.askMove([1]);
+    expect(count("move_items")).toBe(0);
+  });
+
+  it("Umbenennen liefert den Grund, wenn es nicht geht", async () => {
+    const { dl } = await load([item(1, "done")]);
+    dl.files.askRename(1);
+    expect(dl.files.renaming).toBe(1);
+    api.handlers.rename_item = () => Promise.reject("„b.bin“ liegt dort schon.");
+    expect(await dl.files.rename(1, "b.bin")).toBe("„b.bin“ liegt dort schon.");
+    api.handlers.rename_item = () => "C:/c.bin";
+    expect(await dl.files.rename(1, "c.bin")).toBeNull();
+  });
+
+  it("verschwundene Datei: Enter lädt sie neu, danach gilt sie wieder als da", async () => {
+    const { dl } = await load([item(1, "done")]);
+    api.handlers.missing_files = () => [1];
+    await dl.files.check(Date.now() + CHECK);
+    expect(dl.files.isMissing(dl.items[0])).toBe(true);
+    // Nicht bei jedem Wechsel zum Fenster
+    const asked = count("missing_files");
+    await dl.files.check(Date.now() + CHECK + 1000);
+    expect(count("missing_files")).toBe(asked);
+    dl.selected = 1;
+    await dl.activate();
+    await flush();
+    expect(count("open_file")).toBe(0);
+    expect(count("reload_items")).toBe(1);
+    api.channel!.onmessage([{ id: 1, state: "done", done: 100, total: 100, speed: 0, connections: 0, segments: null, error: null }]);
+    expect(dl.files.isMissing(dl.items[0])).toBe(false);
+  });
+
+  it("LinkGrabber: anderer Ordner nur für diese Sammlung, mit Platzanzeige", async () => {
+    const { grabber } = await load([]);
+    api.handlers.disk_space = (a) => ({ dir: a.dir ?? "C:/D", drive: "D:", free: a.dir ? 30 : 1000 });
+    api.handlers.check_link = (a) => ({ url: a.url, kind: "direct", status: "online", size: 50, filename: "a.bin", content_type: null, resumable: true, message: null });
+    api.handlers.choose_folder = () => "D:/Filme";
+    api.handlers.add_url = () => "new";
+    const one = (n: number) => [{ url: `https://x.test/${n}`, kind: "direct" as const, host: "x.test", name: "a.bin" }];
+    grabber.show(one(1), [{ name: "P", members: [0] }]);
+    await flush();
+    expect([grabber.space?.free, grabber.lacking]).toEqual([1000, 0]);
+    await grabber.chooseDir();
+    expect([grabber.dir, grabber.lacking]).toEqual(["D:/Filme", 20]);
+    await grabber.addSelected(null);
+    expect(api.calls.filter((c) => c.cmd === "existing_targets").at(-1)?.args.dir).toBe("D:/Filme");
+    expect(api.calls.find((c) => c.cmd === "add_url")?.args.dir).toBe("D:/Filme");
+    grabber.close();
+    grabber.show(one(2), [{ name: "P", members: [0] }]);
+    expect(grabber.dir).toBeNull();
+    await flush();
+    await grabber.addSelected(null);
+    expect(api.calls.filter((c) => c.cmd === "add_url").at(-1)?.args).not.toHaveProperty("dir");
   });
 });
