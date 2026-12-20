@@ -119,6 +119,12 @@ def write_config(side: Path, resources: dict[str, str]) -> Path:
     return config
 
 
+def prepare_host(side: Path) -> None:
+    side.mkdir(parents=True, exist_ok=True)
+    run(["cargo", "build", "--release", "-p", "velo-host"], ROOT)
+    shutil.copy2(TARGET / "release" / "velo-host.exe", side / f"velo-host-{TRIPLE}.exe")
+
+
 def main() -> None:
     if not os.environ.get("TAURI_SIGNING_PRIVATE_KEY"):
         key = ROOT / "schluessel" / "velo-updater.key"
@@ -133,8 +139,7 @@ def main() -> None:
     side.mkdir(exist_ok=True)
     # Zuerst: Fehlt die Datei, soll das nicht erst nach dem langen Bauen auffallen
     extension = prepare_extension(side)
-    run(["cargo", "build", "--release", "-p", "velo-host"], ROOT)
-    shutil.copy2(TARGET / "release" / "velo-host.exe", side / f"velo-host-{TRIPLE}.exe")
+    prepare_host(side)
     config = write_config(side, prepare_archiver(side) | extension)
     run(["npm", "run", "tauri", "build", "--", "--config",
          config.relative_to(ROOT / "app").as_posix()], ROOT / "app")

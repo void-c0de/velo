@@ -14,6 +14,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from build_release import prepare_host
+
 ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "app"
 REPO = "void-c0de/velo"
@@ -86,6 +88,8 @@ def main() -> None:
     replace_once(APP / "src-tauri" / "Cargo.toml", r'^(version = ")[^"]+(")', version)
     run("npm", "version", version, "--no-git-tag-version", "--allow-same-version", cwd=APP)
 
+    # Beim Bauen legt Tauri diese Kopie neben die Programme. Eine alte landete sonst in den Tests.
+    prepare_host(APP / "src-tauri" / "binaries")
     run("cargo", "test", "--workspace")
     run("cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings")
     run("npm", "run", "check", cwd=APP)
