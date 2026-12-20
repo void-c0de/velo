@@ -15,8 +15,8 @@ export const CORE_EN = {
   "Zielordner konnte nicht angelegt werden: {e}": "The destination folder could not be created: {e}",
   "Das Archiv wird erst nach Abschluss des Downloads entpackt.": "The archive can only be extracted once the download has finished.",
   "Velo entpackt oder prüft gerade ein anderes Archiv.": "Velo is already extracting or checking another archive.",
-  "Ein Teil des Archivs fehlt: {name}": "A part of the archive is missing: {name}",
-  "Das Archiv ist beschädigt: {name}": "The archive is damaged: {name}",
+  "Ein Teil des Archivs fehlt: „{name}“": "A part of the archive is missing: “{name}”",
+  "Das Archiv ist beschädigt: „{name}“": "The archive is damaged: “{name}”",
   "Das Passwort ist falsch oder das Archiv ist beschädigt.": "The password is wrong or the archive is damaged.",
   "Der Zwischenordner „{}“ ließ sich nicht löschen. Velo versucht es beim nächsten Start noch einmal.": "The temporary folder “{}” could not be deleted. Velo will try again the next time it starts.",
   "Das Passwort konnte nicht in der Windows-Anmeldeinformationsverwaltung gespeichert werden.": "The password could not be saved in Windows Credential Manager.",
@@ -29,6 +29,13 @@ export const CORE_EN = {
   "Unbekannter Auftrag": "Unknown browser task",
   "Dort liegt keine Datei.": "There is no file at that location.",
   "{n} Links": "{n} links",
+
+  "Die Datei für Firefox fehlt. Bitte Velo neu installieren.": "The file for Firefox is missing. Please reinstall Velo.",
+  "Velo findet Firefox nicht.": "Velo cannot find Firefox.",
+  "Firefox lässt sich nicht starten: {e}": "Firefox could not be started: {e}",
+
+  // Protokoll
+  "Das Protokoll lässt sich nicht leeren.": "The log could not be cleared.",
 
   // Prüfsumme
   "Die Prüfsumme muss aus {} Hex-Zeichen bestehen.": "The checksum must be {} hexadecimal characters long.",
@@ -121,7 +128,7 @@ export const CORE_EN = {
 
   // Downloads
   "Keine Links gefunden": "No links found",
-  "Nicht geladen: {name}. {e}": "Not downloaded: {name}. {e}",
+  "Nicht geladen: „{name}“. {e}": "Not downloaded: “{name}”. {e}",
   "Der Hoster verlangt ein Captcha. Velo holt die Datei über deinen Browser.": "The file host requires a captcha. Velo will get the file through your browser.",
   "Der Download startet erst im Browser. Velo holt die Datei über deinen Browser.": "This download only starts in a browser. Velo will get the file through your browser.",
   "Link enthält {n} Dateien: bitte im LinkGrabber einzeln hinzufügen": "This link contains {n} files: please add them individually in the LinkGrabber",
@@ -162,7 +169,7 @@ export const CORE_EN = {
   Pausentermin: "pause time",
 
   // Netzwerk und Server
-  "Netzwerkfehler: {0}": "Network error: {0}",
+  "Netzwerkfehler: {}": "Network error: {}",
   "Netzwerkfehler: {m}": "Network error: {m}",
   "Server antwortet mit Status {0}": "Server responded with status {0}",
   "Server ausgelastet oder Verbindungslimit erreicht (Status {0})": "Server busy or connection limit reached (status {0})",

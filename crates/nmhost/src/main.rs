@@ -9,15 +9,20 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
-use velo_bridge::{Reply, Request, pipe_name, read_msg, vpn, write_msg};
+use velo_bridge::{Client, Envelope, Reply, Request, pipe_name, read_msg, vpn, write_msg};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let mut stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
+    let family = family(std::env::args().skip(1));
     loop {
-        let reply = match read_msg::<_, Request>(&mut stdin).await {
-            Ok(Some(req)) => handle(req).await,
+        let reply = match read_msg::<_, Envelope>(&mut stdin).await {
+            Ok(Some(mut msg)) => {
+                let from = msg.from.get_or_insert_with(Client::default);
+                from.browser = from.browser.take().or_else(|| family.map(Into::into));
+                handle(msg).await
+            }
             Ok(None) => break,
             Err(e) => refuse(format!("Ungültige Nachricht: {e}")).await,
         };
@@ -27,16 +32,25 @@ async fn main() {
     }
 }
 
+/// Wer den Host startet. Chrome und Verwandte nennen die Adresse der Erweiterung, Firefox ihre Kennung.
+fn family(mut args: impl Iterator<Item = String>) -> Option<&'static str> {
+    args.find_map(|a| match a.as_str() {
+        "velo@velo.app" => Some("firefox"),
+        a if a.starts_with("chrome-extension://") => Some("chromium"),
+        _ => None,
+    })
+}
+
 #[cfg(windows)]
-async fn handle(req: Request) -> Reply {
+async fn handle(msg: Envelope) -> Reply {
     use velo_bridge::pipe;
     let name = pipe_name();
-    match pipe::request(&name, &req).await {
+    match pipe::request(&name, &msg).await {
         Ok(r) => return r,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return refuse(format!("Verbindung zu Velo gestört: {e}")).await,
     }
-    if matches!(req, Request::Ping | Request::Job { .. }) {
+    if matches!(msg.req, Request::Ping | Request::Job { .. }) {
         return refuse("Velo läuft nicht".into()).await;
     }
     let exe = velo_exe();
@@ -47,7 +61,7 @@ async fn handle(req: Request) -> Reply {
     let t = Instant::now();
     loop {
         tokio::time::sleep(Duration::from_millis(200)).await;
-        match pipe::request(&name, &req).await {
+        match pipe::request(&name, &msg).await {
             Ok(r) => return r,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && t.elapsed() < Duration::from_secs(20) => {}
             Err(e) => return refuse(format!("Velo wurde gestartet, antwortet aber nicht: {e}")).await,
@@ -56,7 +70,7 @@ async fn handle(req: Request) -> Reply {
 }
 
 #[cfg(not(windows))]
-async fn handle(_req: Request) -> Reply {
+async fn handle(_msg: Envelope) -> Reply {
     Reply::err("Nur unter Windows verfügbar")
 }
 

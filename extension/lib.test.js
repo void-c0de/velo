@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULTS, cookieHeader, cookieQuery, dirOf, fileNameOf, grabHeaders, isFileResponse, isOwnDownload, isPrivateHost, isRealLink, jobToken, matchJob, matchLocal, mayGiveBack, menuAction, menuTitle, opensAsDownload, plainName, refererFor, responseName, shouldTakeOver, siteOf, uniqueUrls, vpnAfter } from "./lib.js";
+import { DEFAULTS, browserId, cookieHeader, cookieQuery, dirOf, fileNameOf, grabHeaders, isFileResponse, isOwnDownload, isPrivateHost, isRealLink, jobToken, matchJob, matchLocal, mayGiveBack, menuAction, menuTitle, opensAsDownload, plainName, refererFor, responseName, shouldTakeOver, siteOf, uniqueUrls, vpnAfter } from "./lib.js";
 
 const item = (o) => ({ url: "https://cdn.example.com/a.zip", finalUrl: "", filename: "", mime: "", totalBytes: 0, byExtensionId: undefined, ...o });
+
+describe("browserId", () => {
+  it("erkennt die Browser, auch die mit Chrome in der Kennung", () => {
+    const chrome = "Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+    expect(browserId("Mozilla/5.0 (Windows NT 10.0; rv:140.0) Gecko/20100101 Firefox/140.0")).toBe("firefox");
+    expect(["", " Edg/140.0", " OPR/120.0", " Vivaldi/7.5"].map((s) => browserId(chrome + s))).toEqual(["chrome", "edge", "opera", "vivaldi"]);
+    expect(browserId(chrome, true)).toBe("brave");
+    expect(browserId("etwas anderes")).toBeUndefined();
+  });
+});
 
 describe("shouldTakeOver", () => {
   const s = { ...DEFAULTS };

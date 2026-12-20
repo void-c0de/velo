@@ -50,6 +50,25 @@ export function planMove(order: number[], visible: Iterable<number>, wanted: num
   return look(next) === look(order) ? null : { ids, before };
 }
 
+/**
+ * Ziehen mit der Maus: Der Block landet vor Zeile `slot` der sichtbaren Liste (0 = ganz oben).
+ * Null, wenn sich dadurch nichts Sichtbares ändert.
+ */
+export function planDrop(order: number[], visible: number[], wanted: number[], slot: number): Plan | null {
+  const block = new Set(wanted);
+  const ids = order.filter((id) => block.has(id));
+  const place = new Map(order.map((id, i) => [id, i]));
+  const free = (id: number) => place.has(id) && !block.has(id);
+  const below = visible.slice(slot).find(free);
+  const above = visible.slice(0, slot).findLast(free);
+  if (!ids.length || (below === undefined && above === undefined)) return null;
+  // Ganz unten: gleich hinter den letzten sichtbaren, Ausgeblendetes dahinter bleibt dahinter
+  const before = below ?? order.slice(place.get(above!)! + 1).find((id) => !block.has(id)) ?? null;
+  const shown = new Set(visible);
+  const look = (list: number[]) => list.filter((id) => shown.has(id)).join();
+  return look(applyMove(order, ids, before)) === look(order) ? null : { ids, before };
+}
+
 export const possibleMoves = (order: number[], visible: number[], ids: number[]): Move[] =>
   MOVES.filter((to) => planMove(order, visible, ids, to));
 

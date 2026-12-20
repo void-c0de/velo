@@ -78,7 +78,8 @@ describe("Übersetzung", () => {
     for (const [file, code] of Object.entries(rust)) {
       const shipped = code.replaceAll("\r\n", "\n").split(/\n#\[cfg\(test\)\]\s*\n(?:pub )?mod /)[0];
       for (const line of shipped.split("\n")) {
-        if (/^\s*(\/\/|assert|eprintln|println)|\.expect\(|local\(|unreachable!|Regex|LazyLock|\(\?i\)/.test(line)) continue;
+        // Das Protokoll ist für die Fehlersuche und bleibt deutsch
+        if (/^\s*(\/\/|assert|eprintln|println)|\blogbook::(?:error|info)\(|^\s*(?:error|info)\("|\.expect\(|local\(|unreachable!|Regex|LazyLock|\(\?i\)/.test(line)) continue;
         for (const [, raw] of line.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
           const german = /[äöüÄÖÜß„]/.test(raw) || /^[A-ZÄÖÜ{][^"]*[a-zäöüß:}]+ [^"]*(?:[.!?]|[a-zäöüß]{2,}|\}|\))$/.test(raw);
           if (!german || /^(SELECT|UPDATE|INSERT|DELETE|ALTER|Bearer|\{SELECT\}|Software)/.test(raw)) continue;
@@ -120,7 +121,7 @@ describe("Übersetzung", () => {
     expect(trm(text)).toBe(text);
     i18n.lang = "en";
     expect(trm(text)).toBe("Network adapter “Mullvad” is not connected. Downloads are blocked.");
-    expect(trm("Nicht geladen: a.zip. Server antwortet mit Status 404")).toBe("Not downloaded: a.zip. Server responded with status 404");
+    expect(trm("Nicht geladen: „a.zip“. Server antwortet mit Status 404")).toBe("Not downloaded: “a.zip”. Server responded with status 404");
     expect(trm("Etwas ganz anderes")).toBe("Etwas ganz anderes");
     // Namen mit Sonderzeichen bleiben, wie sie sind
     expect(trm("Ordner nicht gefunden: D:\\$& {x}")).toBe("Folder not found: D:\\$& {x}");
@@ -160,4 +161,9 @@ const IGNORED = new Set<string>([
   "{} {} {}",
   "Velo Download-Manager",
   "Archivpasswort {}",
+  // Zeilen im Protokoll
+  "{at} {text}",
+  "{} {mark} [{area}] {text}",
+  "{}        … noch {n}-mal",
+  "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
 ]);

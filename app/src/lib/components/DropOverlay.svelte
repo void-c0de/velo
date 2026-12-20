@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { tr, trm } from "$lib/i18n.svelte";
+  import { report } from "$lib/errors";
+  import { tr } from "$lib/i18n.svelte";
   // Links, Text oder Textdateien ins Fenster ziehen. Das Overlay pulsiert, beim Loslassen "saugt" es die Links ein.
   import { dl } from "$lib/downloads.svelte";
   import { dragKind, readTextFiles } from "$lib/drop";
@@ -71,7 +72,7 @@
       const files = [...dt.files];
       hide(true);
       (what === "files" ? addFiles(files) : dl.addFromText(text, html)).catch((err) =>
-        dl.toast("error", trm(err instanceof Error ? err.message : err)),
+        dl.toast("error", report(err instanceof Error ? err.message : err)),
       );
     };
     window.addEventListener("dragenter", enter);

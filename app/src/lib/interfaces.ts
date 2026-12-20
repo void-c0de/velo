@@ -1,6 +1,7 @@
 // Netzwerkadapter für die Einstellungen abfragen und ehrlich anzeigen, was bekannt ist.
 
-import { tr, trm } from "./i18n.svelte";
+import { explain } from "./errors";
+import { tr } from "./i18n.svelte";
 import type { NetInterface } from "./types";
 
 export interface ProbeState {
@@ -69,7 +70,7 @@ export function probeHint(s: ProbeState): { text: string; retry: boolean } | nul
   switch (s.phase) {
     case "searching": return { text: tr("Adapter werden gesucht …"), retry: false };
     case "slow": return { text: tr("Windows antwortet nicht auf die Adapterabfrage."), retry: true };
-    case "error": return { text: tr("Die Adapter lassen sich nicht abfragen: {error}", { error: trm(s.error) }), retry: true };
+    case "error": return { text: tr("Die Adapter lassen sich nicht abfragen: {error}", { error: explain(s.error) }), retry: true };
     case "ok": return s.list.length ? null : { text: tr("Windows meldet keinen aktiven Netzwerkadapter."), retry: true };
   }
 }

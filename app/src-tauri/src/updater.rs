@@ -411,9 +411,15 @@ pub async fn install_update(
     let (signature, bytes) = fetch(&downloads.mgr, Github::new, assets).await?;
     let signature =
         std::str::from_utf8(&signature).map_err(|_| "Die Update-Signatur ist ungültig.")?;
+    let handle = app.clone();
     let update = app
         .updater_builder()
         .restart_after_install(true)
+        // Ersetzt die Vorgabe des Updaters. Er beendet Velo danach hart, ohne `RunEvent::Exit`.
+        .on_before_exit(move || {
+            handle.cleanup_before_exit();
+            crate::logbook::finish();
+        })
         .build()
         .map_err(err)?
         .restore_update(serde_json::json!({
@@ -434,6 +440,15 @@ pub async fn install_update(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Der Updater beendet Velo selbst, ohne `RunEvent::Exit`. Ausfuehren laesst sich das im Test nicht.
+    #[test]
+    fn beendet_vor_dem_installieren_das_protokoll() {
+        let code = include_str!("updater.rs").split("mod tests {").next().unwrap();
+        let hook = code.split(".on_before_exit(").nth(1).expect("Aktion vor dem Beenden");
+        let hook = &hook[..hook.find(".build()").unwrap()];
+        assert!(hook.contains("cleanup_before_exit()") && hook.contains("logbook::finish()"), "{hook}");
+    }
 
     fn release(tag: &str, assets: serde_json::Value) -> Release {
         serde_json::from_value(json!({"tag_name": tag, "assets": assets})).unwrap()

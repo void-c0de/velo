@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { tr, trm, trn } from "$lib/i18n.svelte";
+  import { report } from "$lib/errors";
+  import { tr, trn } from "$lib/i18n.svelte";
   import { tick, untrack } from "svelte";
   import { Channel, invoke } from "@tauri-apps/api/core";
   import { CANCELLED, hasNew, lookedAt, NO_FINDINGS, partStates, problemText, reloadable, tested } from "$lib/archive";
@@ -74,7 +75,7 @@
       found = lookedAt(found, now.parts, now.problems);
       return hasNew(seen, problems);
     } catch (e) {
-      if (item?.id === id) error = trm(e);
+      if (item?.id === id) error = report(e);
       return false;
     }
   }
@@ -92,7 +93,7 @@
     try {
       return await invoke<T>(`${kind}_archive`, { id, password: password || null, onProgress });
     } catch (e) {
-      if (String(e) !== CANCELLED) error = trm(e);
+      if (String(e) !== CANCELLED) error = report(e);
       return null;
     } finally {
       job = null;
@@ -158,7 +159,7 @@
       saved = saved.filter((x) => x !== p);
       if (saved.length === 0) listOpen = false;
     } catch (e) {
-      error = trm(e);
+      error = report(e);
     }
   }
 
@@ -184,7 +185,7 @@
       dl.dismissArchive(id);
       dl.toast("success", tr("Entpackt: {name}", { name: filename }));
       // Erst nach Erfolg merken, damit keine falschen Passwörter in der Liste landen
-      if (keep) await invoke("remember_archive_password", { password: used }).catch((e) => dl.toast("error", trm(e)));
+      if (keep) await invoke("remember_archive_password", { password: used }).catch((e) => dl.toast("error", report(e)));
       return;
     }
     if (error) reset();

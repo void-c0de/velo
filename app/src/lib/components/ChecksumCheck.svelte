@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { tr, trm } from "$lib/i18n.svelte";
+  import { report } from "$lib/errors";
+  import { tr } from "$lib/i18n.svelte";
   import { invoke } from "@tauri-apps/api/core";
 
   let { id }: { id: number } = $props();
@@ -25,7 +26,7 @@
     try {
       result = await invoke("check_file", { id, algorithm, expected: expected || null });
     } catch (e) {
-      error = trm(e);
+      error = report(e);
     } finally {
       busy = false;
     }

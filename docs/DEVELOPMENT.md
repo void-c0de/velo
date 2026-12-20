@@ -39,6 +39,9 @@ python tools/build_extension.py    # extension and host manifests
 python tools/sign_firefox.py       # Firefox signature, needs AMO keys
 ```
 
+The installer ships the extension, so `dist/firefox/Velo-<version>.xpi` must exist and be signed for the
+version in `extension/manifest.json`. Run `sign_firefox.py` first if it is missing.
+
 `build_release.py` creates the installer and a matching `.exe.sig`. It uses the local key
 `schluessel/velo-updater.key`. On another machine, set `TAURI_SIGNING_PRIVATE_KEY` to the path of
 the private key and, if needed, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Never commit the private key.

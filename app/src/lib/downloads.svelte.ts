@@ -1,7 +1,8 @@
 // Zentraler Zustand der Oberfläche. Svelte-5-Runes: jede Zeile reagiert nur auf ihre
 // eigenen Felder, darum bleiben 30 Updates/s auch bei hunderten Einträgen billig.
 
-import { i18n, resolveLang, tr, trm, trn, type Lang } from "./i18n.svelte";
+import { explain, report } from "./errors";
+import { i18n, resolveLang, tr, trn, type Lang } from "./i18n.svelte";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { SvelteSet } from "svelte/reactivity";
@@ -16,7 +17,7 @@ import { archiveParts, archivePick, archiveToOffer, isArchive, survivor, tally }
 import { matchesWords, nextSort, parseSort, queuePlaces, searchWords, sortItems, type Sort, type SortKey } from "./listview";
 import { emptyMenu, menuFor, type Entry } from "./menu";
 import { capToasts, describeAdded, describeFailed, describeFinished, describeNotRemoved, type Notice } from "./notices";
-import { applyMove, planMove, possibleMoves, queueOrder, type Move, type Plan } from "./order";
+import { applyMove, planDrop, planMove, possibleMoves, queueOrder, type Move, type Plan } from "./order";
 import { needsConfirm } from "./removal";
 import { byClick, byKey, markOnly, NONE, pick, trim, type Mods, type Selection } from "./selection";
 import type { Added, BrowserJob, Duplicate, FileMode, Filter, GrabLink, GrabPackage, Item, NetStatus, PartProblem, Pending, Removed, SegView, Settings, Tick, ToastAction } from "./types";
@@ -91,6 +92,8 @@ class Downloads {
   /** Schon geladene Dateien, zu denen Velo nachfragt */
   duplicates = $state<Duplicate[]>([]);
   menu = $state.raw<OpenMenu | null>(null);
+  /** Zeilen, die gerade gezogen werden, und die Liste beim Anfassen: solange ordnet sie sich nicht um */
+  drag = $state.raw<{ ids: ReadonlySet<number>; order: number[] } | null>(null);
   totalSpeed = $state(0);
   totalHistory = $state<number[]>([]);
   toasts = $state<Toast[]>([]);
@@ -134,9 +137,10 @@ class Downloads {
   #settingsWriter = new LatestWriter<{ settings: Settings; rev: number }>((v) => this.#writeSettings(v));
 
   visible = $derived.by(() => {
-    if (this.menu) {
+    const fixed = this.menu?.order ?? this.drag?.order;
+    if (fixed) {
       const byId = new Map(this.items.map((i) => [i.id, i]));
-      return this.menu.order.map((id) => byId.get(id)).filter((i) => !!i);
+      return fixed.map((id) => byId.get(id)).filter((i) => !!i);
     }
     const words = searchWords(this.query);
     return sortItems(this.items.filter((it) => matches(it, this.filter) && matchesWords(it, words)), this.sort);
@@ -197,7 +201,7 @@ class Downloads {
     await listen<Duplicate>("velo://already", (e) => {
       if (!this.duplicates.some((d) => d.id === e.payload.id)) this.duplicates.push(e.payload);
     });
-    await listen<Notice>("velo://notice", (e) => void this.toast(e.payload.kind, trm(e.payload.text)));
+    await listen<Notice>("velo://notice", (e) => void this.toast(e.payload.kind, (e.payload.kind === "error" ? report : explain)(e.payload.text)));
     await listen<BrowserJob[]>("velo://browser-jobs", (e) => (this.browserJobs = e.payload));
     this.browserJobs = await invoke<BrowserJob[]>("browser_jobs");
     await this.files.init();
@@ -227,7 +231,7 @@ class Downloads {
         grabber.show(links, packages);
       }
     } catch (e) {
-      this.toast("error", `Click’n’Load: ${trm(e)}`);
+      this.toast("error", `Click’n’Load: ${report(e)}`);
     }
   }
 
@@ -249,7 +253,7 @@ class Downloads {
 
   /** Beim ständigen Nachfragen käme derselbe Fehler sonst immer wieder dazu */
   #listError(e: unknown) {
-    this.#announce("list", null, () => ({ kind: "error", text: trm(e) }));
+    this.#announce("list", null, () => ({ kind: "error", text: report(e) }));
   }
 
   async #load() {
@@ -380,7 +384,7 @@ class Downloads {
     try {
       this.net = await invoke<NetStatus>("set_settings", { settings });
     } catch (e) {
-      this.toast("error", trm(e));
+      this.toast("error", report(e));
       const real = await invoke<Settings>("get_settings");
       // Inzwischen weitergestellt? Dann folgt der nächste Versuch
       if (rev === this.#settingsRev) this.#adopt(real);
@@ -398,7 +402,7 @@ class Downloads {
       const dir = await invoke<string | null>("choose_folder", { current: this.settings?.download_dir ?? null });
       if (dir) await this.setDownloadDir(dir);
     } catch (e) {
-      this.toast("error", trm(e));
+      this.toast("error", report(e));
     }
   }
 
@@ -472,7 +476,7 @@ class Downloads {
       try {
         how = await invoke<Added | null>("add_url", { url, start: true });
       } catch (e) {
-        this.toast("error", `${shorten(url)}: ${trm(e)}`);
+        this.toast("error", `${shorten(url)}: ${report(e)}`);
         return 0;
       }
       if (!how) {
@@ -624,7 +628,7 @@ class Downloads {
       const n = await this.#patient(tr("Neu laden dauert noch …"), invoke<number>("reload_items", { ids: todo }));
       if (n) this.toast("info", trn(n, "Datei kommt über deinen Browser", "{n} Dateien kommen über deinen Browser"));
     } catch (e) {
-      this.toast("error", trm(e));
+      this.toast("error", report(e));
     }
     await this.refresh();
     for (const id of todo) {
@@ -662,7 +666,7 @@ class Downloads {
       }
     } catch (e) {
       back = todo;
-      this.toast("error", trm(e));
+      this.toast("error", report(e));
     }
     await this.#finishRemoval(todo, back);
   }
@@ -799,9 +803,42 @@ class Downloads {
     const order = queueOrder(this.items);
     const plan = planMove(order, this.visible.map((i) => i.id), ids, to);
     if (!plan) return;
+    if (this.#current !== null && plan.ids.includes(this.#current)) this.reveal = { id: this.#current };
+    await this.#reorder(order, plan);
+  }
+
+  /**
+   * Zeile `id` mit der Maus angefasst. Ist sie markiert, kommen alle markierten mit. Liefert, ob
+   * sie sich ziehen lässt. Ein Hinweis sagt, warum es gerade nicht geht.
+   */
+  startDrag(id: number): boolean {
+    const movable = new Set(queueOrder(this.items));
+    if (!movable.has(id)) return false;
+    const hidden = searchWords(this.query).length > 0 || (this.filter !== "all" && this.filter !== "queued");
+    if (this.sort.key !== "queue" || hidden) {
+      const text = tr(hidden ? "Zum Verschieben Suche und Filter aufheben" : "Zum Verschieben nach „Warteschlange“ sortieren");
+      this.#announce("drag", null, () => ({ kind: "info", text }));
+      return false;
+    }
+    // Ohne `reveal`: Die Liste soll unter der Maus nicht rollen
+    if (!this.marked.has(id)) this.#select(pick(id));
+    this.drag = { ids: new Set(this.markedItems.map((i) => i.id).filter((i) => movable.has(i))), order: this.visible.map((i) => i.id) };
+    return true;
+  }
+
+  /** Loslassen vor der sichtbaren Zeile `slot`, ohne Angabe bleibt alles, wie es war. */
+  async endDrag(slot: number | null = null) {
+    const drag = this.drag;
+    if (!drag) return;
+    const order = queueOrder(this.items);
+    const plan = slot === null ? null : planDrop(order, this.visible.map((i) => i.id), [...drag.ids], slot);
+    this.drag = null;
+    if (plan) await this.#reorder(order, plan);
+  }
+
+  async #reorder(order: number[], plan: Plan) {
     applyMove(order, plan.ids, plan.before).forEach((id, i) => (this.#byId.get(id)!.position = i + 1));
     this.#moveRev++;
-    if (this.#current !== null && plan.ids.includes(this.#current)) this.reveal = { id: this.#current };
     if (this.sort.key !== "queue") {
       this.#announce("order", null, () => ({ kind: "info", text: tr("Reihenfolge geändert. Zu sehen mit der Sortierung „Warteschlange“.") }));
     }
@@ -907,7 +944,7 @@ class Downloads {
       await invoke(cmd, args);
     } catch (e) {
       ok = false;
-      this.toast("error", trm(e));
+      this.toast("error", report(e));
     }
     if (reload) await this.refresh();
     return ok;

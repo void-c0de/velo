@@ -52,6 +52,25 @@ async fn format_wie_vom_browser() {
     assert_eq!(j, r#"{"ok":false,"error":"aus","unsure":true}"#);
 }
 
+/// Alte und neue Fassungen muessen sich in beide Richtungen verstehen.
+#[test]
+fn absender_ist_abwaertskompatibel() {
+    use velo_bridge::{Client, Envelope};
+    let download = r#"{"cmd":"download","url":"https://a.de/x.zip","headers":[["A","b"]]}"#;
+    let old: Envelope = serde_json::from_str(download).unwrap();
+    assert_eq!(old.from, None);
+    assert_eq!(old.req, serde_json::from_str(download).unwrap());
+    assert_eq!(serde_json::to_value(&old).unwrap(), serde_json::to_value(&old.req).unwrap());
+
+    for req in [Request::Ping, old.req] {
+        let new = Envelope { req: req.clone(), from: Some(Client { browser: Some("edge".into()), version: Some("0.2.4".into()) }) };
+        let js = serde_json::to_string(&new).unwrap();
+        assert_eq!(serde_json::from_str::<Request>(&js).unwrap(), req, "aeltere Fassung");
+        assert_eq!(serde_json::from_str::<Envelope>(&js).unwrap(), new);
+    }
+    assert!(serde_json::from_str::<Envelope>(r#"{"cmd":"gibtsnicht"}"#).is_err());
+}
+
 #[test]
 fn merkzettel_zum_gewaehlten_vpn() {
     use velo_bridge::vpn::{chosen, remember};

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 from urllib.request import urlretrieve
 
@@ -33,7 +34,58 @@ SEVEN_ZIP_ASSETS = {
 ARCHIVE_RESOURCES = ("7z.exe", "7z.dll", "License.txt")
 
 
-def prepare_archiver(side: Path) -> Path:
+# Gehoeren nicht in die ausgelieferte Erweiterung
+EXTENSION_SKIP = shutil.ignore_patterns("*.test.js", "node_modules", ".vite")
+
+
+def differences(xpi: zipfile.ZipFile, folder: Path) -> list[str]:
+    """Dateien, die in der xpi anders sind als im Ordner. Zeilenenden und Manifest-Format zählen nicht."""
+    def normal(name: str, data: bytes):
+        return json.loads(data) if name == "manifest.json" else data.replace(b"\r\n", b"\n")
+
+    signed = {n: normal(n, xpi.read(n)) for n in xpi.namelist() if not n.startswith("META-INF/") and not n.endswith("/")}
+    ours = {}
+    for path in folder.rglob("*"):
+        parts = path.relative_to(folder).parts
+        if path.is_file() and not any(EXTENSION_SKIP(None, [p]) for p in parts):
+            name = "/".join(parts)
+            ours[name] = normal(name, path.read_bytes())
+    return sorted(n for n in signed.keys() | ours.keys() if signed.get(n) != ours.get(n))
+
+
+def prepare_extension(side: Path, root: Path = ROOT) -> dict[str, str]:
+    """Legt die signierte Firefox-Datei und den Chromium-Ordner bereit, damit es ohne Netz geht.
+
+    Ergebnis: Quelle (ab app/src-tauri) -> Ziel neben dem Programm.
+    """
+    version = json.loads((root / "extension" / "manifest.json").read_text(encoding="utf-8"))["version"]
+    xpi = root / "dist" / "firefox" / f"Velo-{version}.xpi"
+    if not xpi.is_file():
+        sys.exit(
+            f"Die signierte Firefox-Erweiterung {version} fehlt: {xpi.relative_to(root)}\n"
+            "Zuerst signieren: python tools/sign_firefox.py"
+        )
+    with zipfile.ZipFile(xpi) as z:
+        if "META-INF/mozilla.rsa" not in z.namelist():
+            sys.exit(f"{xpi.name} ist nicht von Mozilla signiert.")
+        if json.loads(z.read("manifest.json"))["version"] != version:
+            sys.exit(f"{xpi.name} enthält eine andere Version als {version}.")
+        changed = differences(z, root / "extension")
+    if changed:
+        sys.exit(
+            f"{xpi.name} hat einen anderen Inhalt als extension/: {', '.join(changed)}\n"
+            "Version in extension/manifest.json erhöhen und neu signieren: python tools/sign_firefox.py"
+        )
+    output = side / "extension"
+    if output.exists():
+        shutil.rmtree(output)
+    shutil.copytree(root / "extension", output / "chromium", ignore=EXTENSION_SKIP)
+    shutil.copy2(xpi, output / "velo.xpi")
+    files = sorted(p.relative_to(output).as_posix() for p in output.rglob("*") if p.is_file())
+    return {f"binaries/extension/{f}": f"erweiterung/{f}" for f in files}
+
+
+def prepare_archiver(side: Path) -> dict[str, str]:
     with tempfile.TemporaryDirectory(prefix="velo-7zip-") as tmp:
         staging = Path(tmp)
         for name, checksum in SEVEN_ZIP_ASSETS.items():
@@ -55,8 +107,11 @@ def prepare_archiver(side: Path) -> Path:
         for name in ARCHIVE_RESOURCES:
             shutil.copy2(staging / name, output / name)
 
+    return {f"binaries/archive/{name}": f"archive/{name}" for name in ARCHIVE_RESOURCES}
+
+
+def write_config(side: Path, resources: dict[str, str]) -> Path:
     config = side / "velo-release.json"
-    resources = {f"binaries/archive/{name}": f"archive/{name}" for name in ARCHIVE_RESOURCES}
     config.write_text(
         json.dumps({"bundle": {"resources": resources, "createUpdaterArtifacts": True}}),
         encoding="utf-8",
@@ -74,11 +129,13 @@ def main() -> None:
     # Rust schreibt Quellpfade ins Programm: der Ordner des Nutzers darf dort nicht stehen
     flags = [f"--remap-path-prefix={ROOT}=velo", f"--remap-path-prefix={Path.home()}=home"]
     os.environ["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
-    run(["cargo", "build", "--release", "-p", "velo-host"], ROOT)
     side = ROOT / "app" / "src-tauri" / "binaries"
     side.mkdir(exist_ok=True)
+    # Zuerst: Fehlt die Datei, soll das nicht erst nach dem langen Bauen auffallen
+    extension = prepare_extension(side)
+    run(["cargo", "build", "--release", "-p", "velo-host"], ROOT)
     shutil.copy2(TARGET / "release" / "velo-host.exe", side / f"velo-host-{TRIPLE}.exe")
-    config = prepare_archiver(side)
+    config = write_config(side, prepare_archiver(side) | extension)
     run(["npm", "run", "tauri", "build", "--", "--config",
          config.relative_to(ROOT / "app").as_posix()], ROOT / "app")
     tauri_config = json.loads((ROOT / "app" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))

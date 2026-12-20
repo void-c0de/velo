@@ -2,7 +2,7 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum Error {
-    #[error("Netzwerkfehler: {0}")]
+    #[error("Netzwerkfehler: {}", causes(.0))]
     Http(#[from] reqwest::Error),
     #[error("Server antwortet mit Status {0}")]
     Status(u16),
@@ -40,3 +40,37 @@ impl Error {
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Meldung mit allen Ursachen: erst sie sagen, ob abgelehnt wurde, die Zeit ablief oder das
+/// Zertifikat nicht stimmt. Von der Adresse nur der Host, im Rest stehen oft Zugangsschluessel.
+pub fn causes(e: &reqwest::Error) -> String {
+    let mut text = e.to_string();
+    if let Some(url) = e.url() {
+        text = text.replace(url.as_str(), url.host_str().unwrap_or_default());
+    }
+    let mut next = std::error::Error::source(e);
+    while let Some(e) = next {
+        let cause = e.to_string();
+        if !text.contains(&cause) {
+            text = text + ": " + &cause;
+        }
+        next = e.source();
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn netzwerkfehler_nennt_die_ursache_aber_nur_den_host() {
+        // Freier Port, auf dem niemand antwortet
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let e = reqwest::get(format!("http://127.0.0.1:{port}/geheim.zip?token=geheim")).await.unwrap_err();
+        let text = Error::from(e).to_string();
+        assert!(text.starts_with("Netzwerkfehler: ") && text.contains("127.0.0.1"), "{text}");
+        assert!(text.contains("(os error "), "Ursache fehlt: {text}");
+        assert!(!text.contains("geheim"), "{text}");
+    }
+}

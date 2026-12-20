@@ -37,6 +37,32 @@ fn host_wird_registriert_und_entfernt() {
 }
 
 #[test]
+fn findet_installierte_browser() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = format!(r"Software\VeloTestBrowser{}", std::process::id());
+    let (root, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(&base).unwrap();
+    let add = |key: &str, exe: &str, exists: bool, quoted: bool| {
+        let path = dir.path().join(exe);
+        if exists {
+            std::fs::write(&path, b"").unwrap();
+        }
+        let command = if quoted { format!("\"{}\" --x", path.display()) } else { path.display().to_string() };
+        root.create_subkey(format!(r"{key}\shell\open\command")).unwrap().0.set_value("", &command).unwrap();
+    };
+    add("Microsoft Edge", "msedge.exe", true, true);
+    add("Firefox-308046B0AF4A39CB", "firefox.exe", true, true);
+    add("Firefox-Zwei", "firefox.exe", true, false);
+    add("OperaStable", "Launcher.exe", true, false);
+    add("Brave", "brave.exe", false, true);
+    add("Anderer", "anderer.exe", true, true);
+    root.create_subkey("Leer").unwrap();
+    let found: Vec<_> = register::installed_at(&base).into_iter().map(|b| (b.id, b.exe.is_file())).collect();
+    let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&base);
+    assert_eq!(found, [("firefox", true), ("edge", true), ("opera", true)]);
+    assert!(register::installed_at(&base).is_empty());
+}
+
+#[test]
 fn ids_passen_zur_erweiterung() {
     // Die ID im Code muss zur Schluessel-ID der Erweiterung passen
     let id = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/extension-id.txt")).unwrap();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyMove, moveKey, planMove, possibleMoves, queueOrder, type Move } from "./order";
+import { applyMove, moveKey, planDrop, planMove, possibleMoves, queueOrder, type Move } from "./order";
 import type { DlState } from "./types";
 
 const all = [1, 2, 3, 4, 5];
@@ -60,6 +60,49 @@ describe("Reihenfolge der Warteschlange", () => {
   it("applyMove: fehlt das Ziel, kommt der Block nach vorn", () => {
     expect(applyMove([1, 2, 3], [3], 99)).toEqual([3, 1, 2]);
     expect(applyMove([1, 2, 3], [1], null)).toEqual([2, 3, 1]);
+  });
+});
+
+describe("Ziehen mit der Maus", () => {
+  const drop = (ids: number[], slot: number, visible = all, order = all) => {
+    const p = planDrop(order, visible, ids, slot);
+    return p && applyMove(order, p.ids, p.before);
+  };
+
+  it("landet an der Linie", () => {
+    expect(drop([4], 1)).toEqual([1, 4, 2, 3, 5]);
+    expect(drop([1], 3)).toEqual([2, 3, 1, 4, 5]);
+    expect(drop([2], 0)).toEqual([2, 1, 3, 4, 5]);
+    expect(drop([2], 5)).toEqual([1, 3, 4, 5, 2]);
+  });
+
+  it("an der alten Stelle ändert sich nichts", () => {
+    for (const slot of [2, 3]) expect(drop([3], slot)).toBeNull();
+    expect(drop(all, 2)).toBeNull();
+    expect(drop([], 2)).toBeNull();
+    expect(drop([9], 2)).toBeNull();
+  });
+
+  it("mehrere wandern zusammen, auch wenn die Linie zwischen ihnen liegt", () => {
+    expect(drop([5, 1], 3)).toEqual([2, 3, 1, 5, 4]);
+    expect(drop([2, 4], 3)).toEqual([1, 3, 2, 4, 5]);
+    expect(drop([2, 4], 4)).toEqual([1, 3, 2, 4, 5]);
+  });
+
+  it("Laufendes und Fertiges in der Liste zählt nicht als Ziel", () => {
+    // 8 läuft und steht oben, 9 ist fertig und steht unten
+    const visible = [8, 1, 2, 3, 9];
+    const order = [1, 2, 3];
+    expect(drop([3], 0, visible, order)).toEqual([3, 1, 2]);
+    expect(drop([1], 5, visible, order)).toEqual([2, 3, 1]);
+    // Inzwischen gestartet: nicht mehr zu verschieben
+    expect(drop([8], 3, visible, order)).toBeNull();
+  });
+
+  it("Ausgeblendetes bleibt hinter seinem Nachbarn", () => {
+    // 3 und 5 sind gerade nicht zu sehen
+    expect(drop([1], 3, [1, 2, 4])).toEqual([2, 3, 4, 1, 5]);
+    expect(drop([4], 2, [1, 2, 4])).toBeNull();
   });
 });
 

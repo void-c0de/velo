@@ -304,6 +304,23 @@ describe("Host antwortet nicht", () => {
     await b.message({ type: "ping" }, null);
     expect(b.api.storage.local.data.vpn).toBe(false);
   });
+  it("meldet sich bei Velo und lässt den gemerkten VPN-Stand in Ruhe", async () => {
+    const b = await start({ local: { vpn: true }, host: () => ({ ok: false, error: "Velo läuft nicht" }) });
+    const greetings = () => b.sent.filter((m) => m.cmd === "ping");
+    expect(greetings()).toHaveLength(0);
+    await b.api.runtime.onStartup.emit();
+    await b.api.runtime.onInstalled.emit({ reason: "install" });
+    await settle();
+    expect(greetings()).toHaveLength(2);
+    expect(greetings()[0]).toHaveProperty("from");
+    expect(b.api.storage.local.data.vpn).toBe(true);
+    b.api.env.host = dead;
+    await b.api.runtime.onStartup.emit();
+    await settle();
+    // Im Popup mit Absender, nicht mit dem der Nachricht
+    await b.message({ type: "ping" }, null);
+    expect(b.sent.at(-1).from).not.toHaveProperty("tab");
+  });
   it("Nutzer kann die Sperre im Popup aufheben (Velo deinstalliert)", async () => {
     const b = await start({ local: { vpn: true }, host: dead });
     expect(await b.message({ type: "ping" }, null)).toMatchObject({ ok: false, blocked: true, gone: true });

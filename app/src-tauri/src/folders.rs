@@ -94,7 +94,7 @@ pub async fn save_settings(mgr: &Manager, data: &Path, mut settings: Settings, a
     }
     let saved = mgr.set_settings(settings.clone()).await.map_err(err);
     if let Err(e) = note_vpn(data, mgr.settings().interface.as_deref()) {
-        eprintln!("{e}");
+        crate::logbook::error("VPN", e);
     }
     saved?;
     apply(&settings);

@@ -1,5 +1,6 @@
 // Texte der Hinweise. Viele gleichartige Ereignisse werden zu einer Meldung.
 
+import { explain } from "./errors";
 import { tr, trm, trn } from "./i18n.svelte";
 import type { Added, Moved } from "./types";
 
@@ -56,7 +57,7 @@ export function describeFinished(names: string[]): Notice {
 
 export function describeFailed(list: { name: string; error: string }[]): Notice {
   const { name, error } = list[list.length - 1];
-  const last = `${name}: ${trm(error)}`;
+  const last = `${name}: ${explain(error)}`;
   return { kind: "error", text: list.length === 1 ? last : tr("{n} Downloads fehlgeschlagen, zuletzt {last}", { n: list.length, last }) };
 }
 
@@ -65,7 +66,7 @@ export function describeMoved(list: Moved[]): Notice | null {
   const failed = list.filter((m) => m.error && m.error !== "Abgebrochen");
   const done = trn(n, "{n} Datei verschoben", "{n} Dateien verschoben");
   if (failed.length) {
-    const last = trm(failed[failed.length - 1].error);
+    const last = explain(failed[failed.length - 1].error);
     const text = trn(failed.length, "Nicht verschoben: {last}", "{n} Dateien nicht verschoben, zuletzt: {last}", { last });
     return { kind: "error", text: n ? `${done}. ${text}` : text };
   }
@@ -75,7 +76,7 @@ export function describeMoved(list: Moved[]): Notice | null {
 
 export function describeNotRemoved(list: { name: string; reason: string }[]): Notice {
   const { name, reason } = list[list.length - 1];
-  const last = `${name}. ${trm(reason)}`;
+  const last = `${name}. ${explain(reason)}`;
   return { kind: "error", text: trn(list.length, "Nicht entfernt: {last}", "{n} Einträge nicht entfernt, zuletzt {last}", { last }) };
 }
 

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { tr, trm } from "$lib/i18n.svelte";
+  import { explain } from "$lib/errors";
+  import { tr } from "$lib/i18n.svelte";
   import { updates } from "$lib/updates.svelte";
 </script>
 
@@ -7,7 +8,7 @@
   <h3>Updates</h3>
 
   {#if updates.error}
-    <p role="alert">{trm(updates.error)}</p>
+    <p role="alert">{explain(updates.error)}</p>
   {:else if updates.phase === "checking"}
     <p role="status">{tr("Suche nach Updates …")}</p>
   {:else if updates.phase === "installing"}

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { tr, trm, type LangSetting } from "$lib/i18n.svelte";
+  import { report } from "$lib/errors";
+  import { tr, type LangSetting } from "$lib/i18n.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { tick } from "svelte";
@@ -12,6 +13,8 @@
   import type { NetInterface, WindowEffect } from "$lib/types";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import Icon from "./Icon.svelte";
+  import ExtensionSettings from "./ExtensionSettings.svelte";
+  import HelpSettings from "./HelpSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
   import HosterAccounts from "./HosterAccounts.svelte";
 
@@ -106,7 +109,7 @@
     try {
       await revealItemInDir(dl.settings!.download_dir);
     } catch (e) {
-      dl.toast("error", tr("Der Ordner lässt sich nicht zeigen: {error}", { error: trm(e) }));
+      dl.toast("error", tr("Der Ordner lässt sich nicht zeigen: {error}", { error: report(e) }));
     }
   }
 
@@ -236,6 +239,8 @@
         </p>
       </section>
 
+      <ExtensionSettings />
+
       <HosterAccounts />
 
       <UpdateSettings />
@@ -263,6 +268,8 @@
           <span>{tr("Benachrichtigen, wenn alles fertig ist oder etwas fehlschlägt")} <span class="hint small">{tr("(nur wenn Velo nicht im Vordergrund ist)")}</span></span>
         </label>
       </section>
+
+      <HelpSettings />
     </div>
   </div>
 {/if}

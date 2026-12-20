@@ -1,7 +1,7 @@
 // Velo-Erweiterung: Kontextmenue, Auswahl/Seite an Velo, Download-Uebernahme.
 // Laeuft in Chrome/Edge/Brave/Opera (Service Worker) und Firefox (Hintergrundskript).
 
-import { DEFAULTS, HOST, bare, cookieHeader, cookieQuery, dirOf, fileNameOf, grabHeaders, isFileResponse, isOwnDownload, isPrivateHost, jobToken, matchJob, matchLocal, mayGiveBack, menuAction, menuTitle, opensAsDownload, plainName, refererFor, responseName, shouldTakeOver, siteOf, uniqueUrls, vpnAfter } from "./lib.js";
+import { DEFAULTS, HOST, bare, browserId, cookieHeader, cookieQuery, dirOf, fileNameOf, grabHeaders, isFileResponse, isOwnDownload, isPrivateHost, jobToken, matchJob, matchLocal, mayGiveBack, menuAction, menuTitle, opensAsDownload, plainName, refererFor, responseName, shouldTakeOver, siteOf, uniqueUrls, vpnAfter } from "./lib.js";
 import { tr, trm } from "./i18n.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
@@ -107,6 +107,14 @@ function createMenus() {
 }
 api.runtime.onInstalled.addListener(createMenus);
 api.runtime.onStartup?.addListener(createMenus);
+
+/** Absender für Velo: So weiß es, dass die Erweiterung eingerichtet ist. */
+const client = () => ({ browser: browserId(navigator.userAgent, !!navigator.brave), version: api.runtime.getManifest?.().version });
+
+/** Meldet sich einmal bei Velo. Die Antwort ist egal, sie ändert auch den VPN-Stand nicht. */
+const greet = () => void api.runtime.sendNativeMessage(HOST, { cmd: "ping", from: client() }).catch(() => {});
+api.runtime.onInstalled.addListener(greet);
+api.runtime.onStartup?.addListener(greet);
 
 // Firefox: Text kurz vor dem Anzeigen anpassen ("Markierte Links …", "Link …", "Video …")
 if (isFirefox && api.menus?.onShown) {
@@ -765,7 +773,7 @@ api.runtime.onMessage.addListener((msg, sender, reply) => {
     return true;
   }
   if (msg?.type === "ping") {
-    send({ cmd: "ping" }).then(reply);
+    send({ cmd: "ping", from: client() }).then(reply);
     return true;
   }
   if (msg?.type === "grab-page") {

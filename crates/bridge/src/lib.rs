@@ -57,6 +57,26 @@ pub enum Request {
     Job { token: String, event: String },
 }
 
+/// Wer schickt? Daran erkennt Velo, dass die Erweiterung eingerichtet ist.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Client {
+    /// `firefox`, `chrome`, `edge` … von der Erweiterung, sonst nur die Familie (`firefox`, `chromium`) vom Host
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<String>,
+    /// Fassung der Erweiterung
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+/// Anfrage mit Absender. Aeltere Fassungen schicken ihn nicht mit und ueberlesen ihn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Envelope {
+    #[serde(flatten)]
+    pub req: Request,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Client>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Reply {
     pub ok: bool,
@@ -190,7 +210,9 @@ pub mod pipe {
 
     use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
 
-    use super::{Reply, Request, read_msg, write_msg};
+    use serde::Serialize;
+
+    use super::{Envelope, Reply, Request, read_msg, write_msg};
 
     const ERROR_PIPE_BUSY: i32 = 231;
 
@@ -201,6 +223,15 @@ pub mod pipe {
         F: Fn(Request) -> Fut + Clone + Send + Sync + 'static,
         Fut: Future<Output = Reply> + Send,
     {
+        serve_from(name, move |m| handler(m.req)).await
+    }
+
+    /// Wie `serve`, mit Absender.
+    pub async fn serve_from<F, Fut>(name: &str, handler: F) -> std::io::Result<()>
+    where
+        F: Fn(Envelope) -> Fut + Clone + Send + Sync + 'static,
+        Fut: Future<Output = Reply> + Send,
+    {
         let mut server = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(name)?;
         loop {
             server.connect().await?;
@@ -209,7 +240,7 @@ pub mod pipe {
             let handler = handler.clone();
             tokio::spawn(async move {
                 loop {
-                    let reply = match read_msg::<_, Request>(&mut conn).await {
+                    let reply = match read_msg::<_, Envelope>(&mut conn).await {
                         Ok(Some(req)) => handler(req).await,
                         Ok(None) => break,
                         Err(e) => Reply::err(format!("Ungueltige Nachricht: {e}")),
@@ -223,7 +254,7 @@ pub mod pipe {
     }
 
     /// Eine Anfrage senden. `NotFound`, wenn Velo nicht laeuft.
-    pub async fn request(name: &str, req: &Request) -> std::io::Result<Reply> {
+    pub async fn request(name: &str, req: &impl Serialize) -> std::io::Result<Reply> {
         let mut tries = 0;
         let mut client = loop {
             match ClientOptions::new().open(name) {
@@ -249,12 +280,65 @@ pub mod register {
     use std::path::{Path, PathBuf};
 
     use winreg::RegKey;
-    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
     pub const HOST: &str = "com.velo.app";
     /// ID der Erweiterung in Chrome/Edge/Opera/Brave (aus dem festen Schluessel im Manifest).
     pub const CHROME_ID: &str = "jajiepaaalpmmgkbiooilbhcipnbppip";
     pub const FIREFOX_ID: &str = "velo@velo.app";
+
+    pub struct Installed {
+        pub id: &'static str,
+        pub name: &'static str,
+        pub exe: PathBuf,
+    }
+
+    /// Schluessel, unter dem sich Browser bei Windows anmelden
+    pub const CLIENTS: &str = r"Software\Clients\StartMenuInternet";
+
+    /// Installierte Browser, fuer die es die Erweiterung gibt.
+    pub fn installed() -> Vec<Installed> {
+        installed_at(CLIENTS)
+    }
+
+    pub fn installed_at(path: &str) -> Vec<Installed> {
+        const KNOWN: [(&str, &str, &[&str]); 6] = [
+            ("firefox", "Firefox", &["firefox.exe"]),
+            ("chrome", "Chrome", &["chrome.exe"]),
+            ("edge", "Edge", &["msedge.exe"]),
+            ("brave", "Brave", &["brave.exe"]),
+            ("opera", "Opera", &["opera.exe", "launcher.exe"]),
+            ("vivaldi", "Vivaldi", &["vivaldi.exe"]),
+        ];
+        let mut found = Vec::new();
+        for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            let Ok(clients) = RegKey::predef(root).open_subkey(path) else { continue };
+            for key in clients.enum_keys().flatten() {
+                let command = clients.open_subkey(format!(r"{key}\shell\open\command")).and_then(|k| k.get_value::<String, _>(""));
+                let Some(exe) = command.ok().map(|c| program(&c)).filter(|p| p.is_file()) else { continue };
+                let file = exe.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+                // So heisst auch das Startprogramm anderer Software
+                if file == "launcher.exe" && !key.to_lowercase().contains("opera") {
+                    continue;
+                }
+                if let Some(i) = KNOWN.iter().position(|(_, _, files)| files.contains(&file.as_str())) {
+                    found.push((i, exe));
+                }
+            }
+        }
+        found.sort_by_key(|(i, _)| *i);
+        found.dedup_by_key(|(i, _)| *i);
+        found.into_iter().map(|(i, exe)| Installed { id: KNOWN[i].0, name: KNOWN[i].1, exe }).collect()
+    }
+
+    /// Programm aus einer Befehlszeile wie `"C:\Program Files\x.exe" --neu`
+    fn program(command: &str) -> PathBuf {
+        let c = command.trim();
+        match c.strip_prefix('"') {
+            Some(rest) => rest.split('"').next().unwrap_or_default().into(),
+            None => c.into(),
+        }
+    }
 
     pub struct Target {
         /// Registry-Pfad unter HKCU, z. B. `Software\Google\Chrome\NativeMessagingHosts`

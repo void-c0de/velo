@@ -1,6 +1,7 @@
 // Was die Liste zeigt und in welcher Reihenfolge. Ändert nie, was als Nächstes startet.
 
-import { i18n, tr, trm } from "./i18n.svelte";
+import { explain } from "./errors";
+import { i18n, tr } from "./i18n.svelte";
 import type { DlState, Item } from "./types";
 
 // ---- Suche ----
@@ -114,7 +115,7 @@ export function waitingText(
     return tr(at === item.retry_at ? "Hoster-Wartezeit bis {time}" : "Start geplant für {time}", { time });
   }
   if (blocked) return tr("Wartet auf „{name}“", { name: blocked });
-  if (item.error) return trm(item.error);
+  if (item.error) return explain(item.error);
   return place ? tr("Wartet · Platz {place}", { place }) : tr("Wartet …");
 }
 

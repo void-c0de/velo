@@ -11,6 +11,7 @@ mod access;
 mod auto;
 mod relocate;
 mod room;
+pub mod trace;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1821,6 +1822,9 @@ impl Manager {
                 Error::Engine(e) if e.is_disk_full() && self.try_later(row.id, false) => Some(0),
                 _ => None,
             };
+            if lost {
+                trace::tell(|| format!("nr. {} versucht es erneut: {e}", row.id));
+            }
             let st = self.inner.store.lock().unwrap();
             let _ = match e {
                 Error::HosterWait(seconds) => st.defer(row.id, retry_deadline(seconds)),
@@ -2029,6 +2033,7 @@ impl Manager {
                     && !complete
                     && self.try_later(id, progress)
                 {
+                    trace::tell(|| format!("nr. {id} versucht es erneut: {}", t.error.as_deref().unwrap_or_default()));
                     (t.state, t.error) = (State::Queued, Some(OFFLINE.into()));
                 }
                 if full

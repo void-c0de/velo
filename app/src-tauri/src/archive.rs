@@ -300,10 +300,10 @@ fn failure(f: &Faults, stderr: &str, password: Option<&str>) -> String {
         return if password.is_none_or(str::is_empty) { PASSWORD } else { DOUBT }.into();
     }
     if let Some(name) = f.missing.first() {
-        return format!("Ein Teil des Archivs fehlt: {name}");
+        return format!("Ein Teil des Archivs fehlt: „{name}“");
     }
     if let Some(name) = f.files.first() {
-        return format!("Das Archiv ist beschädigt: {name}");
+        return format!("Das Archiv ist beschädigt: „{name}“");
     }
     let mut details = stderr.trim().to_string();
     if let Some(p) = password.filter(|p| !p.is_empty()) {
@@ -590,6 +590,20 @@ mod tests {
     }
 
     #[test]
+    fn das_protokoll_erfaehrt_keine_namen_aus_dem_archiv() {
+        for stderr in [
+            "ERROR: CRC Failed : Steuer geheim Muster/Auszug geheim Januar.heic",
+            "Missing volume : Urlaub geheim auf Mallorca.part2.rar",
+            "ERROR: Urlaub geheim auf Mallorca.heic",
+        ] {
+            let text = failure(&faults(stderr, "Rar5", &[]), stderr, None);
+            assert!(text.contains("geheim"), "der Nutzer sieht den Namen: {text}");
+            let log = crate::logbook::clean(&text);
+            assert!(!["geheim", "Steuer", "Januar", "Urlaub", "Mallorca"].iter().any(|w| log.contains(w)), "{text} -> {log}");
+        }
+    }
+
+    #[test]
     #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
     fn prueft_mehrteilige_archive_ohne_zu_entpacken() {
         let parts = crate::rar5::sample::film();
@@ -604,7 +618,7 @@ mod tests {
         fs::write(dir.path().join("Film.part4.rar"), bad).unwrap();
         let t = tested(&first, None).unwrap();
         assert_eq!((t.damaged, t.missing, t.ranges), (vec!["zwei.bin".to_string()], vec![], vec![(3, u32::MAX)]));
-        assert_eq!(unpack(&first, None).unwrap_err(), "Das Archiv ist beschädigt: zwei.bin");
+        assert_eq!(unpack(&first, None).unwrap_err(), "Das Archiv ist beschädigt: „zwei.bin“");
 
         fs::remove_file(dir.path().join("Film.part5.rar")).unwrap();
         assert_eq!(tested(&first, None).unwrap().missing, ["Film.part5.rar"]);

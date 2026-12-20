@@ -1,6 +1,7 @@
 // Zustand des LinkGrabbers: gefundene Links, Online-Pruefung, Auswahl, Umbenennungen.
 
-import { tr, trm } from "./i18n.svelte";
+import { report } from "./errors";
+import { tr } from "./i18n.svelte";
 import { invoke } from "@tauri-apps/api/core";
 import { checkOrder, hidePages, onlyNew } from "./grabfilter";
 import { LatestWriter } from "./latest";
@@ -328,7 +329,7 @@ class LinkGrabber {
         const how = await invoke<Added | null>("add_url", { url: j.url, start: true, filename: j.filename, folder: j.folder, headers: j.headers, timing: { retryAt: j.retryAt, scheduledAt }, browser: j.browser, existing: j.existing, ...this.#chosen });
         sum[how ?? "browser"]++;
       } catch (e) {
-        sum.errors.push(`${j.url}: ${trm(e)}`);
+        sum.errors.push(`${j.url}: ${report(e)}`);
       }
       this.addDone++;
     }

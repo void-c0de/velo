@@ -69,7 +69,7 @@ impl std::error::Error for Error {}
 impl From<velo_engine::reqwest::Error> for Error {
     fn from(e: velo_engine::reqwest::Error) -> Self {
         // Ohne Adresse: darin stehen oft Zugangsschluessel
-        Error::Network(if e.is_timeout() { TOO_SLOW.into() } else { e.without_url().to_string() })
+        Error::Network(if e.is_timeout() { TOO_SLOW.into() } else { velo_engine::error::causes(&e.without_url()) })
     }
 }
 

@@ -430,8 +430,8 @@ describe("Neu laden", () => {
 describe("Meldungen", () => {
   it("was das Backend selbst meldet, erscheint als Hinweis", async () => {
     const { dl } = await load([]);
-    api.events["velo://notice"]({ payload: { kind: "error", text: "Nicht geladen: a.zip. Platte voll" } });
-    expect(dl.toasts.map((t) => [t.kind, t.text])).toEqual([["error", "Nicht geladen: a.zip. Platte voll"]]);
+    api.events["velo://notice"]({ payload: { kind: "error", text: "Nicht geladen: „a.zip“. Platte voll" } });
+    expect(dl.toasts.map((t) => [t.kind, t.text])).toEqual([["error", "Nicht geladen: „a.zip“. Platte voll"]]);
   });
 
   it("schon geladene Dateien werden mit Speicherort gesammelt, jede nur einmal", async () => {
@@ -797,6 +797,53 @@ describe("Reihenfolge ändern", () => {
     await dl.move([4], "top");
     expect(ids(dl)).toEqual([1, 2, 3, 4]);
     expect(dl.toasts.map((t) => t.text)).toEqual(["gesperrt"]);
+  });
+
+  it("Ziehen: alle markierten wandern zusammen, solange ordnet sich nichts um", async () => {
+    const { dl } = await load([item(9, "running"), ...list(5)]);
+    api.handlers.reorder = core;
+    dl.click(2);
+    dl.click(4, { ctrlKey: true });
+    expect(dl.startDrag(4)).toBe(true);
+    expect([...dl.drag!.ids].sort()).toEqual([2, 4]);
+    // 1 startet von selbst: Die Zeile bleibt, bis losgelassen wird
+    rows = rows.map((r) => (r.id === 1 ? { ...r, state: "running" as const } : r));
+    await dl.reload();
+    expect(ids(dl)).toEqual([9, 1, 2, 3, 4, 5]);
+    await dl.endDrag(6);
+    expect(sent()).toEqual([{ ids: [2, 4], before: null }]);
+    expect(dl.drag).toBeNull();
+    expect(ids(dl).slice(2)).toEqual([3, 5, 2, 4]);
+    expect([...dl.marked].sort()).toEqual([2, 4]);
+  });
+
+  it("Ziehen: eine nicht markierte Zeile kommt allein, Esc ändert nichts", async () => {
+    const { dl } = await load(list());
+    dl.click(1);
+    expect(dl.startDrag(3)).toBe(true);
+    expect([...dl.marked]).toEqual([3]);
+    await dl.endDrag();
+    expect(dl.drag).toBeNull();
+    expect(sent()).toEqual([]);
+    expect(ids(dl)).toEqual([1, 2, 3, 4]);
+  });
+
+  it("Ziehen: geht nur in der Warteschlange, sonst steht da, warum", async () => {
+    const { dl } = await load([item(9, "running"), item(8, "done"), ...list()]);
+    for (const id of [9, 8]) expect(dl.startDrag(id)).toBe(false);
+    expect(dl.toasts).toHaveLength(0);
+    dl.filter = "queued";
+    expect(dl.startDrag(1)).toBe(true);
+    await dl.endDrag();
+    dl.query = "bin";
+    expect(dl.startDrag(1)).toBe(false);
+    dl.query = "";
+    dl.filter = "all";
+    dl.sort = { key: "name", reverse: false };
+    expect(dl.startDrag(1)).toBe(false);
+    expect(dl.toasts).toHaveLength(1);
+    expect(dl.toasts[0].text).toContain("Warteschlange");
+    expect(dl.drag).toBeNull();
   });
 
   it("Laufendes und Fertiges bleibt, wo es ist", async () => {

@@ -23,7 +23,7 @@ fn edit(mgr: &Manager, change: impl FnOnce(&mut Vec<PathBuf>)) -> Vec<PathBuf> {
     let new = if all.is_empty() { Ok(None) } else { serde_json::to_string(&all).map(Some).map_err(err) };
     let saved = new.and_then(|new| if new == old { Ok(()) } else { mgr.set_note(KEY, new.as_deref()).map_err(err) });
     if let Err(e) = saved {
-        eprintln!("Zwischenordner lassen sich nicht vermerken: {e}");
+        crate::logbook::error("Entpacken", format!("Zwischenordner lassen sich nicht vermerken: {e}"));
     }
     all
 }
@@ -58,8 +58,8 @@ pub fn remove(mgr: &Manager, dir: &Path) -> bool {
 pub fn clean_up(mgr: &Manager) -> JoinHandle<()> {
     let (mgr, all) = (mgr.clone(), edit(mgr, |_| {}));
     std::thread::spawn(move || {
-        for dir in all.iter().filter(|d| !remove(&mgr, d)) {
-            eprintln!("Zwischenordner laesst sich nicht loeschen: {}", dir.display());
+        for _ in all.iter().filter(|d| !remove(&mgr, d)) {
+            crate::logbook::error("Entpacken", "Zwischenordner laesst sich nicht loeschen");
         }
     })
 }

@@ -146,6 +146,13 @@ export function cookieQuery(item, url, isFirefox) {
   return storeId ? { url, storeId } : { url };
 }
 
+/** Kennung des Browsers, wie Velo sie kennt. Brave gibt sich als Chrome aus. */
+export function browserId(userAgent, brave = false) {
+  if (brave) return "brave";
+  const known = [["Firefox/", "firefox"], ["Edg/", "edge"], ["OPR/", "opera"], ["Vivaldi/", "vivaldi"], ["Chrome/", "chrome"]];
+  return known.find(([mark]) => String(userAgent).includes(mark))?.[1];
+}
+
 /**
  * Header fuer gesammelte Links. Bewusst ohne Cookies: die Links koennen zu fremden
  * Seiten fuehren, Cookies der aktuellen Seite duerfen dort nicht hin.

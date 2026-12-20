@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { tr, trm } from "$lib/i18n.svelte";
+  import { report } from "$lib/errors";
+  import { tr } from "$lib/i18n.svelte";
   import { dl } from "$lib/downloads.svelte";
   import { menu } from "$lib/focus";
   import { limitText, parseLimit, speed } from "$lib/format";
@@ -50,7 +51,7 @@
       // Inzwischen Getipptes nicht löschen
       if (n > 0 && url === sent) url = "";
     } catch (error) {
-      dl.toast("error", trm(error));
+      dl.toast("error", report(error));
     } finally {
       busy = false;
     }

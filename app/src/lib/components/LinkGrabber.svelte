@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { tr, trm, trn } from "$lib/i18n.svelte";
+  import { explain } from "$lib/errors";
+  import { tr, trn } from "$lib/i18n.svelte";
   import { tick } from "svelte";
   import { dl } from "$lib/downloads.svelte";
   import { modal, nativeDialogOpen } from "$lib/focus";
@@ -103,7 +104,7 @@
 
   function pickDir(to: string) {
     if (to !== OTHER) void grabber.setDir(to || null);
-    else grabber.chooseDir().catch((e) => dl.toast("error", trm(e)));
+    else grabber.chooseDir().catch((e) => dl.toast("error", explain(e)));
   }
 
   const rowKind = (r: Row): LinkKind => grabber.kindOf(r);
@@ -231,7 +232,7 @@
                   <span class="tag {k}">{tr(KIND[k].one)}</span>
                 </div>
                 <span class="size num">{r.check?.size ? bytes(r.check.size) : ""}</span>
-                <span class="state" title={r.check?.message ? trm(r.check.message) : ""}>
+                <span class="state" title={r.check?.message ? explain(r.check.message) : ""}>
                   {#if !r.check}
                     <span class="spin"></span>
                   {:else}

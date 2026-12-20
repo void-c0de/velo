@@ -2,7 +2,10 @@
   // Virtualisierte Liste: nur sichtbare Zeilen existieren im DOM, egal wie viele Downloads.
   import { tick, untrack } from "svelte";
   import { dl } from "$lib/downloads.svelte";
-  import { keepsFocus, listFocus, rowOf } from "$lib/focus";
+  import { dropIndex, dropZone, edgeSpeed, movedEnough } from "$lib/drag";
+  import { keepsFocus, listFocus, onButton, rowOf } from "$lib/focus";
+  import { trn } from "$lib/i18n.svelte";
+  import { queueOrder } from "$lib/order";
   import DownloadRow from "./DownloadRow.svelte";
   import EmptyState from "./EmptyState.svelte";
 
@@ -62,21 +65,88 @@
     // Auch von einem Knopf weg: sonst lösen Enter und Leertaste wieder den alten Knopf aus
     if (!keepsFocus(document.activeElement)) tick().then(() => focusRow(id));
   });
+
+  // ---- Zeilen ziehen ----
+  // Mit Zeigerereignissen, nicht mit dem Ziehen des Browsers: Darauf wartet DropOverlay.
+
+  /** Gedrückt, vielleicht wird daraus ein Ziehen. `refused`: geht hier nicht, schon gesagt. */
+  let press: { id: number; x: number; y: number; refused?: boolean } | null = null;
+  /** Nach dem Ziehen folgt noch ein Klick, der nichts auswählen soll */
+  let swallow = false;
+  /** Zeiger in der Höhe, ab dem oberen Rand der Liste */
+  let pointerY = $state(0);
+  let frame = 0;
+
+  const zone = $derived(dl.drag ? dropZone(items.map((i) => i.id), new Set(queueOrder(dl.items))) : null);
+  const slot = $derived(zone && dropIndex(pointerY + scrollTop, ROW, zone));
+
+  function onPointerDown(e: PointerEvent) {
+    swallow = false;
+    press = null;
+    const row = rowOf(e.target);
+    // Mit dem Finger rollt man, mit Strg und Umschalt wählt man aus
+    if (row && e.button === 0 && e.pointerType !== "touch" && !e.ctrlKey && !e.shiftKey && !onButton(e)) press = { id: row.id, x: e.clientX, y: e.clientY };
+  }
+
+  function onPointerMove(e: PointerEvent) {
+    // Außerhalb losgelassen
+    if (!(e.buttons & 1)) press = null;
+    if (!press) return;
+    pointerY = e.clientY - scroller.getBoundingClientRect().top;
+    if (dl.drag || press.refused || !movedEnough(e.clientX - press.x, e.clientY - press.y)) return;
+    if (!dl.startDrag(press.id)) {
+      press.refused = true;
+      return;
+    }
+    swallow = true;
+    // An der Liste, nicht an der Zeile: Die verschwindet beim Rollen
+    scroller.setPointerCapture(e.pointerId);
+    let last = performance.now();
+    const roll = (now: number) => {
+      scroller.scrollTop += (edgeSpeed(pointerY, scroller.clientHeight) * Math.min(now - last, 50)) / 1000;
+      last = now;
+      frame = requestAnimationFrame(roll);
+    };
+    frame = requestAnimationFrame(roll);
+  }
+
+  function endDrag(to: number | null) {
+    press = null;
+    cancelAnimationFrame(frame);
+    void dl.endDrag(to);
+  }
+
+  function onDragKey(e: KeyboardEvent) {
+    if (!dl.drag) return;
+    // Solange gehören alle Tasten dem Ziehen
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") endDrag(null);
+  }
+
+  $effect(() => () => endDrag(null));
 </script>
 
 <!-- Wer mit der Maus woanders hinklickt, will den Fokus nicht zurück -->
-<svelte:window onfocusin={onFocusIn} onpointerdowncapture={() => (held = null)} />
+<svelte:window onfocusin={onFocusIn} onpointerdowncapture={() => (held = null)} onkeydowncapture={onDragKey} onblur={() => endDrag(null)} />
 
 <!-- Klick ins Leere hebt die Auswahl auf, mit der Tastatur geht das mit Esc -->
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <div
   class="list"
+  class:dragging={dl.drag}
   role="group"
   aria-label="Downloads"
   tabindex="-1"
   bind:this={scroller}
   bind:clientHeight={viewH}
   onscroll={() => (scrollTop = scroller.scrollTop)}
+  onpointerdown={onPointerDown}
+  onpointermove={onPointerMove}
+  onpointerup={() => endDrag(slot)}
+  onpointercancel={() => endDrag(null)}
+  onlostpointercapture={() => endDrag(null)}
+  onclickcapture={(e) => swallow && e.detail > 0 && (e.stopPropagation(), (swallow = false))}
   onclick={(e) => e.target === scroller && (dl.selected = null)}
 >
   {#if items.length === 0}
@@ -84,10 +154,15 @@
   {:else}
     <div class="spacer" style:height="{items.length * ROW}px">
       {#each slice as item, i (item.id)}
-        <div class="slot" style:transform="translateY({(first + i) * ROW}px)">
+        <div class="slot" class:lifted={dl.drag?.ids.has(item.id)} style:transform="translateY({(first + i) * ROW}px)">
           <DownloadRow {item} />
         </div>
       {/each}
+      {#if dl.drag && slot !== null}
+        <div class="insert" style:transform="translateY({slot * ROW - 3}px)">
+          {#if dl.drag.ids.size > 1}<span class="num">{trn(dl.drag.ids.size, "{n} Download", "{n} Downloads")}</span>{/if}
+        </div>
+      {/if}
     </div>
   {/if}
 </div>
@@ -104,6 +179,38 @@
   }
   .spacer {
     position: relative;
+  }
+  .dragging {
+    cursor: grabbing;
+  }
+  /* Die Zeilen darunter sollen nicht aufleuchten */
+  .dragging .slot {
+    pointer-events: none;
+  }
+  .lifted {
+    opacity: 0.45;
+  }
+  .insert {
+    position: absolute;
+    top: 0;
+    left: 6px;
+    right: 6px;
+    z-index: 2;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--accent);
+    pointer-events: none;
+  }
+  .insert span {
+    position: absolute;
+    top: -10px;
+    left: 10px;
+    padding: 1px 8px;
+    border-radius: 9px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #0e1020;
+    background: var(--accent);
   }
   .slot {
     position: absolute;

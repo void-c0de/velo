@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { num, tr, trm, trn } from "$lib/i18n.svelte";
+  import { explain } from "$lib/errors";
+  import { num, tr, trn } from "$lib/i18n.svelte";
   import { dl } from "$lib/downloads.svelte";
   import { bytes, eta, kindOf, percent, speed, STATE_LABEL } from "$lib/format";
   import { archiveParts, archivePick, canStartNow } from "$lib/listactions";
@@ -140,7 +141,7 @@
         <dt>{tr("Fortsetzen")}</dt><dd>{tr(it.resumable ? "Ja, Server unterstützt Teilbereiche" : "Nein, Server liefert nur am Stück")}</dd>
         <dt>{tr("Ziel")}</dt>{@render copyable(it.path, tr("Pfad kopieren"), tr("Pfad kopiert"))}
         <dt>{tr("Adresse")}</dt>{@render copyable(it.url, tr("Link kopieren"), tr("Link kopiert"))}
-        {#if it.error}<dt>{tr("Fehler")}</dt><dd class="err">{trm(it.error)}</dd>{/if}
+        {#if it.error}<dt>{tr("Fehler")}</dt><dd class="err">{explain(it.error)}</dd>{/if}
       </dl>
 
       {#key it.id}

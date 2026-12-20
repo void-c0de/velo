@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { tr, trm } from "$lib/i18n.svelte";
+  import { report } from "$lib/errors";
+  import { tr } from "$lib/i18n.svelte";
   import { invoke } from "@tauri-apps/api/core";
 
   let configured = $state<boolean | null>(null);
@@ -10,7 +11,7 @@
   $effect(() => {
     invoke<boolean>("has_pixeldrain_account")
       .then((saved) => (configured = saved))
-      .catch((e) => (error = trm(e)));
+      .catch((e) => (error = report(e)));
     return () => { apiKey = ""; };
   });
 
@@ -27,7 +28,7 @@
         configured = false;
       }
     } catch (e) {
-      error = trm(e);
+      error = report(e);
     } finally {
       apiKey = "";
       busy = false;

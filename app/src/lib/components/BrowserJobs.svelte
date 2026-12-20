@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { tr, trm } from "$lib/i18n.svelte";
+  import { report } from "$lib/errors";
+  import { tr } from "$lib/i18n.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { slide } from "svelte/transition";
   import { dl } from "$lib/downloads.svelte";
@@ -27,7 +28,7 @@
     try {
       await invoke(cmd, { id });
     } catch (e) {
-      dl.toast("error", trm(e));
+      dl.toast("error", report(e));
     }
   }
 </script>

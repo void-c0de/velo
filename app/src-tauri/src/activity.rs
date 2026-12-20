@@ -9,7 +9,7 @@ use velo_core::Manager;
 use crate::archive_jobs::ArchiveJob;
 use crate::awake::Awake;
 use crate::notify::Notices;
-use crate::{Browser, waiting::blocking};
+use crate::{Browser, logbook, waiting::blocking};
 
 /// Sieht der Nutzer Velo gerade vor sich?
 fn in_front(app: &tauri::AppHandle) -> bool {
@@ -26,10 +26,11 @@ fn in_front(app: &tauri::AppHandle) -> bool {
 
 pub fn watch(app: tauri::AppHandle, mgr: Manager, browser: Browser, archive: ArchiveJob) {
     tauri::async_runtime::spawn(async move {
-        let (mut awake, mut notices) = (Awake::default(), Notices::default());
+        let (mut awake, mut notices, mut failures) = (Awake::default(), Notices::default(), logbook::Failures::default());
         loop {
             let m = mgr.clone();
             if let Ok(Ok(items)) = blocking(move || m.list()).await {
+                failures.update(&items).into_iter().for_each(|text| logbook::error("Download", text));
                 let (s, now) = (mgr.settings(), Instant::now());
                 let unix = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64;
                 awake.update(s.keep_awake, &items, archive.active(), now, unix);
@@ -38,7 +39,7 @@ pub fn watch(app: tauri::AppHandle, mgr: Manager, browser: Browser, archive: Arc
                 if let Some(message) = notices.update(&items, busy, quiet, now, unix) {
                     let shown = app.notification().builder().title(message.title).body(message.body).show();
                     if let Err(e) = shown {
-                        eprintln!("Benachrichtigung: {e}");
+                        logbook::error("Benachrichtigung", e.to_string());
                     }
                 }
             }

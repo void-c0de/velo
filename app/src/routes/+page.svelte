@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { tr, trm } from "$lib/i18n.svelte";
+  import { report } from "$lib/errors";
+  import { tr } from "$lib/i18n.svelte";
   import ActionBar from "$lib/components/ActionBar.svelte";
   import ArchiveDialog from "$lib/components/ArchiveDialog.svelte";
+  import ExtensionHint from "$lib/components/ExtensionHint.svelte";
   import BrowserJobs from "$lib/components/BrowserJobs.svelte";
   import ContextMenu from "$lib/components/ContextMenu.svelte";
   import TitleBar from "$lib/TitleBar.svelte";
@@ -20,6 +22,7 @@
   import Toasts from "$lib/components/Toasts.svelte";
   import Toolbar from "$lib/components/Toolbar.svelte";
   import { dl } from "$lib/downloads.svelte";
+  import { extension } from "$lib/extension.svelte";
   import { dialogOpen, inField, isReload, isTyping, listFocus, nativeDialogOpen, onButton, rowOf } from "$lib/focus";
   import { keyAction, rowToPick } from "$lib/keys";
   import { grabber } from "$lib/linkgrabber.svelte";
@@ -29,8 +32,12 @@
   let searchInput = $state<HTMLInputElement>();
   let content: HTMLElement;
 
+  /** Fehler der Oberfläche, die sonst niemand sieht. Das Protokoll fasst Wiederholungen zusammen. */
+  const onFault = (what: unknown) => void report(what);
+
   $effect(() => {
-    dl.init().catch((e) => dl.toast("error", tr("Start fehlgeschlagen: {error}", { error: trm(e) })));
+    extension.start().catch(onFault);
+    dl.init().catch((e) => dl.toast("error", tr("Start fehlgeschlagen: {error}", { error: report(e) })));
     gsap.from(content, { opacity: 0, y: 8, duration: 0.6, ease: "power3.out", clearProps: "all" });
   });
 
@@ -41,7 +48,7 @@
     const html = e.clipboardData?.getData("text/html") ?? "";
     if (text.trim() || html.trim()) {
       e.preventDefault();
-      dl.addFromText(text, html).catch((err) => dl.toast("error", trm(err)));
+      dl.addFromText(text, html).catch((err) => dl.toast("error", report(err)));
     }
   }
 
@@ -76,7 +83,7 @@
   };
 </script>
 
-<svelte:window onpaste={onPaste} onkeydown={onKey} onkeydowncapture={(e) => import.meta.env.PROD && isReload(e) && e.preventDefault()} />
+<svelte:window onerror={(e: Event | string) => onFault(e instanceof ErrorEvent ? e.message : e)} onunhandledrejection={(e) => onFault(e.reason)} onpaste={onPaste} onkeydown={onKey} onkeydowncapture={(e) => import.meta.env.PROD && isReload(e) && e.preventDefault()} />
 
 <div class="shell">
   <TitleBar />
@@ -84,6 +91,7 @@
     <Sidebar />
     <main>
       <Toolbar bind:addInput bind:searchInput />
+      <ExtensionHint />
       <BrowserJobs />
       <FileJobs />
       <ActionBar />

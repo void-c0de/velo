@@ -5,7 +5,8 @@
 
 <script lang="ts">
   import { tick } from "svelte";
-  import { i18n, num, tr, trm } from "$lib/i18n.svelte";
+  import { explain } from "$lib/errors";
+  import { i18n, num, tr } from "$lib/i18n.svelte";
   import { dl } from "$lib/downloads.svelte";
   import { bytes, eta, kindOf, percent, speed } from "$lib/format";
   import { freshClick, onButton } from "$lib/focus";
@@ -64,7 +65,7 @@
       case "queued":
         return waitingText(item, { place: dl.places.get(item.id), blocked: dl.net.blocked ? dl.net.interface : null, now: dl.clock });
       case "failed":
-        return item.error ? trm(item.error) : tr("Fehler");
+        return item.error ? explain(item.error) : tr("Fehler");
     }
   }
 </script>
@@ -96,7 +97,7 @@
         <span class="ok" bind:this={checkEl}><Icon name="check" size={15} /></span>
       {/if}
     </div>
-    <div class="sub num">{sub()}</div>
+    <div class="sub num" title={item.state === "failed" ? sub() : undefined}>{sub()}</div>
     <div class="bar" aria-hidden="true">
       <div class="fill" style:transform="scaleX({pct / 100})"></div>
     </div>

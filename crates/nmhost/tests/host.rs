@@ -58,6 +58,19 @@ async fn leitet_an_laufende_app_weiter() {
     srv.abort();
 }
 
+/// Die Erweiterung aus aelteren Fassungen nennt sich nicht selbst, das holt der Host nach.
+#[tokio::test(flavor = "multi_thread")]
+async fn sagt_der_app_aus_welchem_browser_es_kommt() {
+    let name = format!(r"\\.\pipe\velo-hosttest-von-{}", std::process::id());
+    let n2 = name.clone();
+    let srv = tokio::spawn(async move {
+        pipe::serve_from(&n2, |m| async move { Reply { info: m.from.and_then(|f| f.browser), ..Reply::ok() } }).await
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(ask_host(&name, "gibtsnicht.exe", &Request::Ping).await.info.as_deref(), Some("chromium"));
+    srv.abort();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn ohne_app_klare_meldung() {
     let name = format!(r"\\.\pipe\velo-hosttest-leer-{}", std::process::id());

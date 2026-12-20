@@ -10,11 +10,13 @@ mod awake;
 mod browser_jobs;
 mod checksum;
 mod clicknload;
+mod extension;
 mod folders;
 mod keep;
 mod hoster_accounts;
 mod leftovers;
 mod moves;
+mod logbook;
 mod notify;
 mod rar5;
 mod reload;
@@ -164,7 +166,7 @@ async fn pump_browser(app: &tauri::AppHandle, mgr: &Manager, jobs: &Browser) {
         let next = jobs.lock().unwrap().next_to_open(Instant::now(), online);
         let Some(url) = next else { break };
         if let Err(e) = app.opener().open_url(url, None::<&str>) {
-            eprintln!("Browser laesst sich nicht oeffnen: {e}");
+            logbook::error("Browser", format!("Seite laesst sich nicht oeffnen: {e}"));
         }
     }
     save_browser(mgr, jobs).await;
@@ -185,7 +187,7 @@ async fn save_browser(mgr: &Manager, jobs: &Browser) {
         let now = jobs.lock().unwrap().save();
         if saved.as_ref() != Some(&now) {
             if let Err(e) = m.set_note(BROWSER_KEY, now.as_deref()) {
-                eprintln!("Browser-Auftraege: {e}");
+                logbook::error("Browser", format!("Auftraege nicht gesichert: {e}"));
                 return;
             }
             *saved = Some(now);
@@ -393,7 +395,7 @@ async fn on_bridge(app: tauri::AppHandle, mgr: Manager, pending: Arc<Mutex<Vec<G
                 }
             };
             waiting::reply_by(deadline, work, move |e| {
-                let text = format!("Nicht geladen: {name}. {e}");
+                let text = format!("Nicht geladen: „{name}“. {e}");
                 let _ = notice.emit("velo://notice", serde_json::json!({ "kind": "error", "text": text }));
             })
             .await
@@ -551,7 +553,9 @@ async fn list_interfaces() -> Res<Vec<NetInterface>> {
 #[tauri::command]
 async fn net_status(s: State<'_, AppState>) -> Res<NetStatus> {
     let m = s.mgr.clone();
-    blocking(move || m.net_status()).await
+    let status = blocking(move || m.net_status()).await?;
+    logbook::vpn(&status);
+    Ok(status)
 }
 
 /// Mica / Mica Alt / Acrylic zur Laufzeit umschalten.
@@ -614,7 +618,11 @@ fn build_tray(app: &tauri::App, mgr: Manager) -> tauri::Result<()> {
                     // 7-Zip liefe sonst allein weiter
                     async move { tokio::join!(m.checkpoint_all(), archive.stop()); },
                     move || app.exit(0),
-                    || std::process::exit(0),
+                    || {
+                        logbook::error("Ende", "Sichern dauerte zu lange");
+                        logbook::finish();
+                        std::process::exit(0)
+                    },
                 );
             }
             _ => {}
@@ -652,7 +660,7 @@ fn apply_autostart(on: bool) {
     if let Ok(exe) = std::env::current_exe()
         && let Err(e) = velo_bridge::register::set_autostart(on, &exe)
     {
-        eprintln!("Autostart: {e}");
+        logbook::error("Autostart", e.to_string());
     }
     #[cfg(any(not(windows), debug_assertions))]
     let _ = on;
@@ -669,7 +677,7 @@ fn register_browser_host(data: &std::path::Path) {
         return;
     }
     if let Err(e) = velo_bridge::register::install(&host, &data.join("native"), &velo_bridge::register::browsers()) {
-        eprintln!("Browser-Anmeldung fehlgeschlagen: {e}");
+        logbook::error("Browser", format!("Anmeldung fehlgeschlagen: {e}"));
     }
 }
 
@@ -699,6 +707,7 @@ pub fn run() {
         .setup(move |app| {
             let data = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data)?;
+            logbook::start(&data);
             let downloads = app
                 .path()
                 .download_dir()
@@ -706,7 +715,7 @@ pub fn run() {
             let mgr = Manager::open(&data.join(velo_bridge::vpn::DB), Settings::new(downloads))?;
             // Vor allem anderen: Stuerzt der Start ab, muss der Native Host Bescheid wissen
             if let Err(e) = folders::note_vpn(&data, mgr.settings().interface.as_deref()) {
-                eprintln!("{e}");
+                logbook::error("VPN", e);
             }
             let aside = mgr.take_aside();
             if !aside.is_empty() {
@@ -714,7 +723,7 @@ pub fn run() {
             }
             leftovers::clean_up(&mgr);
             if let Err(e) = hoster_accounts::load(&mgr) {
-                eprintln!("{e}");
+                logbook::error("Konten", e.to_string());
             }
             apply_effect(app.handle(), &mgr.settings().window_effect);
             apply_autostart(mgr.settings().autostart);
@@ -775,13 +784,14 @@ pub fn run() {
             {
                 let (h, m, p, b) = (app.handle().clone(), mgr.clone(), pending.clone(), browser.clone());
                 tauri::async_runtime::spawn(async move {
-                    let r = velo_bridge::pipe::serve(&velo_bridge::pipe_name(), move |req| {
-                        let (work, m) = (on_bridge(h.clone(), m.clone(), p.clone(), b.clone(), req), m.clone());
+                    let r = velo_bridge::pipe::serve_from(&velo_bridge::pipe_name(), move |msg| {
+                        extension::heard(&h, &m, msg.from);
+                        let (work, m) = (on_bridge(h.clone(), m.clone(), p.clone(), b.clone(), msg.req), m.clone());
                         async move { waiting::with_vpn(&m, work.await) }
                     })
                     .await;
                     if let Err(e) = r {
-                        eprintln!("Browser-Bruecke nicht verfuegbar: {e}");
+                        logbook::error("Browser", format!("Bruecke nicht verfuegbar: {e}"));
                     }
                 });
             }
@@ -813,7 +823,7 @@ pub fn run() {
                     }
                     true
                 }).await {
-                    eprintln!("Click’n’Load auf Port 9666 nicht verfügbar: {e}");
+                    logbook::error("Click’n’Load", format!("Port 9666 nicht verfügbar: {e}"));
                 }
             });
             Ok(())
@@ -877,8 +887,18 @@ pub fn run() {
             updater::install_update,
             hoster_accounts::has_pixeldrain_account,
             hoster_accounts::save_pixeldrain_account,
-            hoster_accounts::remove_pixeldrain_account
+            hoster_accounts::remove_pixeldrain_account,
+            extension::extension_status,
+            extension::open_in_firefox,
+            logbook::read_log,
+            logbook::clear_log,
+            logbook::log_error
         ])
-        .run(tauri::generate_context!())
-        .expect("Velo konnte nicht gestartet werden");
+        .build(tauri::generate_context!())
+        .expect("Velo konnte nicht gestartet werden")
+        .run(|_, event| {
+            if let tauri::RunEvent::Exit = event {
+                logbook::finish();
+            }
+        });
 }
