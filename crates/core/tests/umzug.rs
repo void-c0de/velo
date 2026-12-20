@@ -203,7 +203,8 @@ async fn umzug_waehrend_eines_starts() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn ohne_fortsetzen_laedt_der_download_ungestoert_weiter() {
-    let mut cfg = Config::new(4 * MB);
+    // Gross genug: Ist der Download schon fertig, darf er umziehen
+    let mut cfg = Config::new(16 * MB);
     cfg.ranges = false;
     cfg.throttle_bps = Some(2 * MB);
     let srv = spawn(cfg).await;
