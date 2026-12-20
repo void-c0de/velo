@@ -618,6 +618,16 @@ async function keepOld(path, since) {
   return !!r?.ok;
 }
 
+/** Chromium legt den Ordner erst kurz nach dem Anlegen fest, auch wenn der Download schon haelt. */
+async function folderOf(item) {
+  for (const end = Date.now() + 1000; !isFirefox && !dirOf(item.filename) && Date.now() < end; await new Promise((r) => setTimeout(r, 50))) {
+    const [now] = await api.downloads.search({ id: item.id }).catch(() => []);
+    if (now?.state !== "in_progress") break;
+    if (dirOf(now.filename)) return dirOf(now.filename);
+  }
+  return dirOf(item.filename);
+}
+
 /** Der Browser speichert selbst: Auftrag beenden. Die Seite bleibt offen, sie liefert evtl. noch. */
 async function endJob(job) {
   await editJobs((jobs) => delete jobs[job.key]);
@@ -700,6 +710,7 @@ api.downloads.onCreated.addListener(async (item) => {
   const exact = isFirefox && dirOf(item.filename) && filename === fileNameOf(item.filename);
   // Schon fertig: Dann laege dort die neue Datei, nicht die alte
   const replace = exact && (await stateOf(item.id)) === "in_progress" && (await keepOld(item.filename, Date.parse(item.startTime) || Date.now()));
+  const dir = await folderOf(item);
   const taken = await takeFromBrowser(item.id, held, !!job);
   if (!taken) return;
   // Schon fertig und kein Auftrag (oder selbst ersetzt): Datei behalten, wenn sie geladen werden durfte
@@ -715,7 +726,7 @@ api.downloads.onCreated.addListener(async (item) => {
   if (referer) headers.push(["Referer", referer]);
   headers.push(["User-Agent", navigator.userAgent]);
 
-  const r = await send({ cmd: "download", url, filename, dir: dirOf(item.filename), headers, job: job?.token ?? null, target: replace ? item.filename : null });
+  const r = await send({ cmd: "download", url, filename, dir, headers, job: job?.token ?? null, target: replace ? item.filename : null });
   if (job) {
     // Zuerst austragen, dann schliessen: sonst meldet das Schliessen einen Abbruch
     await editJobs((jobs) => delete jobs[job.key]);

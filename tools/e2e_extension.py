@@ -1,8 +1,8 @@
-"""Ende-zu-Ende-Test der Erweiterung in einem echten Firefox (eigenes Profil, unsichtbar).
+"""Ende-zu-Ende-Test der Erweiterung in einem echten Browser (eigenes Profil, unsichtbar).
 
-Aufruf:  python tools/e2e_extension.py
+Aufruf:  python tools/e2e_extension.py [--edge]     (ohne Angabe: Firefox)
 Startet lokale Testseiten und einen nachgebauten Velo-Host unter eigenem Namen
-(com.velo.e2e). Das installierte Velo und das normale Firefox-Profil bleiben unberührt.
+(com.velo.e2e). Das installierte Velo und die normalen Browser-Profile bleiben unberührt.
 
 Ablauf: 1. ohne VPN-Wahl, 2. Velo sperrt einzelne Aufträge, 3. VPN fehlt ganz, 4. der Host stürzt ab.
 Die Reihenfolge zählt: Nach der ersten Sperre weiß die Erweiterung, dass ein VPN gewählt ist.
@@ -17,13 +17,17 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 import winreg
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 HOST = "com.velo.e2e"
-KEY = rf"Software\Mozilla\NativeMessagingHosts\{HOST}"
+EDGE = "--edge" in sys.argv[1:]
+BROWSER = "Edge" if EDGE else "Firefox"
+VENDOR = r"Microsoft\Edge" if EDGE else "Mozilla"
+KEY = rf"Software\{VENDOR}\NativeMessagingHosts\{HOST}"
 GOOD = {"js": "a" * 32, "captcha": "b" * 32, "link": "d" * 32, "popup": "e" * 32, "cdn": "f" * 32, "vpn": "9" * 32, "vpnklick": "8" * 32, "aus": "7" * 32,
         "einmal": "6" * 32, "blob": "5" * 32, "form": "4" * 32, "letzter": "3" * 32, "fremd": "2" * 32}
 FAKE = "c" * 32
@@ -152,8 +156,11 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     firefox = next((p for p in (Path(os.environ["ProgramFiles"]) / "Mozilla Firefox" / "firefox.exe",
                                 Path(os.environ["LOCALAPPDATA"]) / "Mozilla Firefox" / "firefox.exe") if p.exists()), None)
+    if EDGE:
+        firefox = next((p for p in (Path(os.environ[v]) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
+                                    for v in ("ProgramFiles(x86)", "ProgramFiles")) if p.exists()), None)
     if not firefox:
-        sys.exit("Firefox nicht gefunden.")
+        sys.exit(f"{BROWSER} nicht gefunden.")
     hits: list[tuple[float, str]] = []
     commands: list[dict] = []
     cut: list[float] = []
@@ -280,8 +287,9 @@ def main() -> None:
         bat = tmp / "host.bat"
         bat.write_text(f'@echo off\r\n"{sys.executable}" -u "{tmp / "host.py"}" "{log}" {",".join(GOOD.values())}\r\n', encoding="utf-8")
         manifest = tmp / "host.json"
-        manifest.write_text(json.dumps({"name": HOST, "description": "Velo E2E", "path": str(bat), "type": "stdio",
-                                        "allowed_extensions": ["velo@velo.app"]}), encoding="utf-8")
+        ext_id = (ROOT / "tools" / "extension-id.txt").read_text().strip()
+        allowed = {"allowed_origins": [f"chrome-extension://{ext_id}/"]} if EDGE else {"allowed_extensions": ["velo@velo.app"]}
+        manifest.write_text(json.dumps({"name": HOST, "description": "Velo E2E", "path": str(bat), "type": "stdio", **allowed}), encoding="utf-8")
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, KEY) as k:
             winreg.SetValueEx(k, "", 0, winreg.REG_SZ, str(manifest))
 
@@ -294,9 +302,30 @@ def main() -> None:
                f"--pref=browser.download.dir={str(downloads).replace(chr(92), chr(92) * 2)}"]
         for u in urls:
             cmd += ["--start-url", u]
+        if EDGE:
+            prefs = tmp / "profil" / "Default" / "Preferences"
+            prefs.parent.mkdir(parents=True)
+            prefs.write_text(json.dumps({"download": {"default_directory": str(downloads), "prompt_for_download": False},
+                                         "profile": {"default_content_setting_values": {"automatic_downloads": 1}},
+                                         "extensions": {"ui": {"developer_mode": True}}}), encoding="utf-8")
+            cmd = [str(firefox), f"--user-data-dir={tmp / 'profil'}", f"--load-extension={ext}", "--headless=new", "--no-first-run",
+                   "--no-default-browser-check", "--disable-sync", f"--host-resolver-rules=MAP {CDN} 127.0.0.1", "--enable-logging=stderr",
+                   "--disable-features=DisableLoadExtensionCommandLineSwitch,msSmartScreenProtection", "--remote-debugging-port=0", "about:blank"]
         out = (tmp / "web-ext.log").open("w", encoding="utf-8")
-        proc = subprocess.Popen([shutil.which("npx") or "npx", *cmd[1:]], stdout=out, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(cmd if EDGE else [shutil.which("npx") or "npx", *cmd[1:]], stdout=out, stderr=subprocess.STDOUT)
         out.close()  # sonst laesst sich der Ordner am Ende nicht loeschen
+        if EDGE:
+            # Unsichtbar nimmt Edge beim Start nur eine Adresse an: die uebrigen Tabs einzeln oeffnen
+            active = tmp / "profil" / "DevToolsActivePort"
+            for _ in range(300):
+                if active.exists() and active.read_text().strip():
+                    break
+                time.sleep(0.1)
+            time.sleep(3)  # bis die Erweiterung laeuft
+            debug = f"http://127.0.0.1:{active.read_text().split()[0]}/json"
+            print("Info: Erweiterung geladen:", any(ext_id in t["url"] for t in json.load(urllib.request.urlopen(f"{debug}/list"))), flush=True)
+            for u in urls:
+                urllib.request.urlopen(urllib.request.Request(f"{debug}/new?{quote(u, safe='')}", method="PUT")).close()
 
         def messages() -> list[dict]:
             return sorted((json.loads(f.read_text(encoding="utf-8")) for f in log.glob("*.json")), key=lambda m: m["zeit"])
@@ -327,7 +356,7 @@ def main() -> None:
         commands.append({"art": "rahmen", "url": "/get/langsam"})
         def part() -> int:
             """Groesse der angefangenen Datei, Firefox haengt an ihren Namen etwas Zufaelliges an."""
-            return max((f.stat().st_size for f in downloads.glob("langsam*.part")), default=-1)
+            return max((f.stat().st_size for f in downloads.glob("*.crdownload" if EDGE else "langsam*.part")), default=-1)
 
         wait(lambda: part() > 3000, 60)
         for n in ("ersetzen.zip", "schutzlos.zip"):
@@ -354,7 +383,7 @@ def main() -> None:
         plain = [("rahmen", "/get/gross.zip"), ("rahmen", "/get/klein.pdf"), ("rahmen", "/get/unbekannt"), ("link", "/bild.png"), ("formular", "/get/formular"), ("resume", "/get/langsam")]
         commands.extend({"art": a, "url": u} for a, u in plain)
         asked = {u for a, u in plain if a in ("rahmen", "link")} | {"POST /get/formular"}
-        wait(lambda: asked <= set(paths()) and paths().count("/get/langsam") >= 2, 40)
+        wait(lambda: asked <= set(paths()) and (EDGE or paths().count("/get/langsam") >= 2), 40)
         time.sleep(4)
         saved3, size3, cuts = files(), part(), len(cut)
 
@@ -368,11 +397,15 @@ def main() -> None:
         got = {m["job"]: m for m in msgs if m["cmd"] == "download" and m.get("job")}
         plainly = {m["url"].rsplit("/", 1)[-1]: m for m in msgs if m["cmd"] == "download" and not m.get("job")}
         old = downloads / "ersetzen.zip"
-        print("Info: Ohne Schutz löscht Firefox die alte Datei:", "nein" if (downloads / "schutzlos.zip").exists() else "ja")
+        print(f"Info: Ohne Schutz löscht {BROWSER} die alte Datei:", "nein" if (downloads / "schutzlos.zip").exists() else "ja")
         events = {n: [m["event"] for m in msgs if m["cmd"] == "job" and m["token"] == t] for n, t in {**GOOD, "fake": FAKE}.items()}
         own = {"aus.xyz", "einmal.xyz", "blob.xyz", "form.xyz", "langsam.xyz", "ersetzen.zip", "schutzlos.zip"}
+        # Chromium behaelt die alte Datei von selbst und haelt Downloads nur an, statt sie abzubrechen:
+        # Die Verbindung bleibt offen, beim Fortsetzen wird nicht neu gefragt.
+        replaced = EDGE or Path(plainly.get("ersetzen.zip", {}).get("target") or "x") == old
+        again = 1 if EDGE else 2
         checks = {
-            "Ersetzen: alte Datei überlebt, Velo bekommt den genauen Ort": Path(plainly.get("ersetzen.zip", {}).get("target") or "x") == old and old.exists() and old.read_text() == "alt",
+            "Ersetzen: alte Datei überlebt, Velo bekommt den genauen Ort": "ersetzen.zip" in plainly and replaced and old.exists() and old.read_text() == "alt",
             "JavaScript-Knopf mit Countdown": got.get(GOOD["js"], {}).get("url") == f"{base['js']}/get/js",
             "Captcha, danach Download": got.get(GOOD["captcha"], {}).get("url") == f"{base['captcha']}/get/captcha",
             "Weiterleitung behält die Kennung": got.get(GOOD["link"], {}).get("url") == f"{base['link']}/get/link",
@@ -384,8 +417,8 @@ def main() -> None:
             "Pop-up ohne VPN: fremder Server wird nicht gefragt": events["fremd"].count("clicked") == 2 and not [p for p in late if p.endswith("/get/fremd")],
             # aus: einmal abgebrochen, dann vom Browser selbst geladen; langsam: angehalten und fortgesetzt
             "Jede Datei nur einmal angefragt": all(late.count(p) == 1 for p in late if "/get/" in p and p not in ("/get/aus", "/get/langsam")),
-            "Firefox hat nichts selbst gespeichert": {f for f in saved4 if not re.fullmatch(r"langsam.*\.part", f)} <= own,
-            "Velo antwortet nicht: der Browser lädt selbst": GOOD["aus"] in got and saved1.count("aus.xyz") == 1 and seen.count("/get/aus") == 2,
+            f"{BROWSER} hat nichts selbst gespeichert": {f for f in saved4 if not re.fullmatch(r".*\.crdownload" if EDGE else r"langsam.*\.part", f)} <= own,
+            "Velo antwortet nicht: der Browser lädt selbst": GOOD["aus"] in got and saved1.count("aus.xyz") == 1 and seen.count("/get/aus") == again,
             "Velo lehnt ab: fertige Datei aus Einmal-Link bleibt": GOOD["einmal"] in got and "einmal.xyz" in saved4 and seen.count("/get/einmal") == 1,
             "Seite baut die Datei selbst: genau ein Klick": "blob.xyz" in saved1 and events["blob"].count("clicked") == 1 and events["blob"][-1] == "closed",
             "Formular bleibt im Browser": "form.xyz" in saved1 and GOOD["form"] not in got and seen.count("POST /get/form") == 1 and events["form"][-1] == "closed",
@@ -399,7 +432,7 @@ def main() -> None:
             "Referer geht mit, aber ohne Kennung": ["Referer", f"{base['link']}/ziel"] in got.get(GOOD["link"], {}).get("headers", []),
             "Fremder Dateiserver erfährt nur die Herkunft": ["Referer", f"{base['cdn']}/"] in got.get(GOOD["cdn"], {}).get("headers", []),
             "VPN fehlt: gewöhnliche Downloads laufen nicht": asked <= set(late) and set(saved3) == set(saved1),
-            "VPN fehlt: Fortsetzen wird angehalten, der Teil bleibt": late.count("/get/langsam") == 2 and cuts == 2 and 0 < before <= size3 < SLOW * 1000,
+            "VPN fehlt: Fortsetzen wird angehalten, der Teil bleibt": late.count("/get/langsam") == again and (EDGE or cuts == 2) and 0 < before <= size3 < SLOW * 1000,
             "Host abgestürzt und VPN gewählt: Browser lädt nicht": {"/get/tot.zip", "/get/tot2"} <= set(late) and set(saved4) == set(saved3),
         }
         for name, ok in checks.items():
