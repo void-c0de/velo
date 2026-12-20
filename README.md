@@ -37,6 +37,8 @@ Velo brings it along: **Settings → Browser extension** shows your browsers and
 
 Start Velo once before you use the extension.
 
+From extension 0.2.6 on it updates itself: Firefox asks this GitHub page, the other browsers pick up the version that comes with each Velo update. For that they must have loaded the folder from Velo’s settings, not the ZIP.
+
 ## Good to know
 
 - Velo cannot bind the browser itself to your VPN. Only the block built into your VPN app gives full protection (“Lockdown mode” in Mullvad).

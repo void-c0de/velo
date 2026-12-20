@@ -42,7 +42,7 @@
 
 <section id="extension-settings">
   <h3>{tr("Browser-Erweiterung")}</h3>
-  <p class="about">{tr("Mit der Erweiterung übernimmt Velo Downloads aus deinem Browser. Du findest sie dort auch im Rechtsklickmenü: „Mit Velo laden“.")}</p>
+  <p class="about">{tr("Mit der Erweiterung übernimmt Velo Downloads aus deinem Browser. Du findest sie dort auch im Rechtsklickmenü: „Mit Velo laden“.")} {tr("Einmal eingerichtet, aktualisiert sie sich selbst.")}</p>
   {#if status}
     {#each status.browsers as b (b.id)}
       <div class="browser">

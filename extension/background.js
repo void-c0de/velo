@@ -1,7 +1,7 @@
 // Velo-Erweiterung: Kontextmenue, Auswahl/Seite an Velo, Download-Uebernahme.
 // Laeuft in Chrome/Edge/Brave/Opera (Service Worker) und Firefox (Hintergrundskript).
 
-import { DEFAULTS, HOST, bare, browserId, cookieHeader, cookieQuery, dirOf, fileNameOf, grabHeaders, isFileResponse, isOwnDownload, isPrivateHost, jobToken, matchJob, matchLocal, mayGiveBack, menuAction, menuTitle, opensAsDownload, plainName, refererFor, responseName, shouldTakeOver, siteOf, uniqueUrls, vpnAfter } from "./lib.js";
+import { DEFAULTS, HOST, bare, browserId, cookieHeader, cookieQuery, dirOf, fileNameOf, grabHeaders, isFileResponse, isNewer, isOwnDownload, isPrivateHost, jobToken, matchJob, matchLocal, mayGiveBack, menuAction, menuTitle, opensAsDownload, plainName, refererFor, responseName, shouldTakeOver, siteOf, uniqueUrls, vpnAfter } from "./lib.js";
 import { tr, trm } from "./i18n.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
@@ -559,6 +559,19 @@ function takeAnswer(item) {
 
 // ---------- Download-Uebernahme ----------
 
+/** Laufende Uebergaben. Ein Update der Erweiterung wartet auf sie. */
+let handing = 0;
+function handover(step) {
+  return async (item) => {
+    handing++;
+    try {
+      return await step(item);
+    } finally {
+      handing--;
+    }
+  };
+}
+
 /** Adressen, die wir selbst an Chromium zurueckgeben (siehe isOwnDownload) */
 const returned = new Set();
 /** Von uns fortgesetzte Downloads: gerade erst geprueft */
@@ -682,7 +695,7 @@ async function loadInBrowser(item, url) {
   }
 }
 
-api.downloads.onCreated.addListener(async (item) => {
+api.downloads.onCreated.addListener(handover(async (item) => {
   if (isOwnDownload(item, api.runtime.id, returned)) return;
   if (!isNetwork(item)) {
     const job = matchLocal(item, Object.values(await readJobs()), Date.now());
@@ -741,7 +754,7 @@ api.downloads.onCreated.addListener(async (item) => {
     r.error = `${r.error ? trm(r.error) : tr("Velo hat abgelehnt.")}${await loadInBrowser(item, url)}`;
   }
   flashActive(r);
-});
+}));
 
 /** Laufende Downloads des Browsers anhalten, wenn das gewaehlte VPN fehlt. Der geladene Teil bleibt. */
 async function stopIfBlocked(query) {
@@ -766,6 +779,63 @@ locked(async () => {
   if (!geprueft) await api.storage.session.set({ geprueft: true });
   return !geprueft;
 }).then((first) => first && stopIfBlocked({ state: "in_progress" }), () => {});
+
+// ---------- Eigene Updates ----------
+
+// Firefox holt sie selbst (update_url im Manifest). Chromium laedt einen Ordner, den Velo bei
+// jedem Update erneuert: Dort genuegt es, sich neu zu laden.
+const DAY = 24 * 60 * 60_000;
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Neuladen vergisst Auftraege und Uebergaben. */
+async function idle() {
+  if (handing || queues.size || Object.keys(await readJobs()).length) return false;
+  return !(await api.downloads.search({ state: "in_progress" })).some((d) => !d.paused && isNetwork(d));
+}
+
+async function reloadWhenIdle(before) {
+  while (!(await idle())) await pause(5000);
+  await before?.();
+  api.runtime.reload();
+}
+
+/** Fassung im Ordner, wenn sie neuer ist als die laufende */
+async function newerInFolder() {
+  const file = await fetch(api.runtime.getURL("manifest.json"), { cache: "no-store" });
+  const { version } = await file.json();
+  return isNewer(version, api.runtime.getManifest().version) ? version : null;
+}
+
+let updating = false;
+async function updateFromFolder() {
+  if (updating) return;
+  updating = true;
+  try {
+    const version = await newerInFolder();
+    const { reloaded } = await api.storage.local.get("reloaded");
+    // Hat das Neuladen nicht geholfen, nicht im Kreis laufen
+    if (!version || (reloaded?.version === version && Date.now() - reloaded.at < DAY)) return;
+    await pause(10_000); // der Installer schreibt vielleicht noch
+    if ((await newerInFolder()) !== version) return;
+    await reloadWhenIdle(() => api.storage.local.set({ reloaded: { version, at: Date.now() } }));
+  } catch {
+    // halb geschriebene Datei: beim naechsten Mal
+  } finally {
+    updating = false;
+  }
+}
+
+if (isFirefox) {
+  // Ohne diesen Empfaenger tauscht Firefox die Erweiterung mitten in einem Auftrag aus
+  api.runtime.onUpdateAvailable.addListener(async () => {
+    await api.storage.session.set({ update: true }); // Firefox darf dieses Skript zwischendurch beenden
+    await reloadWhenIdle();
+  });
+  api.storage.session.get("update").then(({ update }) => update && reloadWhenIdle()).catch(() => {});
+} else {
+  updateFromFolder();
+  setInterval(updateFromFolder, 30 * 60_000);
+}
 
 // ---------- Popup ----------
 

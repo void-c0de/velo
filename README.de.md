@@ -37,6 +37,8 @@ Velo bringt sie mit: **Einstellungen → Browser-Erweiterung** zeigt deine Brows
 
 Velo muss vorher einmal gestartet worden sein.
 
+Ab Version 0.2.6 aktualisiert sich die Erweiterung selbst: Firefox fragt diese GitHub-Seite, die anderen Browser übernehmen die Fassung, die jedes Velo-Update mitbringt. Dafür müssen sie den Ordner aus Velos Einstellungen geladen haben, nicht die ZIP-Datei.
+
 ## Gut zu wissen
 
 - Den Browser selbst kann Velo nicht an dein VPN binden. Vollen Schutz gibt nur die Sperre im VPN-Programm (bei Mullvad „Lockdown-Modus“).

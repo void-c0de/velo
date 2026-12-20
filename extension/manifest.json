@@ -4,7 +4,7 @@
   "short_name": "Velo",
   "description": "__MSG_description__",
   "default_locale": "en",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0g7vNOTgdLi4wnY3DO5ld5c5bWKahNPmOh4Kb7Y6ngcOs5EH0t4xgSTG6l8Dk1MXTs8kILRPZE6wbaJ/XUygGF8LAnIImfsyS2cfpI37dVxt2hCe8rcMPcAmCD9ellR1jGs6m+30OIThzLFbK1gWTqZl88mXIlxZ+TKP9D/UbwJrrkU4Xa1K7l1DoWznnrkbJTeh3Ir9AYYEYCMlfGI5ucfD2ImXkRnjMrV+NMrYqjCOgPa1brI9tQzAoE4ZN3MpTfKMn+Jix0r3FeqtJmb/Ucgl02E3J907l03t/T0QJTeorhCY6+GMrDL1aFW7CCMe5vLI+xis3d24dAgNbzWXxwIDAQAB",
   "icons": {
     "16": "icons/32.png",
@@ -50,12 +50,13 @@
     "<all_urls>"
   ],
   "content_security_policy": {
-    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; connect-src http: https:"
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self' http: https:"
   },
   "browser_specific_settings": {
     "gecko": {
       "id": "velo@velo.app",
       "strict_min_version": "128.0",
+      "update_url": "https://github.com/void-c0de/velo/releases/latest/download/firefox-updates.json",
       "data_collection_permissions": {
         "required": [
           "none"

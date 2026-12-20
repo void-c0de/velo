@@ -6,6 +6,7 @@ Ablauf: Version setzen, Tests, signierten Installer bauen, committen, auf privat
 taggen, pushen, GitHub-Release mit Installer, Signatur und Erweiterungen anlegen.
 Die Firefox-Erweiterung muss vorher signiert sein (tools/sign_firefox.py). Ein Push allein löst kein Update aus.
 """
+import hashlib
 import json
 import re
 import shutil
@@ -19,6 +20,8 @@ from build_release import prepare_host
 ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "app"
 REPO = "void-c0de/velo"
+# Diese Datei fragt Firefox ab (update_url im Manifest). Sie gehört zu jedem Release.
+FIREFOX_UPDATES = "firefox-updates.json"
 
 
 def run(*cmd: str, cwd: Path = ROOT) -> None:
@@ -46,10 +49,25 @@ def replace_once(path: Path, pattern: str, new: str) -> None:
     path.write_bytes(text.encode("utf-8"))
 
 
-def extensions(out: Path) -> list[Path]:
+def firefox_updates(xpi: Path, tag: str, manifest: dict) -> Path:
+    """Sagt Firefox, welche Fassung es gibt und wo sie liegt."""
+    gecko = manifest["browser_specific_settings"]["gecko"]
+    update = {
+        "version": manifest["version"],
+        "update_link": f"https://github.com/{REPO}/releases/download/{tag}/{xpi.name}",
+        "update_hash": f"sha256:{hashlib.sha256(xpi.read_bytes()).hexdigest()}",
+        "applications": {"gecko": {"strict_min_version": gecko["strict_min_version"]}},
+    }
+    file = xpi.with_name(FIREFOX_UPDATES)
+    file.write_text(json.dumps({"addons": {gecko["id"]: {"updates": [update]}}}, indent=2), encoding="utf-8")
+    return file
+
+
+def extensions(out: Path, tag: str) -> list[Path]:
     """Erweiterung für Firefox (signiert) und als ZIP für Chrome, Edge, Brave und Opera."""
     source = ROOT / "extension"
-    version = json.loads((source / "manifest.json").read_text(encoding="utf-8"))["version"]
+    manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
+    version = manifest["version"]
     signed = ROOT / "dist" / "firefox" / f"Velo-{version}.xpi"
     if not signed.is_file():
         sys.exit(f"Firefox-Erweiterung {version} ist noch nicht signiert: python tools/sign_firefox.py")
@@ -57,7 +75,8 @@ def extensions(out: Path) -> list[Path]:
         folder = Path(tmp) / "Velo-Erweiterung"
         shutil.copytree(source, folder, ignore=shutil.ignore_patterns("*.test.js", "node_modules", ".vite"))
         chromium = shutil.make_archive(str(out / "Velo-Chromium"), "zip", tmp)
-    return [Path(shutil.copy2(signed, out / "Velo-Firefox.xpi")), Path(chromium)]
+    xpi = Path(shutil.copy2(signed, out / "Velo-Firefox.xpi"))
+    return [xpi, Path(chromium), firefox_updates(xpi, tag, manifest)]
 
 
 def main() -> None:
@@ -82,7 +101,7 @@ def main() -> None:
 
     out = ROOT / "dist" / "installer"
     out.mkdir(parents=True, exist_ok=True)
-    extras = extensions(out)
+    extras = extensions(out, tag)
 
     replace_once(conf, r'^(  "version": ")[^"]+(")', version)
     replace_once(APP / "src-tauri" / "Cargo.toml", r'^(version = ")[^"]+(")', version)

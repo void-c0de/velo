@@ -21,7 +21,7 @@ const area = (data) => ({
 });
 
 /** Startet background.js. `host(msg)` beantwortet Anfragen; wirft er, ist der Host-Prozess weg. */
-async function start({ firefox = true, host = (m) => (isCheck(m) ? NO_JOB : { ok: true }), jobs = {}, local = {}, items = [], tabs = [{ id: 1, windowId: 1, url: PAGE }, { id: 2, windowId: 1, url: "https://andere.example/" }], beforeReply = null, keep = null } = {}) {
+async function start({ firefox = true, host = (m) => (isCheck(m) ? NO_JOB : { ok: true }), jobs = {}, local = {}, items = [], disk = "1.0.0", session = {}, tabs = [{ id: 1, windowId: 1, url: PAGE }, { id: 2, windowId: 1, url: "https://andere.example/" }], beforeReply = null, keep = null } = {}) {
   const sent = [];
   const calls = [];
   const note = (name, ...a) => calls.push([name, ...a]);
@@ -32,10 +32,13 @@ async function start({ firefox = true, host = (m) => (isCheck(m) ? NO_JOB : { ok
     return i;
   };
   const api = {
-    env: { host, keep },
+    env: { host, keep, disk },
     runtime: {
       id: "velo@velo.app",
-      onInstalled: event(), onStartup: event(), onMessage: event(),
+      onInstalled: event(), onStartup: event(), onMessage: event(), onUpdateAvailable: event(),
+      getManifest: () => ({ version: "1.0.0" }),
+      getURL: (p) => `chrome-extension://velo/${p}`,
+      reload: () => note("reload"),
       sendNativeMessage: async (_, m) => {
         sent.push(m);
         await beforeReply?.(m);
@@ -45,7 +48,7 @@ async function start({ firefox = true, host = (m) => (isCheck(m) ? NO_JOB : { ok
       },
       ...(firefox ? { getBrowserInfo() {} } : {}),
     },
-    storage: { local: area({ ...local }), session: area({ jobs, geprueft: true }) },
+    storage: { local: area({ ...local }), session: area({ jobs, geprueft: true, ...session }) },
     contextMenus: { removeAll() {}, create() {}, onClicked: event() },
     action: { setBadgeBackgroundColor: async () => {}, setBadgeText: async (o) => note("badge", o.text), setTitle: async (o) => note("title", o.title) },
     cookies: { getAll: async () => [] },
@@ -83,6 +86,8 @@ async function start({ firefox = true, host = (m) => (isCheck(m) ? NO_JOB : { ok
   delete globalThis.browser;
   delete globalThis.chrome;
   globalThis[firefox ? "browser" : "chrome"] = api;
+  const net = globalThis.fetch;
+  vi.stubGlobal("fetch", async (url, o) => (String(url) === "chrome-extension://velo/manifest.json" ? { json: async () => JSON.parse(api.env.disk.startsWith("{") ? api.env.disk : `{"version":"${api.env.disk}"}`) } : net(url, o)));
   vi.resetModules();
   await import("./background.js");
   await settle();
@@ -115,6 +120,86 @@ afterEach(() => {
   vi.unstubAllGlobals();
   delete globalThis.browser;
   delete globalThis.chrome;
+});
+
+describe("Eigene Updates", () => {
+  const pass = async (s) => {
+    for (let i = 0; i < s; i++) {
+      vi.advanceTimersByTime(1000);
+      await settle();
+    }
+  };
+  const fake = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  afterEach(() => void vi.useRealTimers());
+
+  it("Chromium: liegt im Ordner eine neuere Fassung, lädt sie sich neu", async () => {
+    fake();
+    for (const [disk, times] of [["1.0.1", 1], ["1.0.0", 0], ["0.9.9", 0], ["1.0.10", 1], ["{halb", 0]]) {
+      const b = await start({ firefox: false, disk });
+      await pass(20);
+      expect(b.did("reload").length, disk).toBe(times);
+    }
+  });
+  it("Chromium: merkt ein Velo-Update auch, während der Browser läuft", async () => {
+    fake();
+    const b = await start({ firefox: false });
+    await pass(20);
+    b.api.env.disk = "1.0.1";
+    vi.advanceTimersByTime(31 * 60_000);
+    await settle();
+    await pass(20);
+    expect(b.did("reload").length).toBe(1);
+  });
+  it("Chromium: hilft das Neuladen nicht, bleibt es bei einem Versuch am Tag", async () => {
+    fake();
+    const a = await start({ firefox: false, disk: "1.0.1" });
+    await pass(20);
+    const b = await start({ firefox: false, disk: "1.0.1", local: a.api.storage.local.data });
+    await pass(20);
+    expect([a, b].map((x) => x.did("reload").length)).toEqual([1, 0]);
+  });
+  it("wartet, solange ein Auftrag oder Download läuft", async () => {
+    fake();
+    const b = await start({ firefox: false, disk: "1.0.1", jobs: { 1: job({ until: Date.now() + 3_600_000 }) }, items: [{ id: 5, url: "https://a.de/x", state: "in_progress", paused: false }] });
+    await pass(30);
+    expect(b.did("reload")).toEqual([]);
+    // Beendet der Browser das Skript jetzt, darf der Versuch nicht schon zaehlen
+    expect(b.api.storage.local.data.reloaded).toBeUndefined();
+    b.api.storage.session.data.jobs = {};
+    await pass(10);
+    expect(b.did("reload")).toEqual([]);
+    b.dl.get(5).state = "complete";
+    await pass(10);
+    expect(b.did("reload").length).toBe(1);
+  });
+  it("unterbricht keine Übergabe an Velo", async () => {
+    fake();
+    let answer;
+    const b = await start({ firefox: false, disk: "1.0.1", host: (m) => (m.cmd === "download" ? new Promise((r) => (answer = r)) : NO_JOB) });
+    b.create({}); // endet erst mit der Antwort von Velo
+    await pass(30);
+    expect(b.did("reload")).toEqual([]);
+    answer({ ok: true });
+    await settle();
+    await pass(10);
+    expect(b.did("reload").length).toBe(1);
+  });
+  it("Firefox: übernimmt ein Update erst, wenn nichts mehr läuft", async () => {
+    fake();
+    const b = await start({ jobs: { 1: job({ until: Date.now() + 3_600_000 }) }, disk: "1.0.1" });
+    await pass(20);
+    expect(b.did("reload")).toEqual([]);
+    b.api.runtime.onUpdateAvailable.emit({ version: "1.0.1" });
+    await pass(20);
+    expect(b.did("reload")).toEqual([]);
+    b.api.storage.session.data.jobs = {};
+    await pass(10);
+    expect(b.did("reload").length).toBe(1);
+    // Firefox hat das Skript zwischendurch beendet
+    const c = await start({ session: { update: true } });
+    await pass(10);
+    expect(c.did("reload").length).toBe(1);
+  });
 });
 
 describe("„Ersetzen“ im Browser", () => {

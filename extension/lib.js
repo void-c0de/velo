@@ -2,6 +2,16 @@
 
 export const HOST = "com.velo.app";
 
+/** Ist Fassung a neuer als b? */
+export function isNewer(a, b) {
+  const [x, y] = [a, b].map((v) => String(v || "0").split(".").map(Number));
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] ?? 0) - (y[i] ?? 0);
+    if (d) return d > 0;
+  }
+  return false;
+}
+
 export const DEFAULTS = {
   /** Downloads des Browsers an Velo uebergeben */
   takeover: true,

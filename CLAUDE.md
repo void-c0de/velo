@@ -22,6 +22,7 @@ cd app && npm run check                                 # svelte-check, 0 Fehler
 cd app && npx vitest run                                # UI-Logik
 cd extension && node ../app/node_modules/vitest/vitest.mjs run  # Erweiterungs-Logik
 python tools/e2e_extension.py                           # Erweiterung in echtem Firefox (eigenes Profil), mit --edge in Edge
+python tools/e2e_update.py                              # aktualisiert sich die Erweiterung selbst? (Firefox, mit --edge in Edge)
 cargo run -p velo-hosters --example find -- <URL>       # zeigt, was der Auflöser auf einer Seite findet
 cargo run -p velo-engine --example vpncheck -- "Mullvad" "Ethernet 2"   # laufen gebundene Verbindungen wirklich über das VPN?
 cargo run -p velo-core --example check -- <URL>         # Status wie im LinkGrabber (ganzer Weg, nicht nur der Auflöser)
@@ -65,6 +66,7 @@ Alles liegt im Projektordner. Nicht im Git: `target/` (Build), `dist/` (Erweiter
 - **Ziehen** (`DownloadList.svelte`, `drag.ts`, `planDrop`): Zeigerereignisse, nicht das Ziehen des Browsers, sonst springt `DropOverlay` an. Nur bei Sortierung „Warteschlange“. Solange gezogen wird, friert `dl.drag` die Reihenfolge ein.
 - **Fehlerprotokoll** (`logbook.rs`): `protokoll.log` im Datenordner, höchstens 2 × 1 MB, eigener Schreib-Thread. `clean` filtert alles Private, neue Meldungen immer über `logbook::error/info`. Die Oberfläche zeigt mit `explain` einfache Sätze (`errors.ts`), `report` schickt dazu die Ursache ins Protokoll.
 - **Erweiterung anbieten** (`extension.rs`, `ExtensionSettings.svelte`): Der Installer legt `erweiterung/velo.xpi` und `erweiterung/chromium` neben `velo.exe`. Jede Anfrage über die Pipe gilt als Kontakt (`Envelope.from`, den Browser ergänzt der Host). Velo installiert nie selbst etwas.
+- **Updates der Erweiterung** (`background.js`, „Eigene Updates“): Firefox fragt `firefox-updates.json` im neuesten Release ab (`update_url`), deshalb muss die Datei in jedem Release liegen. Chromium lädt sich neu, wenn im Ordner von Velo eine neuere Fassung liegt. Beides wartet, bis kein Auftrag und kein Download läuft.
 - **Speicherort**: Downloads aus dem Browser landen in dem Ordner, den der Browser vorgibt, sonst in Velos Ordner.
 - **Verschieben und Umbenennen** (`relocate.rs`): Vor dem ersten Handgriff steht `umzug:<id>` in `kv`, das Original bleibt, bis der Eintrag auf die neue Datei zeigt. Kopiert wird nur auf ein anderes Laufwerk, bei Teildateien nur das Geladene. Nach einem Absturz klärt `mend`, wo die Daten liegen, vorher startet der Eintrag nicht (`away`). Eine kopierte Teildatei zählt ohne ihr Original nie als Stand (`copied`), und Reste eines gescheiterten Umzugs räumt Velo nur noch weg (`given_up`). Archivteile bekommen nie einen anderen Namen.
 - **Voller Datenträger** (`room.rs`): Was nicht passt, wartet in `no_space`, statt zu scheitern. Gerechnet wird pro Laufwerk, 500 MB bleiben frei. `tend` fragt nur den freien Platz ab, nie den Server.

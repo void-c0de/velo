@@ -29,6 +29,7 @@ cd app && npm install && npm run tauri dev
 cd app && npx vitest run && npm run check
 cd extension && node ../app/node_modules/vitest/vitest.mjs run
 python tools/e2e_extension.py      # extension in a real Firefox, own profile (--edge: Edge)
+python tools/e2e_update.py         # does the extension update itself? (--edge: Edge)
 ```
 
 ## Build
@@ -68,7 +69,9 @@ python tools/publish_release.py 1.2.3 "What is new"
 ```
 
 The script sets the version, runs all tests, builds and signs the installer, pushes the tag and
-creates the GitHub release with the installer, its signature and both extensions.
+creates the GitHub release with the installer, its signature, both extensions and
+`firefox-updates.json`. Firefox reads that file from the latest release (`update_url` in the manifest),
+so every release needs it.
 
 ## Privacy check
 

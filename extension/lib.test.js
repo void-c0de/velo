@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULTS, browserId, cookieHeader, cookieQuery, dirOf, fileNameOf, grabHeaders, isFileResponse, isOwnDownload, isPrivateHost, isRealLink, jobToken, matchJob, matchLocal, mayGiveBack, menuAction, menuTitle, opensAsDownload, plainName, refererFor, responseName, shouldTakeOver, siteOf, uniqueUrls, vpnAfter } from "./lib.js";
+import { DEFAULTS, browserId, isNewer, cookieHeader, cookieQuery, dirOf, fileNameOf, grabHeaders, isFileResponse, isOwnDownload, isPrivateHost, isRealLink, jobToken, matchJob, matchLocal, mayGiveBack, menuAction, menuTitle, opensAsDownload, plainName, refererFor, responseName, shouldTakeOver, siteOf, uniqueUrls, vpnAfter } from "./lib.js";
 
 const item = (o) => ({ url: "https://cdn.example.com/a.zip", finalUrl: "", filename: "", mime: "", totalBytes: 0, byExtensionId: undefined, ...o });
 
@@ -10,6 +10,13 @@ describe("browserId", () => {
     expect(["", " Edg/140.0", " OPR/120.0", " Vivaldi/7.5"].map((s) => browserId(chrome + s))).toEqual(["chrome", "edge", "opera", "vivaldi"]);
     expect(browserId(chrome, true)).toBe("brave");
     expect(browserId("etwas anderes")).toBeUndefined();
+  });
+});
+
+describe("isNewer", () => {
+  it("vergleicht Zahlen, nicht Buchstaben", () => {
+    const pairs = [["0.2.10", "0.2.9"], ["1.0", "0.9.9"], ["0.2.5.1", "0.2.5"], ["0.2.5", "0.2.5"], ["0.2.5", "0.2.5.0"], ["0.2.4", "0.2.5"], ["", "0.2.5"], [undefined, "0.2.5"]];
+    expect(pairs.map(([a, b]) => isNewer(a, b))).toEqual([true, true, true, false, false, false, false, false]);
   });
 });
 

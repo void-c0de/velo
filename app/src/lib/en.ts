@@ -428,6 +428,7 @@ export const EN: Record<string, string> = {
 
   // Browser-Erweiterung
   "Browser-Erweiterung": "Browser extension",
+  "Einmal eingerichtet, aktualisiert sie sich selbst.": "Once set up, it updates itself.",
   "Downloads direkt aus dem Browser": "Downloads straight from your browser",
   "Mit der Erweiterung übernimmt Velo Downloads aus deinem Browser.": "With the extension, Velo takes over downloads from your browser.",
   Einrichten: "Set up",

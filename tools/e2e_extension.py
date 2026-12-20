@@ -270,7 +270,7 @@ def main() -> None:
         # ueberschreiben: Fuer diese zwei gilt der Download als gewoehnlich.
         back = ext / "background.js"
         text = back.read_text(encoding="utf-8")
-        start = "api.downloads.onCreated.addListener(async (item) => {"
+        start = "api.downloads.onCreated.addListener(handover(async (item) => {"
         assert text.count(start) == 1
         back.write_text(text.replace(start, start + '\n  if (/ersetzen|schutzlos/.test(item.url)) item = { ...item, byExtensionId: undefined };'), encoding="utf-8")
         for n in ("ersetzen.zip", "schutzlos.zip"):
