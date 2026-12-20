@@ -174,6 +174,8 @@ export const CORE_EN = {
   "Server antwortet mit Status {0}": "Server responded with status {0}",
   "Server ausgelastet oder Verbindungslimit erreicht (Status {0})": "Server busy or connection limit reached (status {0})",
   "Dateifehler: {0}": "File error: {0}",
+  "Das Ziellaufwerk ist voll. Schaffe Platz und setze den Download dann fort.": "The destination drive is full. Free up some space, then resume the download.",
+  "Die Datei ließ sich nicht sicher auf die Platte schreiben: {0}": "The file could not be written safely to the drive: {0}",
   "Server hat den angefragten Bereich nicht korrekt geliefert": "The server did not return the requested range correctly",
   "Verbindung vorzeitig beendet": "The connection was closed early",
   "Zeitüberschreitung beim Lesen": "Timed out while reading",

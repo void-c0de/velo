@@ -6,6 +6,7 @@
 pub mod disk;
 pub mod download;
 pub mod error;
+pub mod fault;
 pub mod filename;
 pub mod limiter;
 pub mod net;
@@ -20,4 +21,5 @@ mod version;
 
 pub use download::{Download, Engine, EngineConfig, Progress, Request, SegView, mark_sparse, part_path};
 pub use error::{Error, Result};
+pub use fault::Step;
 pub use probe::ProbeInfo;

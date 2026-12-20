@@ -12,6 +12,9 @@ mod auto;
 mod relocate;
 mod room;
 pub mod trace;
+mod later;
+mod rescue;
+mod tidy;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -21,12 +24,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
-use velo_engine::{Download, Engine, EngineConfig, ProbeInfo, Request, SegView};
+use velo_engine::{Download, Engine, EngineConfig, ProbeInfo, Request, SegView, Step};
 pub use access::Access;
 pub use relocate::{MoveView, Moved};
 pub use room::{RESERVE, drive};
+pub use rescue::Trouble;
 pub use velo_store::State;
 use velo_store::{DownloadRow, NewDownload, Store};
+
+use later::{End, Loaded};
+use tidy::Rest;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -329,6 +336,10 @@ struct Inner {
     busy: Mutex<HashMap<i64, Option<(PathBuf, u64)>>>,
     /// Beim Anhalten fertig geworden, der naechste `tick` meldet es
     ended: Mutex<Vec<Tick>>,
+    /// Von der Datenbank noch nicht angenommen. Nach `store` sperren.
+    later: Mutex<later::Later>,
+    /// Nie zwei Wechsel der Bindung zugleich. Zuerst sperren.
+    rebind: Mutex<()>,
     /// Zwischenstand wird gerade gesichert
     saving: std::sync::atomic::AtomicBool,
     settings: Mutex<Settings>,
@@ -486,15 +497,16 @@ impl Manager {
         // Frueher war Autostart ohne eigene Einstellung an: Dabei bleibt es fuer alle, die Velo schon haben
         let before = store.get_kv(ASKS_AUTOSTART_KEY)?.is_none();
         store.recover_after_crash()?;
+        tidy::clean_up(&store)?;
         Self::with_store(store, Settings { autostart: settings.autostart || before, ..settings })
     }
 
     /// `defaults` gelten nur, solange noch keine Einstellungen gespeichert sind.
     pub fn with_store(store: Store, defaults: Settings) -> Result<Self> {
-        let settings = store
-            .get_kv(SETTINGS_KEY)?
-            .and_then(|j| serde_json::from_str::<Settings>(&j).ok())
-            .unwrap_or(defaults);
+        let settings = match store.get_kv(SETTINGS_KEY)? {
+            Some(json) => rescue::read_settings(&json, defaults),
+            None => defaults,
+        };
         let away = relocate::interrupted(&store)?;
         let m = Self {
             inner: Arc::new(Inner {
@@ -509,6 +521,8 @@ impl Manager {
                 trash: Mutex::new(Arc::new(velo_engine::disk::trash)),
                 busy: Default::default(),
                 ended: Default::default(),
+                later: Default::default(),
+                rebind: Default::default(),
                 saving: Default::default(),
                 settings: Mutex::new(settings),
                 queue: Default::default(),
@@ -723,6 +737,9 @@ impl Manager {
     /// Bindet die Engine an die gewaehlte Schnittstelle. Liefert den neuen Status und ob
     /// laufende Downloads neu starten muessen (Schnittstelle weg oder Adresse geaendert).
     fn apply_network(&self) -> (NetStatus, bool) {
+        // Einstellung und Adresse erst hier lesen: Eine langsame Pruefung hoebe sonst mit ihrem
+        // alten Stand die neue Bindung wieder auf
+        let _turn = self.inner.rebind.lock().unwrap();
         let iface = self.settings().interface;
         let resolver = self.inner.resolver.lock().unwrap().clone();
         let ip = iface.as_deref().and_then(|n| resolver(n));
@@ -803,11 +820,8 @@ impl Manager {
         let (dl, result) = halt(dl).await;
         let p = dl.progress_with(false);
         if result.is_ok() {
-            {
-                let mut st = self.inner.store.lock().unwrap();
-                st.save_checkpoint(id, &[], p.done)?;
-                st.set_state(id, State::Done, None)?;
-            }
+            let end = End { loaded: Loaded::Missing(vec![], p.done), ..End::new(id, State::Done, None) };
+            let saved = self.save_end(&mut self.inner.store.lock().unwrap(), end);
             self.inner.ended.lock().unwrap().push(Tick {
                 id,
                 state: State::Done,
@@ -818,26 +832,24 @@ impl Manager {
                 segments: None,
                 error: None,
             });
-            return Ok(());
+            return saved;
         }
         let mut synced = Ok(());
-        let rest = match dl.checkpoint_parts() {
+        let loaded = match dl.checkpoint_parts() {
+            // Was die Platte nicht bestaetigt hat, gilt nicht als geladen
+            _ if unsynced(&result) => Loaded::Keep,
             Some((rem, _, file)) => {
-                synced = tokio::task::spawn_blocking(move || file.sync_data()).await.map_err(std::io::Error::other)?;
-                Some(rem)
+                let fault = self.inner.engine.faults().check(Step::Sync);
+                let sync = tokio::task::spawn_blocking(move || fault.and_then(|()| file.sync_data())).await;
+                synced = sync.unwrap_or_else(|e| Err(std::io::Error::other(e)));
+                if synced.is_ok() { Loaded::Missing(rem, p.done) } else { Loaded::Keep }
             }
-            None => all_loaded(&p).then(Vec::new),
+            None if all_loaded(&p) => Loaded::Missing(vec![], p.done),
+            None => Loaded::Nothing,
         };
-        let mut st = self.inner.store.lock().unwrap();
-        if let Some(next) = next {
-            st.set_state(id, next, msg)?;
-        }
-        synced?;
-        match rest {
-            Some(rem) => st.save_checkpoint(id, &rem, p.done)?,
-            None => st.clear_checkpoint(id)?,
-        }
-        Ok(())
+        let end = End { id, loaded, state: next.map(|s| (s, msg.map(Into::into))), retry_at: None };
+        self.save_end(&mut self.inner.store.lock().unwrap(), end)?;
+        Ok(synced?)
     }
 
     pub fn engine(&self) -> &Engine {
@@ -1193,6 +1205,7 @@ impl Manager {
             }
         }
         let path = if replace { exact } else { self.reserve(&dir, &name)? };
+        self.inner.engine.faults().check(Step::Reserved)?;
         let new = NewDownload {
             url,
             path: &path,
@@ -1207,7 +1220,11 @@ impl Manager {
         };
         let saved = {
             let st = self.inner.store.lock().unwrap();
-            st.delete_kv(&finished_key(&path)).and_then(|()| st.insert(&new))
+            st.batch(|st| {
+                st.delete_kv(&finished_key(&path))?;
+                tidy::done(st, &path)?;
+                st.insert(&new)
+            })
         };
         let id = match saved {
             Ok(id) => id,
@@ -1215,6 +1232,7 @@ impl Manager {
                 // Nur den eigenen Platzhalter, nie die Datei, die ersetzt werden soll
                 if file_len(&path) == Some(0) {
                     let _ = std::fs::remove_file(&path);
+                    let _ = tidy::done(&self.inner.store.lock().unwrap(), &path);
                 }
                 return Err(e.into());
             }
@@ -1235,11 +1253,15 @@ impl Manager {
             open.extend(st.paths()?.iter().filter(|(_, s)| *s != State::Done).map(|(p, _)| path_key(p)));
             open
         };
-        for p in names(dir, name).filter(|p| !open.contains(&path_key(p))) {
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
-                Ok(_) => return Ok(p),
-                Err(_) if std::fs::symlink_metadata(&p).is_ok() => {}
-                Err(e) => return Err(e.into()),
+        let there = |p: &Path| std::fs::symlink_metadata(p).is_ok();
+        for p in names(dir, name).filter(|p| !open.contains(&path_key(p)) && !there(p)) {
+            // Erst vermerken: Nach einem Absturz gehoerte die leere Datei sonst niemandem
+            tidy::note(&self.inner.store.lock().unwrap(), &p, Rest::Name)?;
+            let Err(e) = std::fs::OpenOptions::new().write(true).create_new(true).open(&p) else { return Ok(p) };
+            // War jemand schneller, gehoert der Vermerk vielleicht schon ihm
+            if !there(&p) {
+                tidy::done(&self.inner.store.lock().unwrap(), &p)?;
+                return Err(e.into());
             }
         }
         unreachable!("die Namen gehen nie aus")
@@ -1300,6 +1322,7 @@ impl Manager {
     /// Nimmt einen Download aus dem Betrieb. Laeuft er noch nicht, ist er danach pausiert.
     /// Wartet, bis niemand sonst mehr an seinen Dateien arbeitet.
     async fn stop(&self, id: i64) -> Result<Option<(Running, Busy)>> {
+        let mut saved = Ok(());
         loop {
             {
                 let mut starting = self.inner.starting.lock().unwrap();
@@ -1311,13 +1334,14 @@ impl Manager {
                     return Ok(Some((run, self.busy(id))));
                 }
                 let free = !self.inner.busy.lock().unwrap().contains_key(&id);
-                let st = self.inner.store.lock().unwrap();
-                if st.get(id)?.state == State::Queued {
-                    st.set_state(id, State::Paused, None)?;
+                let mut st = self.inner.store.lock().unwrap();
+                let row = self.true_rows(&st)?.into_iter().find(|r| r.id == id).ok_or(velo_store::Error::NotFound(id))?;
+                if row.state == State::Queued {
+                    saved = self.save_end(&mut st, End::new(id, State::Paused, None));
                 }
                 // Ein Umzug geht zu Ende, danach bleibt der Eintrag pausiert
                 if free || self.is_moving(id) {
-                    return Ok(None);
+                    return saved.map(|()| None);
                 }
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -1329,6 +1353,7 @@ impl Manager {
     pub async fn resume(&self, id: i64) -> Result<()> {
         let _queue = self.inner.queue.lock().await;
         let now = unix_seconds();
+        self.save_late()?;
         {
             let starting = self.inner.starting.lock().unwrap();
             let st = self.inner.store.lock().unwrap();
@@ -1338,6 +1363,8 @@ impl Manager {
             }
             st.set_state(id, State::Queued, None)?;
             self.inner.no_space.lock().unwrap().remove(&id);
+            // Wird der letzte Stand gerade noch gesichert, geht es gleich danach los
+            self.inner.retries.lock().unwrap().remove(&id);
             // Termin oder Wartezeit des Hosters gilt weiter, ein Umzug geht vor
             if !due(&st.get(id)?, now) || self.is_moving(id) {
                 return Ok(());
@@ -1356,44 +1383,54 @@ impl Manager {
     pub async fn remove(&self, id: i64, delete_file: bool) -> Result<()> {
         {
             let _queue = self.inner.queue.lock().await;
+            self.get(id)?;
             self.settle_files(&[id]).await;
-            let gone = self.remove_row(id, |_| delete_file).await?;
-            self.delete_files(&[gone])?;
+            let gone = self.drop_rows(|r| r.id == id, |_| delete_file).await?;
+            self.delete_files(&gone)?;
         }
         self.launch(unix_seconds());
         Ok(())
     }
 
-    /// Entfernt den Eintrag. `delete` entscheidet mit dem letzten Stand (fertig?), ob auch die
-    /// Dateien weg sollen; das erledigt danach `delete_files`. Aufrufer halten das Queue-Lock.
-    async fn remove_row(&self, id: i64, delete: impl FnOnce(bool) -> bool) -> Result<Gone> {
-        let stopped = self.stop(id).await?;
-        let (mut finished, mut _busy) = (false, None);
-        if let Some((run, b)) = stopped {
-            _busy = Some(b);
-            finished = halt(run.dl).await.1.is_ok();
+    /// Haelt die Eintraege an und entfernt sie, alle zusammen oder keinen. `delete` entscheidet mit
+    /// dem letzten Stand (fertig?), ob auch die Dateien weg sollen; das erledigt danach
+    /// `delete_files`. Aufrufer halten das Queue-Lock.
+    async fn drop_rows(&self, wanted: impl Fn(&DownloadRow) -> bool, delete: impl Fn(bool) -> bool) -> Result<Vec<Gone>> {
+        loop {
+            let ids: HashSet<i64> = {
+                let rows = self.true_rows(&self.inner.store.lock().unwrap())?;
+                rows.iter().filter(|r| wanted(r)).map(|r| r.id).collect()
+            };
+            // Laesst sich ihr Stand nicht sichern, ist das hier egal: Sie verschwinden ja
+            let _ = self.halt_rows(|id| ids.contains(&id)).await;
+            {
+                // Solange `starting` gesperrt ist, faengt keiner davon wieder an
+                let starting = self.inner.starting.lock().unwrap();
+                let running = self.inner.running.lock().unwrap();
+                let busy = self.inner.busy.lock().unwrap();
+                let at_work = |id: &i64| starting.contains_key(id) || running.contains_key(id) || busy.contains_key(id);
+                if !ids.iter().any(at_work) {
+                    let st = self.inner.store.lock().unwrap();
+                    let gone = st.batch(|st| {
+                        let rows = self.true_rows(st)?.into_iter().filter(|r| ids.contains(&r.id));
+                        rows.map(|r| drop_row(st, r, &delete)).collect::<Result<Vec<_>>>()
+                    })?;
+                    self.forget_unsaved(&ids);
+                    self.forget_moves(&ids);
+                    self.inner.offered.lock().unwrap().retain(|id, _| !ids.contains(id));
+                    self.inner.anew.lock().unwrap().retain(|id| !ids.contains(id));
+                    self.inner.ended.lock().unwrap().retain(|t| !ids.contains(&t.id));
+                    self.inner.retries.lock().unwrap().retain(|id, _| !ids.contains(id));
+                    return Ok(gone);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        let st = self.inner.store.lock().unwrap();
-        let row = st.get(id)?;
-        finished |= row.state == State::Done;
-        let delete = delete(finished);
-        let key = finished_key(&row.path);
-        if finished && delete {
-            st.delete_kv(&key)?;
-        } else if finished && let Some(v) = finished_value(&row.info) {
-            // Fertige Dateien auch spaeter wiedererkennen
-            st.set_kv(&key, &v)?;
-        }
-        self.forget_move(&st, id)?;
-        st.delete(id)?;
-        self.inner.offered.lock().unwrap().remove(&id);
-        self.inner.anew.lock().unwrap().remove(&id);
-        self.inner.ended.lock().unwrap().retain(|t| t.id != id);
-        Ok(Gone { path: row.path, finished, delete, started: row.done_bytes > 0 })
     }
 
-    /// Raeumt nach `remove_row` auf. Was ein anderer Eintrag benutzt, bleibt liegen.
+    /// Raeumt nach `drop_rows` auf. Was ein anderer Eintrag benutzt, bleibt liegen.
     fn delete_files(&self, gone: &[Gone]) -> Result<()> {
+        self.inner.engine.faults().check(Step::Removed)?;
         let paths = self.inner.store.lock().unwrap().paths()?;
         let used: HashSet<String> = paths.iter().map(|(p, _)| path_key(p)).collect();
         let open: HashSet<String> =
@@ -1412,34 +1449,26 @@ impl Manager {
                 let _ = std::fs::remove_file(&g.path);
             }
         }
-        Ok(())
+        let st = self.inner.store.lock().unwrap();
+        st.batch(|st| gone.iter().filter(|g| !g.finished).try_for_each(|g| Ok(tidy::done(st, &g.path)?)))
     }
 
     /// Leert die Liste: nur fertige oder alles. Fertige Dateien bleiben immer auf der Platte,
     /// angefangene nur ohne `delete_partial`. Liefert die Anzahl entfernter Eintraege.
     pub async fn clear(&self, all: bool, delete_partial: bool) -> Result<usize> {
-        let mut gone = Vec::new();
-        {
+        let gone = {
             let _queue = self.inner.queue.lock().await;
-            let mut rows = self.inner.store.lock().unwrap().list()?;
-            rows.retain(|r| all || r.state == State::Done);
-            self.settle_files(&rows.iter().map(|r| r.id).collect::<Vec<_>>()).await;
-            // Laufende zuletzt, sonst ruecken dabei wartende nach
-            rows.sort_by_key(|r| r.state == State::Running);
-            let mut failed = Ok(());
-            for r in &rows {
-                // Es zaehlt der Stand beim Entfernen: Was gerade noch fertig wurde, bleibt
-                match self.remove_row(r.id, |finished| delete_partial && !finished).await {
-                    Ok(g) => gone.push(g),
-                    Err(e) => {
-                        failed = Err(e);
-                        break;
-                    }
-                }
-            }
+            let wanted = |r: &DownloadRow| all || r.state == State::Done;
+            let ids: Vec<i64> = {
+                let rows = self.true_rows(&self.inner.store.lock().unwrap())?;
+                rows.iter().filter(|r| wanted(r)).map(|r| r.id).collect()
+            };
+            self.settle_files(&ids).await;
+            // Es zaehlt der Stand beim Entfernen: Was gerade noch fertig wurde, bleibt
+            let gone = self.drop_rows(wanted, |finished| delete_partial && !finished).await?;
             self.delete_files(&gone)?;
-            failed?;
-        }
+            gone
+        };
         self.launch(unix_seconds());
         Ok(gone.len())
     }
@@ -1459,19 +1488,23 @@ impl Manager {
     }
 
     /// Haelt erst alles an und sichert dann, damit keiner derweil weiterlaedt oder nachrueckt.
-    /// Aufrufer halten das Queue-Lock.
+    /// Auch bei einem Fehler steht danach alles still. Aufrufer halten das Queue-Lock.
     async fn halt_rows(&self, wanted: impl Fn(i64) -> bool) -> Result<()> {
-        let mut rows = self.inner.store.lock().unwrap().list()?;
+        let mut rows = self.true_rows(&self.inner.store.lock().unwrap())?;
         rows.retain(|r| wanted(r.id) && matches!(r.state, State::Queued | State::Running));
         rows.sort_by_key(|r| r.state == State::Running);
         let mut runs = Vec::new();
+        let mut result = Ok(());
         for r in rows {
-            if let Some((run, busy)) = self.stop(r.id).await? {
-                run.dl.cancel();
-                runs.push((r.id, run, busy));
+            match self.stop(r.id).await {
+                Ok(Some((run, busy))) => {
+                    run.dl.cancel();
+                    runs.push((r.id, run, busy));
+                }
+                Ok(None) => {}
+                Err(e) => result = result.and(Err(e)),
             }
         }
-        let mut result = Ok(());
         for (id, run, _busy) in runs {
             result = result.and(self.settle(id, run.dl, Some(State::Paused), None).await);
         }
@@ -1515,6 +1548,7 @@ impl Manager {
         self.not_moving(ids)?;
         self.mend_items(ids).await?;
         self.halt_rows(|id| ids.contains(&id)).await?;
+        self.save_late()?;
         let mut rows = self.inner.store.lock().unwrap().list()?;
         rows.sort_by_key(|r| (r.position, r.id));
         let mut done: HashMap<String, Vec<(i64, Option<i64>)>> = HashMap::new();
@@ -1541,6 +1575,7 @@ impl Manager {
             st.delete_kv(&finished_key(path))?;
             if let Some(path) = &target {
                 st.set_path_and_info(row.id, path, &row.info)?;
+                tidy::done(&st, path)?;
             }
             self.inner.ended.lock().unwrap().retain(|t| t.id != row.id);
             self.inner.retries.lock().unwrap().remove(&row.id);
@@ -1614,8 +1649,9 @@ impl Manager {
         {
             let _queue = self.inner.queue.lock().await;
             self.settle_files(ids).await;
-            self.halt_rows(|id| ids.contains(&id)).await?;
-            let rows = self.inner.store.lock().unwrap().list()?;
+            // Auch ohne gesicherten Stand: Auf einer vollen Platte schafft erst das Loeschen Platz
+            let _ = self.halt_rows(|id| ids.contains(&id)).await;
+            let rows = self.true_rows(&self.inner.store.lock().unwrap())?;
             let mut uses: HashMap<String, usize> = HashMap::new();
             for r in &rows {
                 *uses.entry(path_key(&r.path)).or_default() += 1;
@@ -1652,20 +1688,11 @@ impl Manager {
                     }
                 }
             }
-            let mut gone = Vec::new();
-            for r in &rows {
-                if let Some(reason) = failed.remove(&r.id) {
-                    out.failed.push(NotRemoved { id: r.id, reason });
-                    continue;
-                }
-                match self.remove_row(r.id, |finished| !finished || files != FileMode::Keep).await {
-                    Ok(g) => {
-                        gone.push(g);
-                        out.removed.push(r.id);
-                    }
-                    Err(e) => out.failed.push(NotRemoved { id: r.id, reason: e.to_string() }),
-                }
-            }
+            let ids: HashSet<i64> = rows.iter().map(|r| r.id).filter(|id| !failed.contains_key(id)).collect();
+            out.removed = rows.iter().map(|r| r.id).filter(|id| ids.contains(id)).collect();
+            out.failed = failed.into_iter().map(|(id, reason)| NotRemoved { id, reason }).collect();
+            let wanted = |r: &DownloadRow| ids.contains(&r.id);
+            let gone = self.drop_rows(wanted, |finished| !finished || files != FileMode::Keep).await?;
             self.delete_files(&gone)?;
         }
         self.launch(unix_seconds());
@@ -1674,10 +1701,13 @@ impl Manager {
 
     /// Reiht alle pausierten und fehlgeschlagenen wieder ein.
     pub async fn resume_all(&self) -> Result<()> {
+        let _queue = self.inner.queue.lock().await;
         self.enqueue(|_| true)
     }
 
+    /// Aufrufer halten das Queue-Lock.
     fn enqueue(&self, wanted: impl Fn(i64) -> bool) -> Result<()> {
+        self.save_late()?;
         {
             let st = self.inner.store.lock().unwrap();
             for r in st.list()? {
@@ -1763,7 +1793,8 @@ impl Manager {
     /// Startet wartende Downloads gleichzeitig in der Reihenfolge der Warteschlange, einen von
     /// Hand gestarteten davor. Wartet nie.
     fn launch(&self, now: i64) {
-        if self.net_guard().is_err() {
+        // Nimmt die Datenbank gerade nichts an, scheiterte jeder Start nach langem Warten
+        if self.net_guard().is_err() || self.has_unsaved() {
             return;
         }
         let max = self.parallel_limit();
@@ -1825,26 +1856,30 @@ impl Manager {
             if lost {
                 trace::tell(|| format!("nr. {} versucht es erneut: {e}", row.id));
             }
-            let st = self.inner.store.lock().unwrap();
-            let _ = match e {
-                Error::HosterWait(seconds) => st.defer(row.id, retry_deadline(seconds)),
-                _ if crowded => st.defer(row.id, retry_deadline(EXTRA_RETRY)),
+            let defer = |seconds| End { id: row.id, loaded: Loaded::Keep, state: None, retry_at: Some(retry_deadline(seconds)) };
+            let end = match e {
+                Error::HosterWait(seconds) => Some(defer(seconds)),
+                _ if crowded => Some(defer(EXTRA_RETRY)),
                 // VPN waehrend des Starts weggefallen: wartet, bis es wieder da ist
-                _ if self.net_guard().is_err() => Ok(()),
+                _ if self.net_guard().is_err() => None,
+                // Platte voll: warten statt scheitern
                 e if full.is_some() => {
-                    let path = st.get(row.id).map_or(row.path, |r| r.path);
+                    let path = self.inner.store.lock().unwrap().get(row.id).map_or(row.path, |r| r.path);
                     let bytes = full.filter(|n| *n > 0).or(row.info.size).unwrap_or(0);
                     self.wait_for_room(row.id, &path, bytes);
                     let text = if matches!(e, Error::Space { .. }) { e } else { room::too_full(&path, bytes, bytes) };
-                    st.set_state(row.id, State::Queued, Some(&text.to_string()))
+                    Some(End::new(row.id, State::Queued, Some(&text.to_string())))
                 }
-                _ if lost && self.try_later(row.id, false) => st.set_state(row.id, State::Queued, Some(OFFLINE)),
+                _ if lost && self.try_later(row.id, false) => Some(End::new(row.id, State::Queued, Some(OFFLINE))),
                 e => {
                     // „Erneut versuchen“ macht dort weiter, wo es aufgehoert hat
                     self.inner.anew.lock().unwrap().remove(&row.id);
-                    st.set_state(row.id, State::Failed, Some(&e.to_string()))
+                    Some(End::new(row.id, State::Failed, Some(&e.to_string())))
                 }
             };
+            if let Some(end) = end {
+                let _ = self.save_end(&mut self.inner.store.lock().unwrap(), end);
+            }
         }
         self.launch(unix_seconds());
     }
@@ -1917,15 +1952,22 @@ impl Manager {
                 let target = self.reserve(parent, &info.filename)?;
                 let saved = {
                     let st = self.inner.store.lock().unwrap();
-                    st.delete_kv(&finished_key(&target)).and_then(|()| st.set_path_and_info(row.id, &target, &info))
+                    st.batch(|st| {
+                        st.delete_kv(&finished_key(&target))?;
+                        tidy::done(st, &target)?;
+                        tidy::note(st, &row.path, Rest::Name)?;
+                        st.set_path_and_info(row.id, &target, &info)
+                    })
                 };
                 if let Err(e) = saved {
                     let _ = std::fs::remove_file(&target);
+                    let _ = tidy::done(&self.inner.store.lock().unwrap(), &target);
                     return Err(e.into());
                 }
                 if std::fs::symlink_metadata(&row.path).is_ok_and(|m| m.is_file() && m.len() == 0) {
                     let _ = std::fs::remove_file(&row.path);
                 }
+                let _ = tidy::done(&self.inner.store.lock().unwrap(), &row.path);
                 path = target;
             }
         } else {
@@ -1973,6 +2015,7 @@ impl Manager {
     /// Aktueller Status aller laufenden Downloads. Raeumt fertige Downloads ab.
     /// `with_segments`: Segmentdaten mitschicken (fuer den Visualizer).
     pub fn tick(&self, with_segments: bool) -> Vec<Tick> {
+        self.save_late_sometimes();
         let mut out = std::mem::take(&mut *self.inner.ended.lock().unwrap());
         let mut finished = Vec::new();
         let (mut moved, mut secs, count) = (0, 0.0f64, self.inner.running.lock().unwrap().len());
@@ -2004,7 +2047,7 @@ impl Manager {
                     let throttled = matches!(r, Err(e) if e.is_throttle());
                     let lost = matches!(r, Err(e) if lost_connection(e));
                     let full = matches!(r, Err(e) if e.is_disk_full());
-                    finished.push((id, out.len(), throttled, all_loaded(&p), lost.then_some(p.received > 0), full));
+                    finished.push((id, out.len(), throttled, all_loaded(&p), lost.then_some(p.received > 0), full, unsynced(r)));
                 }
                 out.push(Tick {
                     id,
@@ -2020,7 +2063,7 @@ impl Manager {
             // Noch unter der Sperre eintragen: Pause und Entfernen sehen so nie einen Download,
             // der weder laeuft noch beendet ist.
             let mut left = running.len() - finished.len();
-            for &(id, at, throttled, complete, lost, full) in &finished {
+            for &(id, at, throttled, complete, lost, full, unsynced) in &finished {
                 let run = running.remove(&id);
                 let t: &mut Tick = &mut out[at];
                 // Laeuft nur noch das Extra zu viel? Dann nicht als Fehler werten.
@@ -2044,14 +2087,16 @@ impl Manager {
                     self.wait_for_room(id, &run.path, rest);
                     (t.state, t.error) = (State::Queued, Some(room::too_full(&run.path, rest, rest).to_string()));
                 }
-                let mut st = self.inner.store.lock().unwrap();
-                // Auch ohne Erfolg: Fehlt nur noch das Umbenennen, holt es der naechste Start nach
-                if t.state == State::Done || complete {
-                    let _ = st.save_checkpoint(id, &[], t.done);
-                }
-                let _ = st.set_state(id, t.state, t.error.as_deref());
-                if extra {
-                    let _ = st.defer(id, retry_deadline(EXTRA_RETRY));
+                // Auch ohne Erfolg: Fehlt nur noch das Umbenennen, holt es der naechste Start nach.
+                // Es sei denn, die Platte hat das Schreiben nicht bestaetigt.
+                let done = t.state == State::Done || complete && !unsynced;
+                let loaded = if done { Loaded::Missing(vec![], t.done) } else { Loaded::Keep };
+                let retry_at = extra.then(|| retry_deadline(EXTRA_RETRY));
+                let end = End { loaded, retry_at, ..End::new(id, t.state, t.error.as_deref()) };
+                // Nicht warten: Geht es gerade nicht, holt es `save_late_sometimes` nach
+                let _ = self.inner.store.lock().unwrap().without_waiting(|st| self.save_end(st, end));
+                if !done && !unsynced && let Some(run) = run {
+                    self.save_rest(id, run.dl);
                 }
             }
         }
@@ -2062,6 +2107,24 @@ impl Manager {
             self.launch(unix_seconds());
         }
         out
+    }
+
+    /// Nach einem Fehler: Der letzte Zwischenstand ist bis zu 3 Sekunden alt, seitdem Geladenes soll
+    /// nicht verloren sein. Bis es gesichert ist, startet der Download nicht neu. Nur aufrufen,
+    /// solange `running` gesperrt ist.
+    fn save_rest(&self, id: i64, dl: Download) {
+        let Some((rest, done, file)) = dl.checkpoint_parts().filter(|(_, done, _)| *done > 0) else { return };
+        let (me, busy) = (self.clone(), self.busy(id));
+        tokio::spawn(async move {
+            let synced = tokio::task::spawn_blocking(move || file.sync_data()).await;
+            drop(dl);
+            if matches!(synced, Ok(Ok(()))) {
+                let end = End { id, loaded: Loaded::Missing(rest, done), state: None, retry_at: None };
+                let _ = me.save_end(&mut me.inner.store.lock().unwrap(), end);
+            }
+            drop(busy);
+            me.launch(unix_seconds());
+        });
     }
 
     /// Sichert den Stand aller laufenden Downloads (Daten erst syncen, dann speichern).
@@ -2080,7 +2143,8 @@ impl Manager {
                 .and_then(|r| r.dl.checkpoint_parts())
                 .is_some_and(|(.., f)| Arc::ptr_eq(&f, &same_file));
             if same && matches!(synced, Ok(Ok(()))) {
-                let _ = self.inner.store.lock().unwrap().save_checkpoint(id, &rem, done);
+                // `running` ist gesperrt, und in 3 Sekunden kommt der naechste Stand
+                let _ = self.inner.store.lock().unwrap().without_waiting(|st| st.save_checkpoint(id, &rem, done));
             }
         }
     }
@@ -2148,6 +2212,29 @@ async fn halt(mut dl: Download) -> (Download, velo_engine::Result<()>) {
 /// Alle Bytes da? Scheitert der Download dann noch, fehlt nur das Umbenennen.
 fn all_loaded(p: &velo_engine::Progress) -> bool {
     p.done > 0 && p.total == Some(p.done)
+}
+
+/// Geladen, aber die Platte hat es nicht bestaetigt.
+fn unsynced(r: &velo_engine::Result<()>) -> bool {
+    matches!(r, Err(velo_engine::Error::Sync(_)))
+}
+
+fn drop_row(st: &Store, row: DownloadRow, delete: impl Fn(bool) -> bool) -> Result<Gone> {
+    let finished = row.state == State::Done;
+    let delete = delete(finished);
+    let key = finished_key(&row.path);
+    if finished && delete {
+        st.delete_kv(&key)?;
+    } else if finished && let Some(v) = finished_value(&row.info) {
+        // Fertige Dateien auch spaeter wiedererkennen
+        st.set_kv(&key, &v)?;
+    }
+    if !finished {
+        tidy::note(st, &row.path, if delete { Rest::Part } else { Rest::Name })?;
+    }
+    relocate::forget(st, row.id)?;
+    st.delete(row.id)?;
+    Ok(Gone { path: row.path, finished, delete, started: row.done_bytes > 0 })
 }
 
 fn file_len(path: &Path) -> Option<u64> {

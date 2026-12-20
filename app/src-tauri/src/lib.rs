@@ -20,6 +20,7 @@ mod logbook;
 mod notify;
 mod rar5;
 mod reload;
+mod trouble;
 mod updater;
 mod waiting;
 
@@ -596,6 +597,7 @@ fn tray_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 #[tauri::command]
 fn set_language(app: tauri::AppHandle, lang: String) -> Result<(), String> {
     ENGLISH.store(lang == "en", std::sync::atomic::Ordering::Relaxed);
+    trouble::tell(&app);
     let Some(tray) = app.tray_by_id("main") else { return Ok(()) };
     let menu = tray_menu(&app).map_err(|e| e.to_string())?;
     tray.set_menu(Some(menu)).map_err(|e| e.to_string())
@@ -704,6 +706,7 @@ pub fn run() {
         .manage(updater::UpdateState::default())
         .manage(hoster_accounts::AccountChanges::default())
         .manage(ArchiveJob::default())
+        .manage(trouble::Pending::default())
         .setup(move |app| {
             let data = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data)?;
@@ -712,7 +715,10 @@ pub fn run() {
                 .path()
                 .download_dir()
                 .unwrap_or_else(|_| data.join("Downloads"));
-            let mgr = Manager::open(&data.join(velo_bridge::vpn::DB), Settings::new(downloads))?;
+            // Der Merkzettel kennt die gewaehlte Schnittstelle auch dann, wenn die Datenbank kaputt ist
+            let interface = velo_bridge::vpn::chosen(&data);
+            let defaults = Settings { interface, ..Settings::new(downloads) };
+            let (mgr, trouble) = Manager::open_or_rescue(&data.join(velo_bridge::vpn::DB), defaults)?;
             // Vor allem anderen: Stuerzt der Start ab, muss der Native Host Bescheid wissen
             if let Err(e) = folders::note_vpn(&data, mgr.settings().interface.as_deref()) {
                 logbook::error("VPN", e);
@@ -735,6 +741,7 @@ pub fn run() {
             }
             let sink: Arc<Mutex<Option<Channel<Vec<Tick>>>>> = Default::default();
             build_tray(app, mgr.clone())?;
+            *app.state::<trouble::Pending>().0.lock().unwrap() = trouble;
 
             let (m, sk, handle) = (mgr.clone(), sink.clone(), app.handle().clone());
             let n = std::sync::atomic::AtomicU32::new(0);

@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::time::Duration;
 
 use velo_core::{AddOptions, Manager, RESERVE, Settings, State, drive};
+use velo_engine::Step;
 use velo_testserver::{Config, expected_sha256, sha256_file, spawn};
 
 const MB: u64 = 1 << 20;
@@ -91,6 +92,20 @@ async fn andere_laufwerke_laden_weiter_und_der_umzug_dorthin_hilft() {
     assert_eq!(sha256_file(&p), expected_sha256(5 * MB));
 }
 
+/// Tut so, als waere die Platte nach `bytes` voll.
+fn platte(m: &Manager, bytes: u64) -> Arc<AtomicU64> {
+    let passt = Arc::new(AtomicU64::new(bytes));
+    let rest = passt.clone();
+    m.engine().set_fault(move |s| match s {
+        Step::Write(n) => {
+            let voll = |_| std::io::Error::from(std::io::ErrorKind::StorageFull);
+            rest.fetch_update(SeqCst, SeqCst, |r| r.checked_sub(n as u64)).map(|_| ()).map_err(voll)
+        }
+        _ => Ok(()),
+    });
+    passt
+}
+
 /// Mittendrin voll: Das Geladene bleibt, und sobald Platz ist, geht es dort weiter.
 #[tokio::test(flavor = "multi_thread")]
 async fn mittendrin_voll() {
@@ -100,7 +115,7 @@ async fn mittendrin_voll() {
         let srv = spawn(cfg).await;
         let dir = tempfile::tempdir().unwrap();
         let (m, frei) = open(dir.path(), u64::MAX / 2);
-        m.engine().set_room(8 * MB);
+        let passt = platte(&m, 8 * MB);
         let it = m.add(&srv.url("/file"), start()).await.unwrap();
         m.fill_slots().await;
         frei.store(0, SeqCst);
@@ -120,7 +135,7 @@ async fn mittendrin_voll() {
         m.fill_slots().await;
         assert_eq!(srv.stats.requests.load(SeqCst), vorher);
 
-        m.engine().set_room(u64::MAX);
+        passt.store(u64::MAX / 2, SeqCst);
         frei.store(u64::MAX / 2, SeqCst);
         m.resume(it.id).await.unwrap();
         assert_eq!(sha256_file(&fertig(&m, it.id).await), expected_sha256(20 * MB));
@@ -136,7 +151,7 @@ async fn eigene_alte_teildatei_zaehlt_als_frei() {
     let srv = spawn(cfg).await;
     let dir = tempfile::tempdir().unwrap();
     let (m, frei) = open(dir.path(), u64::MAX / 2);
-    m.engine().set_room(8 * MB);
+    let passt = platte(&m, 8 * MB);
     let it = m.add(&srv.url("/file"), start()).await.unwrap();
     m.fill_slots().await;
     for _ in 0..500 {
@@ -147,7 +162,7 @@ async fn eigene_alte_teildatei_zaehlt_als_frei() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(m.get(it.id).unwrap().state, State::Queued);
-    m.engine().set_room(u64::MAX);
+    passt.store(u64::MAX / 2, SeqCst);
     frei.store(RESERVE + 10 * MB, SeqCst);
     m.resume(it.id).await.unwrap();
     m.fill_slots().await;

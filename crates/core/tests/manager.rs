@@ -724,7 +724,8 @@ async fn filehoster_link_und_abgelaufener_direktlink() {
 
     let size = 4 * MB;
     let mut cfg = Config::new(size);
-    cfg.throttle_bps = Some(2 * MB);
+    // Langsam genug, dass die Pause auch auf einem ausgelasteten PC vor dem Ende kommt
+    cfg.throttle_bps = Some(MB / 4);
     let file = spawn(cfg).await;
     let page = |target: &str| {
         vec![Page::html(
@@ -747,6 +748,7 @@ async fn filehoster_link_und_abgelaufener_direktlink() {
     assert_eq!(it.filename, "Mein Film.bin");
     wait_until(&m, it.id, |_, done| done > size / 4).await;
     m.pause(it.id).await.unwrap();
+    assert_eq!(m.get(it.id).unwrap().state, State::Paused);
 
     // Direktlink laeuft ab: alter Server weg, Hoster-Seite zeigt auf einen neuen
     drop(file);

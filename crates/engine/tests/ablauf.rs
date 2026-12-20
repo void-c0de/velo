@@ -171,13 +171,11 @@ async fn alter_stand_ohne_teildatei_wird_uebernommen() {
     req.resume = Some(vec![(3 * MB, size)]);
     let d = eng.start(req).unwrap();
     assert!(d.progress().done >= 3 * MB, "alter Stand verworfen");
-    while !d.is_finished() {
-        tokio::time::sleep(Duration::from_millis(2)).await;
-    }
-    let wire = d.progress().wire;
     d.wait().await.unwrap();
     assert_eq!(sha256_file(&path), expected_sha256(size));
-    assert!(wire <= MB + 64 * 1024, "{wire} Bytes neu geladen");
+    // Nicht die Bytes zaehlen: Wird ein Abschnitt geteilt, ist sein Ende oft schon doppelt unterwegs
+    let starts = srv.stats.starts.lock().unwrap().clone();
+    assert!(!starts.is_empty() && starts.iter().all(|s| *s >= 3 * MB), "neu geladen ab {starts:?}");
     assert!(!part_path(&path).exists());
 }
 
@@ -283,12 +281,16 @@ async fn abbruch_wirkt_auch_im_tempolimit_sofort() {
         let eng = engine();
         let mut req = Request::new(probe(&eng, &srv).await, dir.path().join("a.bin"));
         if global {
-            eng.global_limiter().set_rate(10);
+            eng.global_limiter().set_rate(1);
         } else {
-            req.limit_bps = 10;
+            req.limit_bps = 1;
         }
         let d = eng.start(req).unwrap();
-        tokio::time::sleep(Duration::from_millis(300)).await; // alle warten jetzt im Limit
+        // Sobald Daten da sind, wartet die Verbindung im Limit: je Kilobyte eine Viertelstunde
+        while d.progress().wire == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
         let t = Instant::now();
         d.cancel();
         let r = in_kurzer_zeit("Abbruch", d.wait()).await;

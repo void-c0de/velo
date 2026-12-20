@@ -58,6 +58,7 @@ Alles liegt im Projektordner. Nicht im Git: `target/` (Build), `dist/` (Erweiter
 - **Keine vertauschten Archivteile** (`Jobs::mixed_up`, `finish_manual`, `other_number`): Nennt der Server eine andere Teilnummer als erwartet, gewinnt der Name des Servers und der Auftrag bleibt offen.
 - **Netzausfall** (`try_later`, `lost_connection`): Verbindungsfehler sind kein Fehlschlag. Der Eintrag bleibt in der Warteschlange und versucht es mit wachsendem Abstand erneut (5 s bis 5 min, höchstens 50-mal ohne neue Daten). Antworten des Servers wie 404 gelten weiter als Fehler.
 - **Neustart:** Was beim Beenden lief, lädt beim nächsten Start von selbst weiter (`recover_after_crash`). Von Hand Pausiertes bleibt pausiert.
+- **Datenbank kaputt oder gesperrt** (`rescue.rs`, `later.rs`, `Store::salvage`): Lesbare Einträge ziehen in eine neue Datei um, die alte bleibt als `velo.db.kaputt-<Zeit>`, ein Fenster sagt es. Nimmt die Datenbank einen Endstand nicht an, wartet er im Speicher. Solange startet nichts Neues, Anhalten und Entfernen gehen (`true_rows`).
 - **Teildateien** heißen `<Ziel>.velo-part` und werden erst nach dem Fertigwerden umbenannt. Am Ziel liegt bis dahin ein leerer Platzhalter.
 - **Warteschlange**: Reihenfolge steht in `downloads.position`. Die Oberfläche rechnet jeden Schritt in „vor Eintrag X“ um (`order.ts`, `Manager::reorder`).
 - **Entfernen** (`remove_items`): erst die Datei, dann der Eintrag. Angefangenes geht immer mit, Fertiges bleibt, kommt in den Papierkorb oder wird gelöscht (`FileMode`).

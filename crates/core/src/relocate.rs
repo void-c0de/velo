@@ -477,6 +477,7 @@ impl Manager {
                 _ = t.job.cancelled() => return Err(cancelled()),
                 q = self.inner.queue.lock() => q,
             };
+            self.save_late()?;
             let (run, busy) = self.hold(t).await?;
             if let Some(run) = run {
                 self.settle(t.id, run.dl, Some(State::Queued), None).await?;
@@ -889,13 +890,16 @@ impl Manager {
         result
     }
 
-    /// Beim Entfernen: Nummern werden neu vergeben, ein alter Vermerk darf nie auf einen anderen
-    /// Eintrag wirken.
-    pub(crate) fn forget_move(&self, st: &Store, id: i64) -> velo_store::Result<()> {
-        self.inner.away.lock().unwrap().remove(&id);
-        self.inner.no_space.lock().unwrap().remove(&id);
-        st.delete_kv(&key(id))
+    /// Die Eintraege sind entfernt, ihre Nummern werden neu vergeben.
+    pub(crate) fn forget_moves(&self, ids: &HashSet<i64>) {
+        self.inner.away.lock().unwrap().retain(|id| !ids.contains(id));
+        self.inner.no_space.lock().unwrap().retain(|id, _| !ids.contains(id));
     }
+}
+
+/// Beim Entfernen: Ein alter Vermerk darf nie auf einen anderen Eintrag wirken.
+pub(crate) fn forget(st: &Store, id: i64) -> velo_store::Result<()> {
+    st.delete_kv(&key(id))
 }
 
 /// Was gehoert zu diesem Eintrag, und darf es umziehen?

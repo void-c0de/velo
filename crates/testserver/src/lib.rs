@@ -4,7 +4,7 @@
 //! und kann Range-Support, Drosselung pro Verbindung, Verbindungsabbrueche,
 //! ein Verbindungslimit (503) und Redirects simulieren.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -14,12 +14,32 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, header};
 use axum::routing::get;
+use axum::serve::ListenerExt;
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
+
+/// Stoerung einer einzelnen Antwort, siehe [`Config::faults`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    None,
+    /// Verbindung reisst nach so vielen Bytes ab
+    Drop(u64),
+    /// Nach so vielen Bytes kommt nichts mehr, die Verbindung bleibt offen
+    Hang(u64),
+    /// Statt der Datei nur dieser Status, etwa 429 oder 503
+    Status(u16),
+    /// Gedrosselt auf so viele Bytes/s
+    Slow(u64),
+    /// Ohne Laengenangabe, und der Rumpf ist um so viele Bytes laenger oder kuerzer als verlangt
+    Length(i64),
+}
 
 /// Verhalten des Servers.
 #[derive(Clone, Debug)]
 pub struct Config {
+    /// Stoerungen, reihum: Anfrage `n` bekommt `faults[n % len]`. Die Ein-Byte-Abfrage vor dem
+    /// Laden zaehlt mit, nur `Status` wirkt auch auf sie.
+    pub faults: Vec<Fault>,
     pub size: u64,
     /// Beantwortet `Range`-Header mit 206.
     pub ranges: bool,
@@ -58,6 +78,7 @@ pub struct Config {
 impl Config {
     pub fn new(size: u64) -> Self {
         Self {
+            faults: vec![],
             size,
             ranges: true,
             throttle_bps: None,
@@ -116,6 +137,10 @@ pub struct Stats {
     pub peak_active: AtomicUsize,
     pub rejected: AtomicUsize,
     pub bytes_sent: AtomicU64,
+    /// Absender jeder angenommenen Verbindung, auch ohne Anfrage
+    pub peers: Mutex<Vec<IpAddr>>,
+    /// Anfangsstelle jeder Anfrage (0 ohne `Range`), ohne die Ein-Byte-Abfrage
+    pub starts: Mutex<Vec<u64>>,
 }
 
 struct Inner {
@@ -177,6 +202,12 @@ pub async fn spawn(cfg: Config) -> TestServer {
         .with_state(inner);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let seen = stats.clone();
+    let listener = listener.tap_io(move |io| {
+        if let Ok(peer) = io.peer_addr() {
+            seen.peers.lock().unwrap().push(peer.ip());
+        }
+    });
     let handle = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
@@ -281,6 +312,19 @@ async fn serve_file(State(s): State<Arc<Inner>>, headers: HeaderMap) -> Response
         return Response::builder().status(StatusCode::FORBIDDEN).body(Body::from("login")).unwrap();
     }
 
+    let probe = headers.get(header::RANGE).is_some_and(|v| v == "bytes=0-0");
+    let fault = match cfg.faults.as_slice() {
+        [] => Fault::None,
+        all => match all[n % all.len()] {
+            f if probe && !matches!(f, Fault::Status(_)) => Fault::None,
+            f => f,
+        },
+    };
+    if let Fault::Status(code) = fault {
+        s.stats.rejected.fetch_add(1, Ordering::SeqCst);
+        return Response::builder().status(code).body(Body::from("busy")).unwrap();
+    }
+
     let now = s.stats.active.fetch_add(1, Ordering::SeqCst) + 1;
     let guard = ActiveGuard(s.stats.clone(), cfg.release_delay);
     if cfg.max_conns.is_some_and(|max| now > max) {
@@ -306,8 +350,16 @@ async fn serve_file(State(s): State<Arc<Inner>>, headers: HeaderMap) -> Response
     if let (Some(_), Some(max)) = (range, cfg.max_part) {
         end = end.min(start + max);
     }
+    if !probe {
+        s.stats.starts.lock().unwrap().push(start);
+    }
     // Die erste Abfrage (ein Byte) beantwortet auch ein solcher Server noch richtig
-    let wrong = cfg.surplus != 0 && headers.get(header::RANGE).is_none_or(|v| v != "bytes=0-0");
+    let surplus = match fault {
+        Fault::Length(n) => n,
+        _ if probe => 0,
+        _ => cfg.surplus,
+    };
+    let wrong = surplus != 0;
 
     let mut rb = Response::builder()
         .header(header::CONTENT_TYPE, "application/octet-stream");
@@ -343,12 +395,16 @@ async fn serve_file(State(s): State<Arc<Inner>>, headers: HeaderMap) -> Response
             .is_ok()
     {
         Some(start + cfg.drop_after)
+    } else if let Fault::Drop(after) = fault {
+        Some(start + after)
     } else {
         None
     };
+    let hang_at = if let Fault::Hang(after) = fault { Some(start + after) } else { None };
 
-    let end = if wrong { end.saturating_add_signed(cfg.surplus).max(start) } else { end };
-    let (throttle, cfg) = (cfg.throttle_bps, Arc::new(cfg));
+    let end = if wrong { end.saturating_add_signed(surplus).max(start) } else { end };
+    let throttle = if let Fault::Slow(bps) = fault { Some(bps) } else { cfg.throttle_bps };
+    let cfg = Arc::new(cfg);
     let stats = s.stats.clone();
     let stream = futures_util::stream::unfold(
         (start, guard),
@@ -359,12 +415,20 @@ async fn serve_file(State(s): State<Arc<Inner>>, headers: HeaderMap) -> Response
                     return None;
                 }
                 if drop_at.is_some_and(|d| pos >= d) {
+                    // Das bisher Gelieferte geht noch hinaus, sonst verwirft hyper es mit
+                    tokio::time::sleep(Duration::from_millis(20)).await;
                     return Some((Err(std::io::Error::other("simulierter Abbruch")), (end, guard)));
+                }
+                if hang_at.is_some_and(|h| pos >= h) {
+                    std::future::pending::<()>().await;
                 }
                 let chunk = 16 * 1024u64;
                 let mut n = (end - pos).min(chunk);
                 if let Some(d) = drop_at {
                     n = n.min(d - pos).max(1);
+                }
+                if let Some(h) = hang_at {
+                    n = n.min(h - pos).max(1);
                 }
                 if let Some(bps) = throttle {
                     tokio::time::sleep(Duration::from_secs_f64(n as f64 / bps as f64)).await;

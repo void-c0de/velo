@@ -1,8 +1,10 @@
 //! Persistenz in SQLite (WAL-Modus): Downloads, Status, Checkpoints fuers Fortsetzen.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::types::Value;
+use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use velo_engine::ProbeInfo;
 
@@ -10,12 +12,78 @@ use velo_engine::ProbeInfo;
 pub enum Error {
     #[error("Datenbank: {0}")]
     Sql(#[from] rusqlite::Error),
+    #[error("Dateifehler: {0}")]
+    Io(#[from] std::io::Error),
     #[error("Gespeicherte Daten ungueltig: {0}")]
     Json(#[from] serde_json::Error),
     #[error("Download {0} existiert nicht")]
     NotFound(i64),
 }
 pub type Result<T> = std::result::Result<T, Error>;
+
+impl Error {
+    /// Die Datei selbst ist kaputt oder gar keine Datenbank. Warten hilft dann nicht.
+    pub fn is_damaged(&self) -> bool {
+        use ErrorCode::{DatabaseCorrupt, NotADatabase};
+        matches!(self, Error::Sql(e) if matches!(e.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase)))
+    }
+}
+
+/// `velo.db` -> `velo.db<end>`
+pub fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(end);
+    p.into()
+}
+
+/// Oeffnet eine Kopie einer kaputten oder gesperrten Datenbank, das Original bleibt unberuehrt.
+fn with_copy<T>(path: &Path, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    let copy = beside(path, ".lesen");
+    let read = || {
+        std::fs::copy(path, &copy)?;
+        let _ = std::fs::copy(beside(path, "-wal"), beside(&copy, "-wal"));
+        f(&Connection::open(&copy)?)
+    };
+    let out = read();
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(beside(&copy, end));
+    }
+    out
+}
+
+/// Liest einen Wert aus einer Datenbank, die sich nicht oeffnen laesst.
+pub fn peek_kv(path: &Path, key: &str) -> Option<String> {
+    let sql = "SELECT value FROM kv NOT INDEXED WHERE key = ?1";
+    with_copy(path, |db| Ok(db.query_row(sql, [key], |r| r.get(0))?)).ok()
+}
+
+/// Reicht jede noch lesbare Zeile an `f`. Von beiden Enden bis zur kaputten Stelle, dazwischen einzeln.
+fn readable_rows(db: &Connection, table: &str, cols: &str, mut f: impl FnMut(Vec<Value>) -> Result<()>) -> Result<()> {
+    let mut scan = |wanted: &str, order: &str, from: i64, to: i64| -> Result<Option<i64>> {
+        let sql = format!("SELECT rowid, {cols} FROM {table} NOT INDEXED WHERE {wanted} ORDER BY rowid {order}");
+        let Ok(mut st) = db.prepare(&sql) else { return Ok(None) };
+        let n = st.column_count();
+        let mut rows = st.query([from, to])?;
+        let mut last = None;
+        while let Ok(Some(r)) = rows.next() {
+            let Ok(id) = r.get(0) else { break };
+            // Verweisen kaputte Seiten im Kreis, kaeme man sonst nie ans Ende
+            if last.is_some_and(|l| if order == "ASC" { id <= l } else { id >= l }) {
+                break;
+            }
+            last = Some(id);
+            f((1..n).map(|i| r.get(i)).collect::<rusqlite::Result<_>>()?)?;
+        }
+        Ok(last)
+    };
+    const RANGE: &str = "rowid > ?1 AND rowid < ?2";
+    let low = scan(RANGE, "ASC", i64::MIN, i64::MAX)?.unwrap_or(0);
+    let high = scan(RANGE, "DESC", low, i64::MAX)?.unwrap_or(i64::MAX);
+    for id in (low.saturating_add(1)..high).take(50_000) {
+        scan("rowid = ?1 AND rowid < ?2", "ASC", id, high)?;
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -110,13 +178,23 @@ CREATE TABLE IF NOT EXISTS kv (
 );
 "#;
 
+/// So lange wartet ein Zugriff auf andere Programme, die die Datenbank sperren.
+const WAIT: Duration = Duration::from_secs(5);
+
 pub struct Store {
     db: Connection,
 }
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
-        Self::init(Connection::open(path)?)
+        let db = Connection::open(path)?;
+        // Schaden weiter hinten in der Datei faellt sonst erst mitten im Betrieb auf
+        let health: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+        if health != "ok" {
+            let code = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
+            return Err(rusqlite::Error::SqliteFailure(code, Some(health)).into());
+        }
+        Self::init(db)
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -124,6 +202,7 @@ impl Store {
     }
 
     fn init(db: Connection) -> Result<Self> {
+        db.busy_timeout(WAIT)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.pragma_update(None, "foreign_keys", "ON")?;
@@ -178,6 +257,71 @@ impl Store {
         Ok(Self { db })
     }
 
+    /// Alles, was `f` aendert, gilt zusammen oder gar nicht. `f` darf nichts aufrufen, was selbst
+    /// eine Transaktion beginnt.
+    pub fn batch<T, E: From<Error>>(&self, f: impl FnOnce(&Self) -> std::result::Result<T, E>) -> std::result::Result<T, E> {
+        let tx = self.db.unchecked_transaction().map_err(Error::from)?;
+        let out = f(self)?;
+        tx.commit().map_err(Error::from)?;
+        Ok(out)
+    }
+
+    /// In `f` scheitert ein Zugriff sofort, wenn ein anderes Programm die Datenbank sperrt.
+    pub fn without_waiting<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let _ = self.db.busy_timeout(Duration::ZERO);
+        let out = f(self);
+        let _ = self.db.busy_timeout(WAIT);
+        out
+    }
+
+    /// Uebernimmt aus einer kaputten Datenbank, was noch lesbar ist. Liefert die Anzahl der Downloads.
+    /// Ein Stand, der nicht zur Groesse passt, gilt nicht: Sonst fehlte der Datei am Ende ein Stueck.
+    pub fn salvage(&self, damaged: &Path) -> Result<usize> {
+        with_copy(damaged, |src| {
+            self.batch(|st| {
+                for table in ["kv", "downloads", "segments"] {
+                    st.take_over(src, table)?;
+                }
+                let ids: Vec<i64> = st.db.prepare("SELECT id FROM downloads")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+                let mut kept = 0;
+                for id in ids {
+                    let Some(row) = st.get(id).ok().filter(|r| !r.url.is_empty() && r.path.is_absolute()) else {
+                        st.delete(id)?;
+                        continue;
+                    };
+                    kept += 1;
+                    let rest = st.load_checkpoint(id).ok().flatten().unwrap_or_default();
+                    let sum = rest.iter().map(|(a, b)| u128::from(b - a)).sum::<u128>() + u128::from(row.done_bytes);
+                    let complete = sum > 0 && row.info.size.map(u128::from) == Some(sum);
+                    if row.state != State::Done && !complete {
+                        st.clear_checkpoint(id)?;
+                    }
+                }
+                Ok(kept)
+            })
+        })
+    }
+
+    fn take_over(&self, src: &Connection, table: &str) -> Result<()> {
+        let columns = |db: &Connection| -> rusqlite::Result<Vec<String>> {
+            db.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?.query_map([], |r| r.get(0))?.collect()
+        };
+        // Aeltere Datenbanken kennen noch nicht jede Spalte
+        let known = columns(src).unwrap_or_default();
+        let cols: Vec<String> = columns(&self.db)?.into_iter().filter(|c| known.contains(c)).collect();
+        if cols.is_empty() {
+            return Ok(());
+        }
+        // "end" ist auch ein Schluesselwort
+        let cols = cols.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
+        let marks = vec!["?"; cols.split(", ").count()].join(", ");
+        let mut insert = self.db.prepare(&format!("INSERT INTO {table} ({cols}) VALUES ({marks})"))?;
+        readable_rows(src, table, &cols, |row| match insert.execute(rusqlite::params_from_iter(row)) {
+            Err(e) if matches!(e.sqlite_error_code(), Some(ErrorCode::ConstraintViolation | ErrorCode::TypeMismatch)) => Ok(()),
+            r => Ok(r.map(|_| ())?),
+        })
+    }
+
     pub fn journal_mode(&self) -> Result<String> {
         Ok(self.db.query_row("PRAGMA journal_mode", [], |r| r.get(0))?)
     }
@@ -214,7 +358,13 @@ impl Store {
         let rows = st.query_map([], row)?;
         let mut out = Vec::new();
         for r in rows {
-            out.push(r??);
+            match r? {
+                Ok(r) => out.push(r),
+                Err(e) => {
+                    // Nur dieser Eintrag fehlt, nicht die ganze Liste
+                    eprintln!("Eintrag nicht lesbar: {e}");
+                }
+            }
         }
         Ok(out)
     }
@@ -383,6 +533,12 @@ impl Store {
         Ok(())
     }
 
+    pub fn kv_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let mut st = self.db.prepare("SELECT key, value FROM kv WHERE substr(key, 1, length(?1)) = ?1")?;
+        let rows = st.query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     pub fn delete_kv(&self, key: &str) -> Result<()> {
         self.db.execute("DELETE FROM kv WHERE key = ?1", [key])?;
         Ok(())
@@ -425,8 +581,8 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Result<DownloadRow>> {
         Ok(DownloadRow {
             id: r.get(0)?,
             url: r.get(1)?,
+            info: serde_json::from_str(&info).unwrap_or_else(|_| unknown(Path::new(&path))),
             path: PathBuf::from(path),
-            info: serde_json::from_str(&info)?,
             state: State::parse(&state),
             done_bytes: r.get::<_, i64>(5)? as u64,
             connections: r.get(6)?,
@@ -440,11 +596,24 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Result<DownloadRow>> {
             pause_at: r.get(15)?,
             position: r.get(16)?,
             headers: match r.get::<_, Option<String>>(12)? {
-                Some(h) => serde_json::from_str(&h)?,
+                Some(h) => serde_json::from_str(&h).unwrap_or_default(),
                 None => Vec::new(),
             },
         })
     })())
+}
+
+/// Angaben des Servers nicht mehr lesbar: Der Eintrag bleibt und laedt von vorn.
+fn unknown(path: &Path) -> ProbeInfo {
+    ProbeInfo {
+        final_url: String::new(),
+        size: None,
+        ranges: false,
+        etag: None,
+        last_modified: None,
+        filename: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        content_type: None,
+    }
 }
 
 #[cfg(test)]

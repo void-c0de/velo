@@ -9,7 +9,12 @@ pub enum Error {
     #[error("Server ausgelastet oder Verbindungslimit erreicht (Status {0})")]
     Throttled(u16),
     #[error("Dateifehler: {0}")]
-    Io(#[from] std::io::Error),
+    Io(std::io::Error),
+    #[error("Das Ziellaufwerk ist voll. Schaffe Platz und setze den Download dann fort.")]
+    DiskFull,
+    /// Alles geladen, aber nicht sicher auf der Platte
+    #[error("Die Datei ließ sich nicht sicher auf die Platte schreiben: {0}")]
+    Sync(std::io::Error),
     #[error("Server hat den angefragten Bereich nicht korrekt geliefert")]
     RangeMismatch,
     #[error("Verbindung vorzeitig beendet")]
@@ -26,6 +31,15 @@ pub enum Error {
     BadUrl(String),
 }
 
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        match e.kind() {
+            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => Error::DiskFull,
+            _ => Error::Io(e),
+        }
+    }
+}
+
 impl Error {
     /// Server signalisiert „zu viele Verbindungen“.
     pub fn is_throttle(&self) -> bool {
@@ -35,7 +49,11 @@ impl Error {
     /// Kein Platz mehr auf dem Ziellaufwerk. Erneute Versuche helfen erst, wenn wieder Platz ist.
     pub fn is_disk_full(&self) -> bool {
         use std::io::ErrorKind::{QuotaExceeded, StorageFull};
-        matches!(self, Error::Io(e) if matches!(e.kind(), StorageFull | QuotaExceeded))
+        match self {
+            Error::DiskFull => true,
+            Error::Io(e) | Error::Sync(e) => matches!(e.kind(), StorageFull | QuotaExceeded),
+            _ => false,
+        }
     }
 }
 

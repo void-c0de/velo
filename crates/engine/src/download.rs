@@ -15,6 +15,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Result};
+use crate::fault::{Fault, Faults, Step};
 use crate::limiter::RateLimiter;
 use crate::plan::{Job, Plan};
 use crate::probe::{self, ProbeInfo};
@@ -67,8 +68,7 @@ pub struct Engine {
     global: Arc<RateLimiter>,
     /// Gelerntes Verbindungslimit pro Host.
     hosts: Arc<Mutex<HashMap<String, usize>>>,
-    /// Nur fuer Tests: So viele Bytes passen noch auf die Platte.
-    room: Arc<AtomicU64>,
+    faults: Faults,
 }
 
 /// Teildatei zu einem Ziel: Endung angehaengt, damit `a.zip` und `a.rar` sich nicht treffen.
@@ -138,14 +138,17 @@ impl Engine {
             cfg: Mutex::new(cfg),
             global: Arc::new(RateLimiter::unlimited()),
             hosts: Default::default(),
-            room: Arc::new(AtomicU64::new(u64::MAX)),
+            faults: Faults::default(),
         })
     }
 
-    /// Tut so, als waere die Platte nach `bytes` voll (nur Tests).
-    #[doc(hidden)]
-    pub fn set_room(&self, bytes: u64) {
-        self.room.store(bytes, Ordering::SeqCst);
+    /// Setzt bei neuen Downloads an diesen Stellen Fehler ein (nur Tests).
+    pub fn set_fault(&self, f: impl Fn(Step) -> std::io::Result<()> + Send + Sync + 'static) {
+        self.faults.set(Arc::new(f));
+    }
+
+    pub fn faults(&self) -> &Faults {
+        &self.faults
     }
 
     pub fn client(&self) -> reqwest::Client {
@@ -341,13 +344,13 @@ impl Engine {
             peak_accepted: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
             target: AtomicUsize::new(conns),
-            fatal: AtomicBool::new(false),
+            fatal: Mutex::new(None),
             cancel: CancellationToken::new(),
             limiter: RateLimiter::new(req.limit_bps),
             global: self.global.clone(),
             host,
             hosts: self.hosts.clone(),
-            room: self.room.clone(),
+            fault: self.faults.get(),
         });
 
         let task = {
@@ -360,14 +363,15 @@ impl Engine {
                 }
                 // Alles auf die Platte, erst dann bekommt die Datei ihren Namen. Ein Abbruch
                 // zaehlt ab hier nicht mehr.
-                let f = sh.file.clone();
                 let size = sh.total.unwrap_or_else(|| sh.single_done.load(Ordering::Relaxed));
                 tokio::task::spawn_blocking(move || {
-                    f.sync_all()?;
-                    if f.metadata()?.len() != size {
+                    sh.fault(Step::Sync).and_then(|()| sh.file.sync_all()).map_err(Error::Sync)?;
+                    if sh.file.metadata()?.len() != size {
                         return Err(Error::WrongSize);
                     }
-                    Ok(publish(&part, &target)?)
+                    sh.fault(Step::Publish)?;
+                    publish(&part, &target)?;
+                    Ok(sh.fault(Step::Published)?)
                 })
                 .await
                 .map_err(std::io::Error::other)?
@@ -435,13 +439,14 @@ struct Shared {
     peak: AtomicUsize,
     /// Erlaubte Verbindungen (sinkt bei 429/503).
     target: AtomicUsize,
-    fatal: AtomicBool,
+    /// Daran aendert ein neuer Versuch nichts: andere Datei, volle Platte
+    fatal: Mutex<Option<Error>>,
     cancel: CancellationToken,
     limiter: RateLimiter,
     global: Arc<RateLimiter>,
     host: String,
     hosts: Arc<Mutex<HashMap<String, usize>>>,
-    room: Arc<AtomicU64>,
+    fault: Option<Fault>,
 }
 
 impl Known {
@@ -452,13 +457,18 @@ impl Known {
 }
 
 impl Shared {
-    async fn write(&self, off: u64, data: Vec<u8>) -> std::io::Result<()> {
-        let n = data.len() as u64;
-        let left = |room: u64| if room == u64::MAX { Some(room) } else { room.checked_sub(n) };
-        if self.room.fetch_update(Ordering::SeqCst, Ordering::SeqCst, left).is_err() {
-            return Err(std::io::ErrorKind::StorageFull.into());
-        }
-        write_at(self.file.clone(), off, data).await
+    fn fault(&self, step: Step) -> std::io::Result<()> {
+        self.fault.as_ref().map_or(Ok(()), |f| f(step))
+    }
+
+    async fn write(self: &Arc<Self>, off: u64, data: Vec<u8>) -> std::io::Result<()> {
+        let sh = self.clone();
+        tokio::task::spawn_blocking(move || {
+            sh.fault(Step::Write(data.len()))?;
+            write_all_at(&sh.file, &data, off)
+        })
+        .await
+        .map_err(std::io::Error::other)?
     }
 
     /// Wartet hoechstens `read_timeout` auf den Antwortkopf.
@@ -679,15 +689,11 @@ async fn run_ranged(sh: Arc<Shared>, conns: usize) -> Result<()> {
         let sh = sh.clone();
         set.spawn(worker(sh));
     }
-    let (mut last_err, mut full) = (None, false);
+    let mut last_err = None;
     while let Some(r) = set.join_next().await {
         match r {
             Ok(Ok(())) => {}
-            Ok(Err(e)) if !full => {
-                full = e.is_disk_full();
-                last_err = Some(e);
-            }
-            Ok(Err(_)) => {}
+            Ok(Err(e)) => last_err = Some(e),
             Err(e) => last_err = Some(Error::Io(std::io::Error::other(e))),
         }
     }
@@ -695,10 +701,10 @@ async fn run_ranged(sh: Arc<Shared>, conns: usize) -> Result<()> {
     if sh.plan.lock().unwrap().is_complete() {
         return Ok(());
     }
-    if sh.fatal.load(Ordering::SeqCst) {
-        return Err(Error::Changed);
+    if let Some(e) = sh.fatal.lock().unwrap().take() {
+        return Err(e);
     }
-    if sh.cancel.is_cancelled() && !full {
+    if sh.cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
     Err(last_err.unwrap_or(Error::Incomplete))
@@ -741,15 +747,20 @@ async fn worker(sh: Arc<Shared>) -> Result<()> {
                 throttle_streak = 0;
             }
             Err(e) => {
-                sh.plan.lock().unwrap().release(job.id);
-                if matches!(e, Error::Changed) {
-                    sh.fatal.store(true, Ordering::SeqCst);
+                let progress = {
+                    let mut p = sh.plan.lock().unwrap();
+                    p.release(job.id);
+                    p.committed(job.id) > job.from
+                };
+                if matches!(e, Error::Changed | Error::DiskFull) {
+                    sh.fatal.lock().unwrap().get_or_insert(e);
                     sh.cancel.cancel();
-                    return Err(e);
+                    return Ok(());
                 }
-                if e.is_disk_full() {
-                    sh.cancel.cancel(); // die anderen Verbindungen scheitern genauso
-                    return Err(e);
+                if progress {
+                    // Es geht voran, auch wenn der Server jede Antwort nach einer Weile abreisst
+                    fails = 0;
+                    had_success = true;
                 }
                 if e.is_throttle() {
                     throttle_streak += 1;
@@ -779,12 +790,6 @@ async fn worker(sh: Arc<Shared>) -> Result<()> {
             }
         }
     }
-}
-
-async fn write_at(file: Arc<File>, off: u64, data: Vec<u8>) -> std::io::Result<()> {
-    tokio::task::spawn_blocking(move || write_all_at(&file, &data, off))
-        .await
-        .map_err(std::io::Error::other)?
 }
 
 #[cfg(windows)]
@@ -928,8 +933,7 @@ async fn run_single(sh: Arc<Shared>) -> Result<()> {
     loop {
         match single_attempt(&sh).await {
             Ok(()) => return Ok(()),
-            Err(e @ (Error::Cancelled | Error::Changed | Error::WrongSize)) => return Err(e),
-            Err(e) if e.is_disk_full() => return Err(e),
+            Err(e @ (Error::Cancelled | Error::Changed | Error::WrongSize | Error::DiskFull)) => return Err(e),
             Err(e) => {
                 // Zweimal sauber beendet und beide Male gleich viel zu wenig: kein Netzfehler
                 let got = matches!(e, Error::Incomplete).then(|| sh.single_done.load(Ordering::Relaxed));
@@ -985,9 +989,9 @@ async fn single_attempt(sh: &Arc<Shared>) -> Result<()> {
             sh.single_done.store(0, Ordering::Relaxed); // gilt sonst womoeglich als vollstaendig
             return Err(Error::WrongSize);
         }
+        sh.wire.fetch_add(n, Ordering::Relaxed);
         sh.throttle(n).await;
         sh.received.fetch_add(n, Ordering::Relaxed);
-        sh.wire.fetch_add(n, Ordering::Relaxed);
         buf.extend_from_slice(&chunk);
         if buf.len() >= BUF {
             let len = buf.len() as u64;

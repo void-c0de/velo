@@ -133,6 +133,11 @@ impl Plan {
         s.cursor = s.committed;
     }
 
+    /// Bis hier ist das Segment geschrieben.
+    pub fn committed(&mut self, id: u32) -> u64 {
+        self.get(id).committed
+    }
+
     /// Verbindung ist mit dem Segment fertig.
     pub fn finish(&mut self, id: u32) {
         self.get(id).assigned = false;

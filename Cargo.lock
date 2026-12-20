@@ -4769,6 +4769,9 @@ dependencies = [
 name = "velo-core"
 version = "0.1.0"
 dependencies = [
+ "fastrand",
+ "futures-util",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

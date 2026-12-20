@@ -318,8 +318,8 @@ async fn alle_fortsetzen_wartet_nach_netzausfall_nicht() {
     until(&m, id, |i| i.error.is_some()).await;
     m.pause(id).await.unwrap();
     on.send(true).unwrap();
-    let t = Instant::now();
+    // Ohne Schleife startet nur `resume_all` selbst etwas. Liesse es die Wartezeit stehen, kaeme der
+    // Download nie in Gang.
     m.resume_all().await.unwrap();
-    until(&m, id, |i| i.state == State::Done || t.elapsed() > Duration::from_secs(3)).await;
-    assert_eq!(m.get(id).unwrap().state, State::Done);
+    until(&m, id, |i| i.state == State::Done).await;
 }

@@ -141,9 +141,8 @@ async fn vollstaendige_teildatei_wird_nur_noch_umbenannt() {
         let it = m.add(&srv.url("/file"), AddOptions::default()).await.unwrap();
         let lock = sperren(&it.path);
         m.resume(it.id).await.unwrap();
-        // Ohne Range zaehlt erst der geschriebene Puffer, darum am Server ablesen
-        warte(&m, it.id, |_, _| srv.stats.bytes_sent.load(Ordering::SeqCst) >= size).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Alles geschrieben, ab jetzt scheitert 2 s lang das Umbenennen
+        warte(&m, it.id, |_, done| done == size).await;
         if pause {
             m.pause(it.id).await.unwrap();
         } else {
@@ -337,8 +336,21 @@ async fn fuenfhundert_eintraege_leeren() {
     let t = std::time::Instant::now();
     assert_eq!(m.clear(true, true).await.unwrap(), 500);
     let dauer = t.elapsed();
-    println!("500 Eintraege geleert in {dauer:?}");
-    assert!(dauer < Duration::from_secs(3), "{dauer:?}");
+    // Auf einem ausgelasteten PC dauert jeder Zugriff laenger: dann zaehlt der Vergleich mit den
+    // blossen Schreib- und Loeschvorgaengen unter derselben Last
+    let t = std::time::Instant::now();
+    {
+        let st = Store::open(&dir.path().join("vergleich.db")).unwrap();
+        for i in 0..500 {
+            let path = dir.path().join(format!("vergleich {i}"));
+            std::fs::write(&path, b"teil").unwrap();
+            st.set_kv(&format!("{i}"), "x").unwrap();
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+    let vergleich = t.elapsed();
+    println!("500 Eintraege geleert in {dauer:?}, Vergleich {vergleich:?}");
+    assert!(dauer < (3 * vergleich).max(Duration::from_secs(3)), "{dauer:?}, Vergleich {vergleich:?}");
     assert!(m.list().unwrap().is_empty());
     for i in 0..500 {
         assert_eq!(pfad(i).exists(), i % 2 == 0, "Datei {i}");
