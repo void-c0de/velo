@@ -100,7 +100,7 @@ Verlangt ein Hoster ein Captcha, zeigt der LinkGrabber „Browser“. Nach „La
 
 Über „Planen“ und den LinkGrabber oder über die Download-Details lassen sich einzelne Starttermine in Ortszeit setzen. Die Warteschlange berücksichtigt den späteren Zeitpunkt aus Starttermin und Hoster-Wartezeit. Termine bleiben in SQLite erhalten. Pausierte Einträge bleiben pausiert, bis sie manuell fortgesetzt werden. Ein einmaliger Pausentermin kann in den Download-Details für wartende und laufende Einträge gespeichert werden. Er löst beim Erreichen eine normale Pause mit Checkpoint aus.
 
-Velo prüft beim Start und alle sechs Stunden auf signierte GitHub-Updates, ohne Anmeldung. Installation mit Neustart über Einstellungen → Updates. Entwickeln und Veröffentlichen: `docs/ENTWICKLUNG.md`. Anleitung für Nutzer: `README.md`, `README.en.md`.
+Velo prüft beim Start und alle sechs Stunden auf signierte GitHub-Updates, ohne Anmeldung. Installation mit Neustart über Einstellungen → Updates. Entwickeln und Veröffentlichen: `docs/DEVELOPMENT.md`. Anleitung für Nutzer: `README.md` (Englisch, Startseite) und `README.de.md`. Alles, was Besucher auf GitHub lesen, ist Englisch, auch die Texte der Releases.
 
 Fertige Downloads lassen sich in den Details gegen eine Prüfsumme (SHA-256, SHA-1, MD5, CRC32) abgleichen.
 

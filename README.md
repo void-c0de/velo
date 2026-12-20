@@ -1,48 +1,48 @@
 # Velo
 
-**Schneller Download-Manager für Windows 11.** Links einfügen oder im Browser klicken, den Rest macht Velo.
+**A fast download manager for Windows 11.** Paste links or click in your browser. Velo does the rest.
 
-[![Velo in Aktion](docs/velo-vorschau.webp)](docs/velo-trailer.mp4)
+[![Velo in action](docs/velo-preview.webp)](docs/velo-trailer.mp4)
 
-[**⬇ Velo herunterladen**](https://github.com/void-c0de/velo/releases/latest) · [Trailer mit Ton](docs/velo-trailer.mp4) · [English](README.en.md)
+[**⬇ Download Velo**](https://github.com/void-c0de/velo/releases/latest) · [Trailer with sound](docs/velo-trailer.mp4) · [Deutsch](README.de.md)
 
-## Was Velo kann
+## What Velo does
 
-- **Schnell:** lädt jede Datei über mehrere Verbindungen und passt sich dem Server an.
-- **Weiterladen:** Pause, Neustart oder Netzausfall kosten nichts. Velo macht dort weiter, wo es war.
-- **Filehoster:** erkennt Download-Seiten an ihrem Aufbau. Nur ein Captcha löst du selbst.
-- **Browser:** übernimmt Downloads aus Firefox, Chrome, Edge, Brave und Opera.
-- **VPN-Schutz:** Wählst du dein VPN aus, lädt Velo nur darüber. Fällt es aus, hält Velo an.
-- **Archive:** prüft ZIP, 7z und RAR, findet fehlende oder kaputte Teile, lädt sie neu und entpackt.
-- **Ordnung:** Warteschlange, Starttermine, Tempolimit, Prüfsummen. Nichts wird doppelt geladen.
-- **Deutsch und Englisch**, ohne Werbung, ohne Konto.
+- **Fast:** downloads each file over several connections and adapts to the server.
+- **Resumes:** pausing, restarting or losing your connection costs nothing. Velo picks up where it left off.
+- **File hosts:** recognises download pages by how they are built. You only solve the captchas.
+- **Browser:** takes over downloads from Firefox, Chrome, Edge, Brave and Opera.
+- **VPN protection:** pick your VPN and Velo downloads only through it. If it drops, Velo stops.
+- **Archives:** checks ZIP, 7z and RAR, finds missing or damaged parts, downloads them again and extracts.
+- **Tidy:** queue, start times, speed limit, checksums. Nothing is downloaded twice.
+- **English and German**, no ads, no account.
 
-## Installieren
+## Install
 
-1. Auf der [Download-Seite](https://github.com/void-c0de/velo/releases/latest) die Datei `Velo_…_x64-setup.exe` laden und öffnen.
-2. Windows warnt wahrscheinlich mit „Der Computer wurde durch Windows geschützt“, weil Velo kein gekauftes Zertifikat hat. **Weitere Informationen → Trotzdem ausführen**.
-3. Fertig. Neue Versionen findet Velo selbst: **Einstellungen → Updates**.
+1. Get `Velo_…_x64-setup.exe` from the [download page](https://github.com/void-c0de/velo/releases/latest) and open it.
+2. Windows will probably say “Windows protected your PC”, because Velo has no paid certificate. Choose **More info → Run anyway**.
+3. Done. Velo finds new versions by itself: **Settings → Updates**.
 
-### Erweiterung für Firefox
+### Firefox extension
 
-`Velo-Firefox.xpi` von der Download-Seite laden und ins Firefox-Fenster ziehen, dann **Hinzufügen**.
+Download `Velo-Firefox.xpi` from the download page, drag it into the Firefox window and choose **Add**.
 
-### Erweiterung für Chrome, Edge, Brave und Opera
+### Extension for Chrome, Edge, Brave and Opera
 
-1. `Velo-Chromium.zip` laden und in einen Ordner entpacken, der liegen bleibt.
-2. `chrome://extensions` öffnen (Edge: `edge://extensions`) und den **Entwicklermodus** einschalten.
-3. **Entpackte Erweiterung laden** und den Ordner auswählen.
+1. Download `Velo-Chromium.zip` and extract it to a folder you will keep.
+2. Open `chrome://extensions` (Edge: `edge://extensions`) and turn on **Developer mode**.
+3. Choose **Load unpacked** and select the folder.
 
-Velo muss vorher einmal gestartet worden sein.
+Start Velo once before you use the extension.
 
-## Gut zu wissen
+## Good to know
 
-- Den Browser selbst kann Velo nicht an dein VPN binden. Vollen Schutz gibt nur die Sperre im VPN-Programm (bei Mullvad „Lockdown-Modus“).
-- Videoportale mit eigenem Player und Torrents kann Velo noch nicht laden.
-- Lade nur, was du laden darfst.
+- Velo cannot bind the browser itself to your VPN. Only the block built into your VPN app gives full protection (“Lockdown mode” in Mullvad).
+- Velo cannot download from video sites with their own player, or torrents, yet.
+- Only download what you are allowed to.
 
-Fehler gefunden? Schreib ein [Issue](https://github.com/void-c0de/velo/issues).
+Found a bug? Open an [issue](https://github.com/void-c0de/velo/issues).
 
 ---
 
-Selbst bauen: [docs/ENTWICKLUNG.md](docs/ENTWICKLUNG.md) · Lizenz: [MIT](LICENSE). Zum Entpacken liegt [7-Zip](https://www.7-zip.org) mit eigener Lizenz bei.
+Build it yourself: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) · Licence: [MIT](LICENSE). Bundled for extracting: [7-Zip](https://www.7-zip.org), under its own licence.
