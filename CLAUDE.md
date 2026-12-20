@@ -21,7 +21,7 @@ cargo clippy --workspace --all-targets -- -D warnings   # muss sauber sein
 cd app && npm run check                                 # svelte-check, 0 Fehler
 cd app && npx vitest run                                # UI-Logik
 cd extension && node ../app/node_modules/vitest/vitest.mjs run  # Erweiterungs-Logik
-python tools/e2e_extension.py                           # Erweiterung in echtem Firefox (eigenes Profil)
+python tools/e2e_extension.py                           # Erweiterung in echtem Firefox (eigenes Profil), mit --edge in Edge
 cargo run -p velo-hosters --example find -- <URL>       # zeigt, was der Auflöser auf einer Seite findet
 cargo run -p velo-engine --example vpncheck -- "Mullvad" "Ethernet 2"   # laufen gebundene Verbindungen wirklich über das VPN?
 cargo run -p velo-core --example check -- <URL>         # Status wie im LinkGrabber (ganzer Weg, nicht nur der Auflöser)

@@ -20,6 +20,7 @@ velo-updater.key
 .env.*
 
 # Editor/OS
+.claude/
 .vscode/
 .idea/
 Thumbs.db

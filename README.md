@@ -14,7 +14,7 @@
 - **Browser:** takes over downloads from Firefox, Chrome, Edge, Brave and Opera.
 - **VPN protection:** pick your VPN and Velo downloads only through it. If it drops, Velo stops.
 - **Archives:** checks ZIP, 7z and RAR, finds missing or damaged parts, downloads them again and extracts.
-- **Tidy:** queue, start times, speed limit, checksums. Nothing is downloaded twice.
+- **Tidy:** drag downloads into order, move and rename files, queue, start times, speed limit, checksums. Nothing is downloaded twice.
 - **English and German**, no ads, no account.
 
 ## Install
@@ -23,11 +23,13 @@
 2. Windows will probably say “Windows protected your PC”, because Velo has no paid certificate. Choose **More info → Run anyway**.
 3. Done. Velo finds new versions by itself: **Settings → Updates**.
 
-### Firefox extension
+### Browser extension
 
-Download `Velo-Firefox.xpi` from the download page, drag it into the Firefox window and choose **Add**.
+Velo brings it along: **Settings → Browser extension** shows your browsers and the next step for each. Or install it by hand:
 
-### Extension for Chrome, Edge, Brave and Opera
+**Firefox:** download `Velo-Firefox.xpi` from the download page, drag it into the Firefox window and choose **Add**.
+
+**Chrome, Edge, Brave and Opera:**
 
 1. Download `Velo-Chromium.zip` and extract it to a folder you will keep.
 2. Open `chrome://extensions` (Edge: `edge://extensions`) and turn on **Developer mode**.
@@ -41,7 +43,7 @@ Start Velo once before you use the extension.
 - Velo cannot download from video sites with their own player, or torrents, yet.
 - Only download what you are allowed to.
 
-Found a bug? Open an [issue](https://github.com/void-c0de/velo/issues).
+Found a bug? Open an [issue](https://github.com/void-c0de/velo/issues). **Settings → Help → Copy for support** gives you an error log without file names, passwords or full addresses.
 
 ---
 

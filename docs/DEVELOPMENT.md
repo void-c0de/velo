@@ -28,7 +28,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cd app && npm install && npm run tauri dev
 cd app && npx vitest run && npm run check
 cd extension && node ../app/node_modules/vitest/vitest.mjs run
-python tools/e2e_extension.py      # extension in a real Firefox, own profile
+python tools/e2e_extension.py      # extension in a real Firefox, own profile (--edge: Edge)
 ```
 
 ## Build

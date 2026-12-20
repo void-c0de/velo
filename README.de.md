@@ -14,7 +14,7 @@
 - **Browser:** übernimmt Downloads aus Firefox, Chrome, Edge, Brave und Opera.
 - **VPN-Schutz:** Wählst du dein VPN aus, lädt Velo nur darüber. Fällt es aus, hält Velo an.
 - **Archive:** prüft ZIP, 7z und RAR, findet fehlende oder kaputte Teile, lädt sie neu und entpackt.
-- **Ordnung:** Warteschlange, Starttermine, Tempolimit, Prüfsummen. Nichts wird doppelt geladen.
+- **Ordnung:** Reihenfolge per Ziehen, Dateien verschieben und umbenennen, Warteschlange, Starttermine, Tempolimit, Prüfsummen. Nichts wird doppelt geladen.
 - **Deutsch und Englisch**, ohne Werbung, ohne Konto.
 
 ## Installieren
@@ -23,11 +23,13 @@
 2. Windows warnt wahrscheinlich mit „Der Computer wurde durch Windows geschützt“, weil Velo kein gekauftes Zertifikat hat. **Weitere Informationen → Trotzdem ausführen**.
 3. Fertig. Neue Versionen findet Velo selbst: **Einstellungen → Updates**.
 
-### Erweiterung für Firefox
+### Browser-Erweiterung
 
-`Velo-Firefox.xpi` von der Download-Seite laden und ins Firefox-Fenster ziehen, dann **Hinzufügen**.
+Velo bringt sie mit: **Einstellungen → Browser-Erweiterung** zeigt deine Browser und was jeweils zu tun ist. Oder von Hand:
 
-### Erweiterung für Chrome, Edge, Brave und Opera
+**Firefox:** `Velo-Firefox.xpi` von der Download-Seite laden und ins Firefox-Fenster ziehen, dann **Hinzufügen**.
+
+**Chrome, Edge, Brave und Opera:**
 
 1. `Velo-Chromium.zip` laden und in einen Ordner entpacken, der liegen bleibt.
 2. `chrome://extensions` öffnen (Edge: `edge://extensions`) und den **Entwicklermodus** einschalten.
@@ -41,7 +43,7 @@ Velo muss vorher einmal gestartet worden sein.
 - Videoportale mit eigenem Player und Torrents kann Velo noch nicht laden.
 - Lade nur, was du laden darfst.
 
-Fehler gefunden? Schreib ein [Issue](https://github.com/void-c0de/velo/issues).
+Fehler gefunden? Schreib ein [Issue](https://github.com/void-c0de/velo/issues). **Einstellungen → Hilfe → Für Hilfe kopieren** liefert dazu ein Fehlerprotokoll ohne Dateinamen, Passwörter und vollständige Adressen.
 
 ---
 
