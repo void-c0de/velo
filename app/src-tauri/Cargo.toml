@@ -1,6 +1,6 @@
 [package]
 name = "velo"
-version = "0.5.0"
+version = "0.5.1"
 description = "Velo Download Manager"
 authors = ["Velo"]
 edition = "2024"
