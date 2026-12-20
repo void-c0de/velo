@@ -1,0 +1,20 @@
+[package]
+name = "velo-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Download-Manager: Warteschlange, Pause/Fortsetzen, Checkpoints, Live-Status"
+
+[dependencies]
+velo-engine = { path = "../engine" }
+velo-store = { path = "../store" }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+serde_json = "1.0.157"
+velo-links = { version = "0.1.0", path = "../links" }
+velo-hosters = { path = "../hosters" }
+
+[dev-dependencies]
+velo-testserver = { path = "../testserver" }
+tempfile = "3"

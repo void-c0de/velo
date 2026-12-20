@@ -1,0 +1,21 @@
+[package]
+name = "velo-bridge"
+description = "Protokoll Browser-Erweiterung <-> Native Host <-> App (Named Pipe)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "7"
+tokio = { version = "1", features = ["io-util", "net", "rt", "time", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+
+[dev-dependencies.tempfile]
+version = "3"

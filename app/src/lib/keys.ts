@@ -1,0 +1,56 @@
+// Tasten im Hauptfenster: was eine Taste auslöst und auf welchen Eintrag sie wirkt.
+
+import { moveKey, type Move } from "./order";
+
+type Key = Pick<KeyboardEvent, "key" | "ctrlKey" | "shiftKey" | "altKey">;
+
+export interface Place {
+  /** Dialog oder Menü offen */
+  dialog: boolean;
+  /** Fokus in einem Feld, das die Tasten selbst braucht */
+  field: boolean;
+  /** Fokus auf einem Knopf: Enter und Leertaste gehören ihm */
+  button: boolean;
+  /** Zeile im Fokus, die noch nicht ausgewählt ist (siehe `rowToPick`) */
+  row: number | null;
+  /** Anzahl der markierten Einträge */
+  marked: number;
+}
+
+export type KeyAction =
+  | "settings" | "add" | "search"
+  | "remove" | "delete" | "copy" | "activate" | "folder" | "toggle"
+  /** nur die Zeile im Fokus auswählen */
+  | "mark"
+  /** vielleicht eine Taste der Auswahl, das entscheidet `dl.selectByKey` */
+  | "select"
+  | { move: Move };
+
+export function keyAction(e: Key, { dialog, field, button, row, marked }: Place): KeyAction | null {
+  // Sonst löscht Entf hinter einem offenen Dialog den ausgewählten Download
+  if (dialog) return null;
+  const key = e.key.toLowerCase();
+  if (e.ctrlKey && key === ",") return "settings";
+  if (e.ctrlKey && key === "l") return "add";
+  if (e.ctrlKey && !e.shiftKey && key === "f") return "search";
+  if (field) return null;
+  const move = moveKey(e);
+  if (move) return { move };
+  if (!marked && row === null) return "select";
+  if (key === "delete") return e.shiftKey ? "delete" : "remove";
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && key === "c") return "copy";
+  if (button) return "select";
+  if (key === "enter" && !e.shiftKey && !e.altKey) return e.ctrlKey ? "folder" : "activate";
+  if (key === " ") return row === null ? "toggle" : "mark";
+  return "select";
+}
+
+/**
+ * Zeile, die vor der Aktion ausgewählt wird. Steht der sichtbare Rahmen (`framed`) auf einer
+ * nicht markierten Zeile, wirkt die Taste auf sie. Ein Mausklick auf einen Knopf zeigt keinen
+ * Rahmen, dann gilt weiter die Auswahl. `self`: Fokus auf der Zeile selbst, nicht auf einem Knopf.
+ */
+export function rowToPick(focus: { id: number; self: boolean } | null, framed: number | null, marked: ReadonlySet<number>): number | null {
+  if (!focus || marked.has(focus.id)) return null;
+  return focus.id === framed || (focus.self && !marked.size) ? focus.id : null;
+}

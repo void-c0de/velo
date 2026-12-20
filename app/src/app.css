@@ -1,0 +1,224 @@
+/* Velo – Dark Glass. Der Hintergrund bleibt transparent, damit Windows-Mica durchscheint.
+   Flächen sind nur leicht aufgehellt; kein backdrop-filter (teuer in WebView2). */
+:root {
+  --accent: #7c9cff;
+  --accent-2: #b38cff;
+  --accent-soft: rgba(124, 156, 255, 0.16);
+  --ok: #5dd39e;
+  --warn: #f5b454;
+  --bad: #ff6b81;
+  --text: rgba(255, 255, 255, 0.93);
+  --text-dim: rgba(255, 255, 255, 0.62);
+  --text-faint: rgba(255, 255, 255, 0.38);
+  --fill-1: rgba(255, 255, 255, 0.035);
+  --fill-2: rgba(255, 255, 255, 0.06);
+  --fill-3: rgba(255, 255, 255, 0.1);
+  --stroke: rgba(255, 255, 255, 0.075);
+  --stroke-2: rgba(255, 255, 255, 0.13);
+  --shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
+  --radius: 10px;
+  --radius-lg: 14px;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  color-scheme: dark;
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-size: 13.5px;
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: default;
+  border: 0;
+  background: none;
+  padding: 0;
+}
+
+input {
+  font: inherit;
+  color: inherit;
+}
+
+/* Nur für Screenreader */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--fill-3);
+  border-radius: 10px;
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Icon-Buttons */
+.icon-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  color: var(--text-dim);
+  transition: background 140ms var(--ease), color 140ms var(--ease), transform 140ms var(--ease);
+}
+.icon-btn:hover {
+  background: var(--fill-3);
+  color: var(--text);
+}
+.icon-btn:active {
+  transform: scale(0.92);
+}
+.icon-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.icon-btn:disabled {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+/* Schaltflächen mit Text */
+.btn {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  white-space: nowrap;
+  background: var(--fill-2);
+  box-shadow: inset 0 0 0 1px var(--stroke);
+  transition: background 150ms var(--ease), transform 120ms var(--ease), opacity 150ms var(--ease);
+}
+.btn:hover:not(:disabled) {
+  background: var(--fill-3);
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.btn.primary,
+.btn.primary:hover:not(:disabled) {
+  color: #0e1020;
+  font-weight: 600;
+  background: linear-gradient(120deg, var(--accent), var(--accent-2));
+  box-shadow: none;
+}
+.btn.primary:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+.btn:disabled {
+  opacity: 0.45;
+}
+
+/* Aufklappmenü, rechtsbündig unter seinem Knopf */
+.menu {
+  position: absolute;
+  right: 0;
+  z-index: 20;
+  min-width: 150px;
+  padding: 5px;
+  border-radius: 11px;
+  background: rgba(32, 32, 40, 0.97);
+  box-shadow: var(--shadow), inset 0 0 0 1px var(--stroke-2);
+  display: flex;
+  flex-direction: column;
+}
+.menu button {
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 7px;
+  color: var(--text-dim);
+}
+.menu button:hover {
+  background: var(--fill-3);
+  color: var(--text);
+}
+.menu button.sel {
+  color: var(--accent);
+}
+
+/* An der Maus statt unter einem Knopf */
+.menu.context {
+  position: fixed;
+  right: auto;
+  z-index: 40;
+  min-width: 210px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+}
+.menu.context button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  white-space: nowrap;
+}
+.menu.context button:focus {
+  outline: none;
+  background: var(--fill-3);
+  color: var(--text);
+}
+.menu.context hr {
+  flex: none;
+  width: calc(100% - 12px);
+  height: 1px;
+  margin: 5px 6px;
+  border: 0;
+  background: var(--stroke);
+}
+.menu.context kbd {
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+
+/* Der Fokus liegt nach dem Öffnen auf dem Dialog selbst */
+[role="dialog"]:focus {
+  outline: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 1ms !important;
+    animation-duration: 1ms !important;
+  }
+}

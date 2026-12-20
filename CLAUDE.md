@@ -1,0 +1,109 @@
+# Velo – Projektwissen für Claude
+
+Download-Manager für Windows 11 (Ziel: IDM/JDownloader/FDM-Funktionsumfang, schnelle Glas-UI).
+Stack: Rust (Cargo-Workspace) + Tauri 2, Oberfläche Svelte 5 + GSAP. Repo: github.com/void-c0de/velo. Es startet ohne den alten Verlauf, der liegt im privaten `velo-alt`.
+
+## Arbeitsregeln
+- Immer **Deutsch**, kurz und kompakt (auch Zwischenmeldungen, Code-Kommentare, Testnamen).
+- Testgetrieben: erst Test (rot), dann Fix, dann Test (grün). "Fertig" nur mit gelaufenem Prüfbefehl + Ergebnis.
+- Tests nie abschwächen oder weglassen, um grün zu werden.
+- **Keine Lösungen für einzelne Seiten** (Vorgabe des Nutzers): Filehoster werden am Aufbau der Seite erkannt, nie am Namen. Klappt ein Hoster nicht, die allgemeine Erkennung verbessern und mit einer nachgebauten Testseite absichern.
+- Kleine, gezielte Änderungen statt Dateien neu zu schreiben.
+- Geheimnisse nie in Chat/Repo: `*.pem`, `.env`, AMO-Schlüssel stehen in `.gitignore`.
+- **Nichts Privates hochladen** (Vorgabe des Nutzers): Öffentlich erscheint nur `void-c0de`, nie Windows-Name, echter Name, E-Mail oder lokale Pfade. `tools/privacy_check.py` prüft Verlauf, Programme und Installer, als `pre-push`-Hook (`git config core.hooksPath tools/hooks`) und in `publish_release.py`. Nie mit `--no-verify` umgehen. Eigene Wörter stehen in `schluessel/privat.txt`.
+- **Zwei Sprachen:** Der deutsche Text im Code ist der Schlüssel (`tr`, `trn`, `trm`). Englisch steht in `app/src/lib/en.ts`, für Meldungen aus Rust in `app/src/lib/core.en.ts` und gleich in `extension/core.en.js`. `i18n.test.ts` findet Lücken.
+- Look: Acrylic ist Standard (Nutzer-Favorit). Kein CSS-`backdrop-filter` als Glas-Ersatz.
+
+## Prüfbefehle
+```
+cargo test --workspace                                  # alle Rust-Tests
+cargo clippy --workspace --all-targets -- -D warnings   # muss sauber sein
+cd app && npm run check                                 # svelte-check, 0 Fehler
+cd app && npx vitest run                                # UI-Logik
+cd extension && node ../app/node_modules/vitest/vitest.mjs run  # Erweiterungs-Logik
+python tools/e2e_extension.py                           # Erweiterung in echtem Firefox (eigenes Profil)
+cargo run -p velo-hosters --example find -- <URL>       # zeigt, was der Auflöser auf einer Seite findet
+cargo run -p velo-engine --example vpncheck -- "Mullvad" "Ethernet 2"   # laufen gebundene Verbindungen wirklich über das VPN?
+cargo run -p velo-core --example check -- <URL>         # Status wie im LinkGrabber (ganzer Weg, nicht nur der Auflöser)
+```
+Alles liegt im Projektordner. Nicht im Git: `target/` (Build), `dist/` (Erweiterung, Firefox-xpi), `schluessel/` (Update- und Erweiterungs-Schlüssel, nie löschen: kein `git clean -x`).
+
+## Aufbau
+| Pfad | Inhalt |
+|---|---|
+| `crates/engine` | HTTP-Engine: Probe, dynamische Segmente, Resume/Checkpoints, GCRA-Limiter, pro Host gelerntes Verbindungslimit (`peak_accepted`), Schnittstellen-Bindung (`set_bind`) |
+| `crates/core` | `Manager`: Warteschlange/Slots, SQLite über store, Kill-Switch (`net_guard`), `check_link` (LinkGrabber), Hoster-Auflösung (`direct`) |
+| `crates/store` | SQLite: downloads, segments, kv (Settings), Migration `headers`-Spalte |
+| `crates/links` | Link-Erkennung aus Text/HTML: `grab`, `grab_html`, `normalize` (Weiterleitungen, Tracking), `classify` (Direct/Video/Torrent/Magnet/Hoster/Page), `packages` (part1/2.rar) |
+| `crates/hosters` | Filehoster → Direktlink: Pixeldrain (Datei+Liste), Mediafire (auch `data-scrambled-url`), Google Drive (Virenscan-Formular), Dropbox (`dl=1`), OneDrive (Shares-API). `generic.rs`: allgemeiner Auflöser für alle anderen Seiten |
+| `crates/bridge` | Native-Messaging-Protokoll, Named Pipe `\\.\pipe\velo-bridge-{USER}`, Registry-Anmeldung der Browser + Autostart |
+| `crates/nmhost` | `velo-host.exe`: Browser ↔ Pipe, startet Velo bei Bedarf |
+| `crates/testserver` | Lokaler Testserver (Range, Drosselung, Abbrüche, 429, Cookies) + `spawn_pages` für gespeicherte Hoster-Seiten |
+| `app/src-tauri` | Tauri-Shell: Commands, Tray, Single-Instance, Fenster-Effekt, Pipe-Server, `--minimized`, `--unregister` |
+| `app/src` | Svelte-UI: Liste, Sidebar, Detail-Panel (Segment-Visualizer, Speed-Graph), LinkGrabber, Einstellungen |
+| `extension/` | MV3-Erweiterung (Chromium + Firefox): Kontextmenü „Mit Velo laden", Download-Übernahme, Popup |
+| `tools/` | `publish_release.py` (Version veröffentlichen), `build_release.py` (Installer), `build_extension.py`, `sign_firefox.py` |
+
+## Wichtige Entscheidungen
+- Hoster-Downloads speichern die **Hoster-Seite** als URL, nicht den Direktlink: `start_row` löst bei jedem Start neu auf (Direktlinks laufen ab).
+- **Webseiten** (`Manager::locate`): Liefert ein Link HTML, sucht `generic::discover` den Download (Knöpfe, Formulare, Skripte, Countdown, Cookies pro Auflösung). Nur echte Datei-Antworten zählen. Ergebnis gilt 2 Minuten, damit Prüfen, Hinzufügen und Starten nicht dreimal warten. HTML wird nie als Datei gespeichert, außer bei ausdrücklichen `.htm(l)`-Adressen.
+- **Über den Browser** (`browser_jobs.rs`, `extension/resolver.js`): Bei Captcha, JavaScript oder langem Countdown öffnet Velo die Seite mit einmaliger Kennung `#velo-job=…`. Die Erweiterung lässt sie von Velo bestätigen, klickt sich durch und schickt den Download mit der Kennung zurück. Höchstens 2 Tabs gleichzeitig. Captcha-Felder klickt sie nie an, das macht der Nutzer.
+- **Pop-ups** (`extension/opener.js`): In Tabs von Velo ersetzt sie `window.open`, weil der Pop-up-Blocker skriptgesteuerte Klicks sperrt. Dateien lädt der Tab selbst, Werbung wird nicht geöffnet.
+- **VPN-Sperre** (`net_guard`): Fehlt die gewählte Schnittstelle, geht nichts hinaus, auch keine DNS-Abfrage (`BoundDns`), und es wird keine Seite im Browser geöffnet. `net_guard` fragt immer frisch nach. Antwort `blocked: true`: Die Erweiterung gibt den Download dann **nicht** an den Browser zurück. Vor jedem Klick fragt sie Velo. Den Browser selbst kann Velo nicht binden, das schafft nur der Lockdown-Modus des VPN.
+- **Starten und Pausieren** (`Manager::launch`, `starting`): Starts laufen gleichzeitig als eigene Tasks und halten nie eine Sperre über ein `await`. Sperrreihenfolge: starting → running → store. Ein Start von Hand verdrängt den zuletzt gestarteten Download (`resume`, `shrink`).
+- **Auslastung** (`auto.rs`): Bei `auto_parallel` startet Velo mehr als `max_parallel` Downloads (höchstens 20), solange das Gesamttempo steigt. Lehnt der Server ab (429/503), wartet nur der zusätzliche Download.
+- **Dateien** sind unter Windows „sparse“, sonst füllt Windows große Dateien mit Nullen auf und blockiert den PC. Freier Platz wird deshalb vor dem Start geprüft (`check_space`).
+- **Nichts doppelt** (`add_or_reuse`): gleiche Adresse oder gleicher Name mit gleicher Größe. Fertiges wird übersprungen, Angefangenes fortgesetzt. Entfernte fertige Dateien merkt sich `kv` unter `fertig:<Pfad>`. Liegt die Datei schon fertig da, fragt Velo mit Speicherort nach (`velo://already`, `DuplicateDialog`). „Trotzdem neu laden“ (`redownload_items`) ersetzt die alte Datei erst, wenn die neue vollständig ist.
+- **„Ersetzen“ im Browser** (`keep.rs`, `Request::Keep`, `Download.target`): Firefox löscht beim Abbrechen die alte Datei. Die Erweiterung lässt sie deshalb vorher von Velo zur Seite legen (`.velo-alt`, höchstens 30 s). Velo lädt dann genau an den gewählten Ort (`AddOptions.replace`). Nach einem Absturz legt der nächste Start die Datei zurück (`remember_aside`).
+- **Keine vertauschten Archivteile** (`Jobs::mixed_up`, `finish_manual`, `other_number`): Nennt der Server eine andere Teilnummer als erwartet, gewinnt der Name des Servers und der Auftrag bleibt offen.
+- **Netzausfall** (`try_later`, `lost_connection`): Verbindungsfehler sind kein Fehlschlag. Der Eintrag bleibt in der Warteschlange und versucht es mit wachsendem Abstand erneut (5 s bis 5 min, höchstens 50-mal ohne neue Daten). Antworten des Servers wie 404 gelten weiter als Fehler.
+- **Neustart:** Was beim Beenden lief, lädt beim nächsten Start von selbst weiter (`recover_after_crash`). Von Hand Pausiertes bleibt pausiert.
+- **Teildateien** heißen `<Ziel>.velo-part` und werden erst nach dem Fertigwerden umbenannt. Am Ziel liegt bis dahin ein leerer Platzhalter.
+- **Warteschlange**: Reihenfolge steht in `downloads.position`. Die Oberfläche rechnet jeden Schritt in „vor Eintrag X“ um (`order.ts`, `Manager::reorder`).
+- **Entfernen** (`remove_items`): erst die Datei, dann der Eintrag. Angefangenes geht immer mit, Fertiges bleibt, kommt in den Papierkorb oder wird gelöscht (`FileMode`).
+- **Speicherort**: Downloads aus dem Browser landen in dem Ordner, den der Browser vorgibt, sonst in Velos Ordner.
+- **LinkGrabber** (`grabfilter.ts`): zeigt nur Downloads, Webseiten auf Wunsch. Sind nur Webseiten da, werden sie gezeigt. Dateinamen hinter `#` zählen als Name.
+- Hoster-Tests laufen offline gegen gespeicherte Seiten (`Hosters::with_override`, `Manager::override_hoster`).
+- Keine Captcha-Umgehung, keine Umgehung verschleierter Schutzmechanismen (z. B. Gofile `wt.obf.js` → nicht unterstützt).
+- Cookies aus dem Browser gehen nur an die Download-URL selbst, nie an gesammelte fremde Links.
+- **Neu laden** (`Manager::restart`, `redownload_items`): geht in jedem Zustand. Fertiges bleibt liegen, bis die neue Datei vollständig ist, Angefangenes, bis der Server wirklich liefert (`anew`). Liegt am Ziel eine fremde Datei (`is_foreign`), lädt Velo daneben. Downloads aus dem Browser holen dort einen frischen Link (`reload.rs`, Spalte `page`).
+- **Nie zwei Fassungen mischen** (`engine/version.rs`, `swapped`): Beim Fortsetzen zählen Größe, ETag, Datum und Stichproben. Neue Kennung und neues Datum heißt neue Fassung. Andere Größe oder Teilnummer hält mit Meldung an.
+- **Cookies** fertiger Downloads löscht Velo aus der Datenbank. Für „Trotzdem neu laden“ bleiben sie nur im Speicher (`offered`).
+- **VPN bei Updates** (`core/access.rs`): Suche und Download laufen nur über die gewählte Schnittstelle. Ist Velo aus, liest `velo-host` die Wahl aus `vpn-gewaehlt.txt` oder `velo.db` und sperrt den Browser, wenn das VPN fehlt.
+- **Archive** (`archive*.rs`, `rar5.rs`): Vor dem Entpacken prüft Velo die Teile. Abbrechen löscht nur, was der Lauf selbst angelegt hat (`leftovers.rs`).
+- **Browser-Aufträge** überleben einen Neustart als „wartend“ mit neuer Kennung und öffnen von selbst keine Tabs.
+- **Updates:** Velo findet nur GitHub-Releases, keine Commits. Zuerst `version` der Erweiterung prüfen und mit `sign_firefox.py` signieren, dann `python tools/publish_release.py <version> "<Neuerungen>"`. Das Release enthält auch `Velo-Firefox.xpi` und `Velo-Chromium.zip`.
+- Pipe statt localhost-Port; Host nimmt nur die feste Erweiterungs-ID an.
+
+## IDs und Pfade
+- Chromium-Erweiterungs-ID `jajiepaaalpmmgkbiooilbhcipnbppip` (fester Key, Sicherung in `schluessel/`), Firefox-ID `velo@velo.app`, Host-Name `com.velo.app`.
+- Installer: `target/release/bundle/nsis/Velo_<ver>_x64-setup.exe` (NSIS, currentUser, Deutsch).
+- Erweiterung zum Laden: `dist/extension`; signierte Firefox-Datei: `dist/firefox/Velo-<ver>.xpi`.
+- Firefox signieren: Umgebungsvariablen `AMO_JWT_ISSUER`/`AMO_JWT_SECRET` (Benutzer-Variablen), dann `python tools/sign_firefox.py`. Bei neuer Version `version` im Manifest erhöhen.
+
+## Stand (2026-12-19)
+Fertig: Engine, Resume/Crash-Resume, UI (Acrylic, Tray, Animationen), VPN-Bindung + Kill-Switch, Link-Erkennung + LinkGrabber, Browser-Erweiterung + Host, Installer, Autostart, Firefox signiert, Filehoster Stufe 1 (siehe crates/hosters).
+
+Neu in 0.3.0: allgemeine Hoster-Erkennung und Downloads über den Browser (Erweiterung 0.2.0). Offen dazu: abgelaufene Direktlinks von Browser-Downloads automatisch auffrischen, Planen von Browser-Downloads.
+
+Offen, in der vom Nutzer gewünschten Reihenfolge:
+1. Filehoster weiter: Weitere Premium-Accounts und DLC-Import.
+2. Danach: weitere Scheduler-Aktionen (etwa Shutdown), Queue-Regeln (P4), Video-Grabber yt-dlp (P5), Torrent librqbit (P6), Site-Grabber, Clipboard-Monitor.
+
+Click’n’Load läuft auf 127.0.0.1:9666. Velo fragt vor der Online-Prüfung der Links im LinkGrabber. Bei einem fertigen ZIP-, 7z- oder RAR-Download bietet Velo „Entpacken“ und „Überspringen“ an. Ein Passwort kann pro Archiv eingegeben und gemerkt werden (höchstens 20, in der Windows-Anmeldeinformationsverwaltung, `archive_passwords.rs`). Übersprungene Archive lassen sich später im Detailbereich entpacken. Der Installer bringt 7-Zip mit. Für den Entwicklungsbuild kann 7-Zip installiert oder der absolute Pfad per VELO_7ZIP gesetzt werden.
+
+Pixeldrain, Mediafire und Google Drive melden HTTP-Wartezeiten im LinkGrabber als limitiert. HTTP 429 wird auch ohne Zeitangabe erkannt. Bei HTTP 503 wird ein gültiger Retry-After ausgewertet. Ausgewählte Links mit Wartezeit behalten ihren Termin in SQLite und werden danach über die normale Download-Warteschlange erneut gestartet. Wiederholte Hoster-Limits verschieben den Termin. Ohne Zeitangabe bleibt die Wiederholung manuell.
+
+Pixeldrain-Konten können unter Einstellungen → Filehoster-Konten mit einem API-Schlüssel verbunden werden. Der Schlüssel liegt in der Windows-Anmeldeinformationsverwaltung und geht nur an Pixeldrain. Andere Hoster verwenden weiterhin ihre bisherigen Auflösungswege.
+
+Verlangt ein Hoster ein Captcha, zeigt der LinkGrabber „Browser“. Nach „Laden“ öffnet Velo die Seite, der Nutzer löst das Captcha, den Rest erledigt die Erweiterung. Der Stand steht über der Download-Liste („Über den Browser“).
+
+Über „Planen“ und den LinkGrabber oder über die Download-Details lassen sich einzelne Starttermine in Ortszeit setzen. Die Warteschlange berücksichtigt den späteren Zeitpunkt aus Starttermin und Hoster-Wartezeit. Termine bleiben in SQLite erhalten. Pausierte Einträge bleiben pausiert, bis sie manuell fortgesetzt werden. Ein einmaliger Pausentermin kann in den Download-Details für wartende und laufende Einträge gespeichert werden. Er löst beim Erreichen eine normale Pause mit Checkpoint aus.
+
+Velo prüft beim Start und alle sechs Stunden auf signierte GitHub-Updates, ohne Anmeldung. Installation mit Neustart über Einstellungen → Updates. Entwickeln und Veröffentlichen: `docs/ENTWICKLUNG.md`. Anleitung für Nutzer: `README.md`, `README.en.md`.
+
+Fertige Downloads lassen sich in den Details gegen eine Prüfsumme (SHA-256, SHA-1, MD5, CRC32) abgleichen.
+
+Integrationstests: Mit VELO_7ZIP und einem freien Port 9666 zusätzlich `cargo test -p velo --lib -- --ignored` ausführen.
+
+Ungetestet: Installer auf dem echten System, Kill-Switch mit echtem VPN (Mullvad), Tray-Klick, Hoster gegen echte Live-Seiten.

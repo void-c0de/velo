@@ -1,0 +1,30 @@
+# Abhaengigkeiten und Build-Ausgaben
+node_modules/
+/target/
+/dist/
+app/build/
+app/.svelte-kit/
+app/src-tauri/target/
+/dist/
+app/src-tauri/gen/
+app/src-tauri/binaries/
+extension/node_modules/
+.vite/
+
+# Schluessel und Geheimnisse (nie committen, extra sichern)
+/schluessel/
+*.pem
+velo-updater.key
+*.der
+.env
+.env.*
+
+# Editor/OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc

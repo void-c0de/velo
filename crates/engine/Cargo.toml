@@ -1,0 +1,27 @@
+[package]
+name = "velo-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Velo Download-Engine: dynamische Segmentierung, Resume, Limiter"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "stream", "socks", "charset", "cookies"] }
+futures-util = "0.3"
+bytes = "1"
+thiserror = "2"
+percent-encoding = "2"
+url = "2"
+fastrand = "2"
+serde = { version = "1", features = ["derive"] }
+if-addrs = "0.16.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl", "Win32_Storage_FileSystem", "Win32_UI_Shell"] }
+
+[dev-dependencies]
+velo-testserver = { path = "../testserver" }
+tempfile = "3"
+tokio = { version = "1", features = ["full", "test-util"] }

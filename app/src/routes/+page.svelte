@@ -1,0 +1,120 @@
+<script lang="ts">
+  import { tr, trm } from "$lib/i18n.svelte";
+  import ActionBar from "$lib/components/ActionBar.svelte";
+  import ArchiveDialog from "$lib/components/ArchiveDialog.svelte";
+  import BrowserJobs from "$lib/components/BrowserJobs.svelte";
+  import ContextMenu from "$lib/components/ContextMenu.svelte";
+  import TitleBar from "$lib/TitleBar.svelte";
+  import DetailPanel from "$lib/components/DetailPanel.svelte";
+  import DownloadList from "$lib/components/DownloadList.svelte";
+  import DropOverlay from "$lib/components/DropOverlay.svelte";
+  import Sidebar from "$lib/components/Sidebar.svelte";
+  import LinkGrabber from "$lib/components/LinkGrabber.svelte";
+  import PerfOverlay from "$lib/components/PerfOverlay.svelte";
+  import DuplicateDialog from "$lib/components/DuplicateDialog.svelte";
+  import ReloadDialog from "$lib/components/ReloadDialog.svelte";
+  import RemoveDialog from "$lib/components/RemoveDialog.svelte";
+  import SettingsDialog from "$lib/components/SettingsDialog.svelte";
+  import Toasts from "$lib/components/Toasts.svelte";
+  import Toolbar from "$lib/components/Toolbar.svelte";
+  import { dl } from "$lib/downloads.svelte";
+  import { dialogOpen, inField, isReload, isTyping, listFocus, nativeDialogOpen, onButton, rowOf } from "$lib/focus";
+  import { keyAction, rowToPick } from "$lib/keys";
+  import { grabber } from "$lib/linkgrabber.svelte";
+  import { gsap } from "$lib/motion";
+
+  let addInput = $state<HTMLInputElement>();
+  let searchInput = $state<HTMLInputElement>();
+  let content: HTMLElement;
+
+  $effect(() => {
+    dl.init().catch((e) => dl.toast("error", tr("Start fehlgeschlagen: {error}", { error: trm(e) })));
+    gsap.from(content, { opacity: 0, y: 8, duration: 0.6, ease: "power3.out", clearProps: "all" });
+  });
+
+  // Strg+V außerhalb eines Eingabefelds: Links aus der Zwischenablage direkt laden
+  function onPaste(e: ClipboardEvent) {
+    if (nativeDialogOpen() || dl.settingsOpen || isTyping(e)) return;
+    const text = e.clipboardData?.getData("text/plain") ?? "";
+    const html = e.clipboardData?.getData("text/html") ?? "";
+    if (text.trim() || html.trim()) {
+      e.preventDefault();
+      dl.addFromText(text, html).catch((err) => dl.toast("error", trm(err)));
+    }
+  }
+
+  function onKey(e: KeyboardEvent) {
+    const row = rowToPick(rowOf(e.target), listFocus.framed, dl.marked);
+    const action = keyAction(e, { dialog: dialogOpen(), field: inField(e), button: onButton(e), row, marked: dl.markedItems.length });
+    if (!action) return;
+    if (action === "select") {
+      if (dl.selectByKey(e)) e.preventDefault();
+      return;
+    }
+    // Markierter Text wird ganz normal kopiert
+    if (action === "copy" && getSelection()?.toString()) return;
+    e.preventDefault();
+    if (row !== null && !["settings", "add", "search"].includes(String(action))) dl.selected = row;
+    if (typeof action === "object") void dl.move(dl.markedItems.map((i) => i.id), action.move);
+    else if (!e.repeat) run[action]();
+  }
+
+  const run = {
+    settings: () => (dl.settingsOpen = true),
+    add: () => addInput?.focus(),
+    search: () => (searchInput?.focus(), searchInput?.select()),
+    remove: () => dl.removeSelected(),
+    delete: () => dl.removeSelected(true),
+    copy: () => dl.copyLinks(dl.markedItems.map((i) => i.id)),
+    activate: () => dl.activate(),
+    folder: () => dl.selected !== null && dl.showInFolder(dl.selected),
+    toggle: () => dl.togglePause(),
+    mark: () => {},
+  };
+</script>
+
+<svelte:window onpaste={onPaste} onkeydown={onKey} onkeydowncapture={(e) => import.meta.env.PROD && isReload(e) && e.preventDefault()} />
+
+<div class="shell">
+  <TitleBar />
+  <div class="content" bind:this={content} inert={dl.settingsOpen || grabber.open}>
+    <Sidebar />
+    <main>
+      <Toolbar bind:addInput bind:searchInput />
+      <BrowserJobs />
+      <ActionBar />
+      <DownloadList />
+    </main>
+    <DetailPanel />
+  </div>
+</div>
+<DropOverlay />
+<SettingsDialog />
+<LinkGrabber />
+<PerfOverlay />
+<ContextMenu />
+<RemoveDialog />
+<ReloadDialog />
+<DuplicateDialog />
+<ArchiveDialog />
+<Toasts />
+
+<style>
+  .shell {
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  .content {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+  main {
+    container: main / inline-size;
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+</style>

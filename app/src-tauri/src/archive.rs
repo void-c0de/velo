@@ -1,0 +1,701 @@
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// Meldung nach „Abbrechen“. Die Oberflaeche zeigt sie nicht als Fehler.
+pub const CANCELLED: &str = "Abgebrochen";
+const PASSWORD: &str = "Archivpasswort fehlt oder ist falsch.";
+const DOUBT: &str = "Das Passwort ist falsch oder das Archiv ist beschädigt.";
+/// Mehr Fehlertext liest Velo nicht aus
+const MAX_STDERR: usize = 1024 * 1024;
+
+/// Fortschritt in Prozent und Abbruch eines laufenden Auftrags
+#[derive(Clone, Copy)]
+pub struct Watch<'a> {
+    pub cancelled: &'a AtomicBool,
+    pub progress: &'a (dyn Fn(u8) + Sync),
+}
+
+impl Watch<'_> {
+    pub fn check(&self) -> Result<(), String> {
+        if self.cancelled.load(Ordering::Relaxed) { Err(CANCELLED.into()) } else { Ok(()) }
+    }
+}
+
+pub fn find_tool(bundled: Option<PathBuf>) -> Option<PathBuf> {
+    [
+        bundled,
+        std::env::var_os("VELO_7ZIP").map(PathBuf::from),
+        std::env::var_os("ProgramFiles").map(|dir| PathBuf::from(dir).join("7-Zip").join("7z.exe")),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|path| path.is_absolute() && path.is_file())
+}
+
+fn archive_type(path: &Path, header: &[u8]) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "zip" if header.starts_with(b"PK\x03\x04") || header.starts_with(b"PK\x05\x06") => {
+            Some("zip")
+        }
+        "7z" if header.starts_with(b"7z\xbc\xaf\x27\x1c") => Some("7z"),
+        "rar" if header.starts_with(b"Rar!\x1a\x07\x01\x00") => Some("Rar5"),
+        "rar" if header.starts_with(b"Rar!\x1a\x07\x00") => Some("Rar"),
+        _ => None,
+    }
+}
+
+fn validate_listing(listing: &str) -> Result<(), String> {
+    for line in listing.lines() {
+        let Some((field, value)) = line.split_once(" = ") else {
+            continue;
+        };
+        let unsafe_entry = match field {
+            "Path" => value
+                .split(['/', '\\'])
+                .any(|part| part.is_empty() || velo_engine::filename::sanitize(part) != part),
+            "Symbolic Link" | "Hard Link" | "Copy Link" => !value.is_empty(),
+            "Alternate Stream" => value == "+",
+            "Attributes" => value
+                .split_whitespace()
+                .any(|mode| mode.starts_with('l') && mode.len() == 10),
+            _ => false,
+        };
+        if unsafe_entry {
+            return Err("Archiv enthält einen unsicheren Pfad oder einen Dateilink.".into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_tree(directory: &Path) -> io::Result<()> {
+    let mut pending = vec![directory.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        for entry in path.read_dir()? {
+            let entry = entry?;
+            let ty = entry.file_type()?;
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if entry.metadata()?.file_attributes() & 0x400 != 0 {
+                    return Err(io::Error::other("Archiv enthält einen Dateilink."));
+                }
+            }
+            if ty.is_dir() {
+                pending.push(entry.path());
+            } else if !ty.is_file() {
+                return Err(io::Error::other("Archiv enthält einen Dateilink."));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 7-Zip schreibt „ 42% 3 T Datei“ und ueberschreibt die Zeile mit `\r` oder Rueckschritten.
+fn percent(line: &[u8]) -> Option<u8> {
+    let line = line.trim_ascii_start();
+    let n = line.iter().position(|b| !b.is_ascii_digit())?;
+    if line[n] != b'%' {
+        return None;
+    }
+    std::str::from_utf8(&line[..n]).ok()?.parse().ok().filter(|p| *p <= 100)
+}
+
+/// Liest bis zum Ende mit, damit 7-Zip nie auf Velo wartet. Behaelt hoechstens `max` Bytes.
+fn drain(mut from: impl Read, max: usize, mut seen: impl FnMut(&[u8])) -> Vec<u8> {
+    let (mut all, mut buf) = (Vec::new(), [0; 8192]);
+    while let Ok(n @ 1..) = from.read(&mut buf) {
+        seen(&buf[..n]);
+        all.extend(&buf[..n.min(max - all.len())]);
+    }
+    all
+}
+
+struct Finished {
+    ok: bool,
+    stdout: Vec<u8>,
+    stderr: String,
+}
+
+/// Fuehrt 7-Zip aus. Beim Abbrechen endet nur dieser eine Prozess.
+fn run(
+    binary: &Path,
+    archive: &Path,
+    format: &str,
+    action: &str,
+    switches: &[OsString],
+    password: Option<&str>,
+    watch: Watch,
+) -> Result<Finished, String> {
+    watch.check()?;
+    let listing = action == "l";
+    let mut command = Command::new(binary);
+    command
+        .arg(action)
+        .arg(format!("-t{format}"))
+        .arg("-sccUTF-8")
+        .args(if listing { &["-bsp0"][..] } else { &["-bsp1", "-bso0"] });
+    command.args(switches).arg("--").arg(archive);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("7-Zip konnte nicht gestartet werden: {e}"))?;
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let (stdout, stderr) = (stdout.expect("Ausgabe ist verbunden"), stderr.expect("Fehlerausgabe ist verbunden"));
+    let input = child
+        .stdin
+        .take()
+        .expect("Standardeingabe ist verbunden")
+        .write_all(format!("{}\n", password.unwrap_or_default()).as_bytes());
+    let (status, stdout, stderr) = std::thread::scope(|s| {
+        let out = s.spawn(move || {
+            if listing {
+                return drain(stdout, usize::MAX, |_| {});
+            }
+            let (mut line, mut last) = (Vec::new(), None);
+            drain(stdout, 0, |chunk| {
+                for &b in chunk {
+                    if matches!(b, b'\r' | b'\n' | 8) {
+                        line.clear();
+                    } else if line.len() < 8 {
+                        line.push(b);
+                        if let Some(p) = percent(&line).filter(|p| last != Some(*p)) {
+                            last = Some(p);
+                            (watch.progress)(p);
+                        }
+                    }
+                }
+            })
+        });
+        let err = s.spawn(move || drain(stderr, MAX_STDERR, |_| {}));
+        let status = loop {
+            if watch.cancelled.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                break child.wait();
+            }
+            match child.try_wait() {
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Ok(Some(status)) => break Ok(status),
+                Err(e) => break Err(e),
+            }
+        };
+        (status, out.join().unwrap_or_default(), err.join().unwrap_or_default())
+    });
+    watch.check()?;
+    let status = status.map_err(|e| e.to_string())?;
+    if let Err(e) = input
+        && e.kind() != io::ErrorKind::BrokenPipe
+    {
+        return Err(e.to_string());
+    }
+    Ok(Finished { ok: status.success(), stdout, stderr: String::from_utf8_lossy(&stderr).into_owned() })
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Entry {
+    path: String,
+    encrypted: bool,
+    /// Alter Schutz von ZIP: Jedes 256. falsche Passwort faellt erst beim Entpacken auf
+    weak: bool,
+    /// In diesem Teil beginnt die Datei, ab 0
+    volume: u32,
+}
+
+/// Dateien aus `7z l -slt`, ohne Ordner
+fn entries(listing: &str) -> Vec<Entry> {
+    let mut all: Vec<Entry> = Vec::new();
+    let mut folder = false;
+    for (field, value) in listing.lines().filter_map(|l| l.split_once(" = ")) {
+        match (field, all.last_mut()) {
+            ("Path", _) => {
+                if std::mem::take(&mut folder) {
+                    all.pop();
+                }
+                all.push(Entry { path: value.into(), ..Default::default() });
+            }
+            ("Folder", _) => folder = value == "+",
+            ("Encrypted", Some(e)) => e.encrypted = value == "+",
+            ("Method", Some(e)) => e.weak = value.contains("ZipCrypto"),
+            ("Volume Index", Some(e)) => e.volume = value.trim().parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    if folder {
+        all.pop();
+    }
+    all
+}
+
+/// Was 7-Zip bemaengelt
+#[derive(Debug, Default, PartialEq)]
+struct Faults {
+    password: bool,
+    /// Falsches Passwort oder Schaden, das laesst sich nicht unterscheiden
+    doubt: bool,
+    /// Fehlende Teile
+    missing: Vec<String>,
+    /// Beschaedigte Dateien im Archiv
+    files: Vec<String>,
+    /// Das Archiv selbst ist unlesbar oder abgeschnitten
+    archive: bool,
+}
+
+fn faults(stderr: &str, format: &str, entries: &[Entry]) -> Faults {
+    let mut found = Faults::default();
+    let mut unsure = Vec::new();
+    for line in stderr.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix("Missing volume : ") {
+            found.missing.push(name.rsplit(['/', '\\']).next().unwrap_or(name).into());
+        } else if line.starts_with("Cannot open encrypted archive") {
+            found.password = true;
+        } else if let Some((what, name)) = line.strip_prefix("ERROR: ").and_then(|l| l.split_once(" : ")) {
+            match what {
+                "Wrong password" => found.password = true,
+                _ if what.ends_with("Wrong password?") => unsure.push(name.to_string()),
+                "CRC Failed" | "Data Error" | "Unexpected end of data" | "Headers Error" => found.files.push(name.into()),
+                _ => {}
+            }
+        } else if matches!(line, "Headers Error" | "Unexpected end of archive" | "Is not archive" | "Data Error" | "CRC Error")
+            || line.starts_with("Cannot open the file as")
+        {
+            found.archive = true;
+        }
+    }
+    // ZIP mit AES und RAR5 erkennen ein falsches Passwort sicher. Bei den anderen passt dann keine Datei.
+    let none_fits = found.files.is_empty() && !unsure.is_empty() && unsure.len() >= entries.iter().filter(|e| e.encrypted).count();
+    match format {
+        "Rar5" => {}
+        "zip" => found.doubt = none_fits && entries.iter().any(|e| e.weak),
+        _ => found.password |= none_fits,
+    }
+    found.files.extend(unsure);
+    if found.password {
+        found.files.clear();
+        found.archive = false;
+        found.doubt = false;
+    }
+    let mut seen = std::collections::HashSet::new();
+    found.files.retain(|f| seen.insert(f.clone()));
+    found
+}
+
+/// Verstaendliche Meldung. Das Passwort steht nie darin.
+fn failure(f: &Faults, stderr: &str, password: Option<&str>) -> String {
+    if f.password {
+        return PASSWORD.into();
+    }
+    if f.doubt {
+        return if password.is_none_or(str::is_empty) { PASSWORD } else { DOUBT }.into();
+    }
+    if let Some(name) = f.missing.first() {
+        return format!("Ein Teil des Archivs fehlt: {name}");
+    }
+    if let Some(name) = f.files.first() {
+        return format!("Das Archiv ist beschädigt: {name}");
+    }
+    let mut details = stderr.trim().to_string();
+    if let Some(p) = password.filter(|p| !p.is_empty()) {
+        details = details.replace(p, "***");
+    }
+    if details.is_empty() {
+        "Das Archiv konnte nicht entpackt werden.".into()
+    } else {
+        format!("7-Zip: {}", details.chars().take(500).collect::<String>())
+    }
+}
+
+fn format_of(archive: &Path, password: Option<&str>) -> Result<&'static str, String> {
+    if password.is_some_and(|text| text.len() > 4096 || text.contains(['\n', '\r', '\0'])) {
+        return Err("Das Archivpasswort ist zu lang oder enthält einen Zeilenumbruch.".into());
+    }
+    if !archive.is_file() {
+        return Err("Die Archivdatei fehlt.".into());
+    }
+    let mut header = Vec::new();
+    File::open(archive)
+        .and_then(|file| file.take(8).read_to_end(&mut header))
+        .map_err(|e| e.to_string())?;
+    Ok(archive_type(archive, &header).ok_or("Das Archiv ist keine unterstützte ZIP-, 7z- oder RAR-Datei.")?)
+}
+
+/// Inhalt auflisten. Auch mit Fehlern, solange sich das Archiv mit dem Passwort oeffnen laesst.
+fn list(binary: &Path, archive: &Path, format: &str, password: Option<&str>, watch: Watch) -> Result<(Finished, String), String> {
+    let done = run(binary, archive, format, "l", &["-ba".into(), "-slt".into()], password, watch)?;
+    if done.stderr.to_ascii_lowercase().contains("password") {
+        return Err(PASSWORD.into());
+    }
+    let text = std::str::from_utf8(&done.stdout).map_err(|e| e.to_string())?.to_string();
+    Ok((done, text))
+}
+
+/// Ergebnis von „Archiv prüfen“
+#[derive(Debug, Default, PartialEq)]
+pub struct Tested {
+    pub files: usize,
+    pub damaged: Vec<String>,
+    pub missing: Vec<String>,
+    /// Teile, in denen je ein Fehler steckt: von, bis (ab 1)
+    pub ranges: Vec<(u32, u32)>,
+    /// Vielleicht stimmt auch nur das Passwort nicht
+    pub doubt: bool,
+}
+
+impl Tested {
+    pub fn clean(&self) -> bool {
+        self.damaged.is_empty() && self.missing.is_empty() && self.ranges.is_empty() && !self.doubt
+    }
+}
+
+/// Prueft das Archiv, ohne etwas zu entpacken.
+pub fn test(binary: &Path, archive: &Path, password: Option<&str>, watch: Watch) -> Result<Tested, String> {
+    let format = format_of(archive, password)?;
+    let (_, listing) = list(binary, archive, format, password, watch)?;
+    let entries = entries(&listing);
+    let done = run(binary, archive, format, "t", &[], password, watch)?;
+    if done.ok {
+        return Ok(Tested { files: entries.len(), ..Default::default() });
+    }
+    let f = faults(&done.stderr, format, &entries);
+    let no_password = f.doubt && password.is_none_or(str::is_empty);
+    if f.password || no_password || (f.missing.is_empty() && f.files.is_empty() && !f.archive) {
+        return Err(failure(&f, &done.stderr, password));
+    }
+    let range = |name: &String| {
+        let at = entries.iter().position(|e| e.path == *name)?;
+        Some((entries[at].volume + 1, entries.get(at + 1).map_or(u32::MAX, |next| next.volume + 1)))
+    };
+    let mut ranges: Vec<_> = if f.missing.is_empty() { f.files.iter().filter_map(range).collect() } else { Vec::new() };
+    if f.archive && ranges.is_empty() {
+        ranges.push((1, u32::MAX));
+    }
+    let damaged = if f.doubt { Vec::new() } else { f.files };
+    Ok(Tested { files: entries.len(), damaged, missing: f.missing, ranges, doubt: f.doubt })
+}
+
+/// `staged` erfaehrt den Zwischenordner, bevor etwas darin liegt. Er wird am Ende immer geloescht,
+/// ausser Velo endet vorher oder Windows sperrt eine Datei.
+pub fn extract(binary: &Path, archive: &Path, password: Option<&str>, watch: Watch, staged: &dyn Fn(&Path)) -> Result<PathBuf, String> {
+    let format = format_of(archive, password)?;
+    let mut target_name = archive
+        .file_name()
+        .ok_or("Der Archivname fehlt.")?
+        .to_os_string();
+    target_name.push(".entpackt");
+    let target = archive.with_file_name(target_name);
+    if target.symlink_metadata().is_ok() {
+        return Err(format!(
+            "Der Zielordner existiert bereits: {}",
+            target.display()
+        ));
+    }
+    let (listed, listing) = list(binary, archive, format, password, watch)?;
+    let entries = entries(&listing);
+    if !listed.ok {
+        return Err(failure(&faults(&listed.stderr, format, &entries), &listed.stderr, password));
+    }
+    validate_listing(&listing)?;
+
+    let parent = archive.parent().ok_or("Der Archivordner fehlt.")?;
+    let staging = tempfile::Builder::new()
+        .prefix(crate::leftovers::PREFIX)
+        .tempdir_in(parent)
+        .map_err(|e| e.to_string())?;
+    staged(staging.path());
+    let contents = staging.path().join("inhalt");
+    fs::create_dir(&contents).map_err(|e| e.to_string())?;
+    let mut output = OsString::from("-o");
+    output.push(&contents);
+    let done = run(
+        binary,
+        archive,
+        format,
+        "x",
+        &["-y".into(), "-aou".into(), "-snz".into(), output],
+        password,
+        watch,
+    )?;
+    if !done.ok {
+        return Err(failure(&faults(&done.stderr, format, &entries), &done.stderr, password));
+    }
+    validate_tree(&contents).map_err(|e| e.to_string())?;
+    if target.symlink_metadata().is_ok() {
+        return Err(format!(
+            "Der Zielordner existiert bereits: {}",
+            target.display()
+        ));
+    }
+    fs::rename(&contents, &target)
+        .map_err(|e| format!("Zielordner konnte nicht angelegt werden: {e}"))?;
+    Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, path::Path};
+
+    static IDLE: AtomicBool = AtomicBool::new(false);
+
+    fn tool() -> PathBuf {
+        std::env::var_os("VELO_7ZIP").expect("VELO_7ZIP setzen").into()
+    }
+
+    fn unpack(archive: &Path, password: Option<&str>) -> Result<PathBuf, String> {
+        extract(&tool(), archive, password, Watch { cancelled: &IDLE, progress: &|_| {} }, &|_| {})
+    }
+
+    fn tested(archive: &Path, password: Option<&str>) -> Result<Tested, String> {
+        test(&tool(), archive, password, Watch { cancelled: &IDLE, progress: &|_| {} })
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut all: Vec<_> = dir.read_dir().unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        all.sort();
+        all
+    }
+
+    /// Legt die Teile an und liefert den Pfad von Teil 1
+    fn film(dir: &Path, parts: &[Vec<u8>]) -> PathBuf {
+        for (i, p) in parts.iter().enumerate() {
+            fs::write(dir.join(format!("Film.part{}.rar", i + 1)), p).unwrap();
+        }
+        dir.join("Film.part1.rar")
+    }
+
+    #[test]
+    fn archivtyp_muss_zur_datei_passen() {
+        assert_eq!(
+            archive_type(Path::new("probe.ZIP"), b"PK\x03\x04"),
+            Some("zip")
+        );
+        assert_eq!(
+            archive_type(Path::new("probe.7z"), b"7z\xbc\xaf\x27\x1c"),
+            Some("7z")
+        );
+        assert_eq!(
+            archive_type(Path::new("probe.rar"), b"Rar!\x1a\x07\x01\x00"),
+            Some("Rar5")
+        );
+        assert_eq!(
+            archive_type(Path::new("probe.zip"), b"Rar!\x1a\x07\x00"),
+            None
+        );
+    }
+
+    #[test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    fn entpackt_drei_formate_mit_passwort_und_belaesst_das_original() {
+        let temp = tempfile::tempdir().unwrap();
+        let data: &[(&str, &[u8])] = &[
+            (
+                "beispiel.zip",
+                include_bytes!("../tests/fixtures/beispiel.zip"),
+            ),
+            (
+                "beispiel.7z",
+                include_bytes!("../tests/fixtures/beispiel.7z"),
+            ),
+            (
+                "beispiel.rar",
+                include_bytes!("../tests/fixtures/beispiel.rar"),
+            ),
+        ];
+        for (name, bytes) in data {
+            let input = temp.path().join(name);
+            fs::write(&input, bytes).unwrap();
+            let output = temp.path().join(format!("{name}.entpackt"));
+            assert!(unpack(&input, Some("falsch")).is_err());
+            assert!(!output.exists());
+            let extracted = unpack(&input, Some("Testkennwort")).unwrap();
+            assert_eq!(extracted, output);
+            assert_eq!(
+                fs::read(extracted.join("beispiel.txt")).unwrap(),
+                b"Velo Archivtest"
+            );
+            assert_eq!(&fs::read(&input).unwrap(), bytes);
+            assert!(unpack(&input, Some("Testkennwort")).is_err());
+        }
+    }
+
+    #[test]
+    fn archivliste_lehnt_unsichere_pfade_und_links_ab() {
+        assert!(validate_listing("Path = Ordner\\Datei.txt\nAttributes = A\n").is_ok());
+        assert!(validate_listing("Path = ..\\fremd.txt\n").is_err());
+        assert!(validate_listing("Path = Datei.txt:Zone.Identifier\n").is_err());
+        assert!(validate_listing("Path = Ordner\nSymbolic Link = Ziel\n").is_err());
+        assert!(validate_listing("Path = Ordner\nHard Link = Ziel\n").is_err());
+    }
+
+    #[test]
+    fn fortschritt_steht_am_zeilenanfang() {
+        for (line, p) in [("  0%", Some(0)), (" 42% 3 T Film 50%.bin", Some(42)), ("100%", Some(100))] {
+            assert_eq!(percent(line.as_bytes()), p);
+        }
+        for line in ["", "  0M Scan", "4", "Film 50%", "300%", "101%"] {
+            assert_eq!(percent(line.as_bytes()), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn liest_dateien_und_ihre_teile_aus_der_liste() {
+        let text = "Path = a\nFolder = +\n\nPath = a\\x = y.bin\nFolder = -\nEncrypted = +\nVolume Index = 2\n\nPath = leer\nFolder = +\n";
+        assert_eq!(entries(text), [Entry { path: "a\\x = y.bin".into(), encrypted: true, weak: false, volume: 2 }]);
+        let weak = |method| entries(&format!("Path = a\nEncrypted = +\nMethod = {method}\n"))[0].weak;
+        assert!(weak("ZipCrypto Deflate") && !weak("AES-256 Store"));
+    }
+
+    #[test]
+    fn unterscheidet_falsches_passwort_und_schaden() {
+        let locked = |n| (0..n).map(|i| Entry { path: i.to_string(), encrypted: true, ..Default::default() }).collect::<Vec<_>>();
+        let crc = "ERROR: CRC Failed in encrypted file. Wrong password? : 0\n";
+        assert!(faults("ERROR: Wrong password : 0", "Rar5", &locked(2)).password);
+        assert!(faults("ERROR: C:\\a.7z\nCannot open encrypted archive. Wrong password?\n", "7z", &[]).password);
+        assert!(faults(crc, "7z", &locked(1)).password, "keine Datei passt");
+        for (format, n) in [("7z", 2), ("Rar5", 1), ("zip", 1)] {
+            let f = faults(crc, format, &locked(n));
+            assert!(!f.password && f.files == ["0"], "{format}");
+        }
+        // Alter Schutz von ZIP: erst wenn eine andere Datei aufgeht, ist es sicher ein Schaden
+        let weak = |n| locked(n).into_iter().map(|e| Entry { weak: true, ..e }).collect::<Vec<_>>();
+        let f = faults(crc, "zip", &weak(1));
+        assert!(f.doubt && !f.password);
+        assert_eq!(failure(&f, crc, Some("x")), DOUBT);
+        assert_eq!(failure(&f, crc, None), PASSWORD, "ohne Eingabe ist die Ursache klar");
+        let f = faults(crc, "zip", &weak(2));
+        assert!(!f.doubt && !f.password && f.files == ["0"]);
+        let f = faults(&format!("{crc}ERROR: Wrong password : 1\n"), "zip", &weak(2));
+        assert!(f.password && !f.doubt && f.files.is_empty());
+        let f = faults("ERRORS:\nMissing volume : Film.part3.rar\n\nERROR: Data Error : a.bin\nERROR: CRC Failed : a.bin\n", "Rar5", &[]);
+        assert_eq!((f.missing, f.files, f.archive), (vec!["Film.part3.rar".to_string()], vec!["a.bin".to_string()], false));
+        assert!(faults("ERRORS:\nHeaders Error\n", "zip", &[]).archive);
+    }
+
+    #[test]
+    fn passwort_steht_in_keiner_meldung() {
+        let text = failure(&Faults::default(), "ERROR: unbekannt Geheim-1 bei x", Some("Geheim-1"));
+        assert_eq!(text, "7-Zip: ERROR: unbekannt *** bei x");
+        assert_eq!(failure(&Faults::default(), " ", Some("")), "Das Archiv konnte nicht entpackt werden.");
+    }
+
+    #[test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    fn prueft_mehrteilige_archive_ohne_zu_entpacken() {
+        let parts = crate::rar5::sample::film();
+        let dir = tempfile::tempdir().unwrap();
+        let first = film(dir.path(), &parts);
+        assert_eq!(tested(&first, None).unwrap(), Tested { files: 2, ..Default::default() });
+        assert_eq!(names(dir.path()).len(), 5, "nichts angelegt");
+
+        // Schaden in Teil 4: betroffen ist die zweite Datei, sie beginnt in Teil 3
+        let mut bad = parts[3].clone();
+        bad[1000] ^= 1;
+        fs::write(dir.path().join("Film.part4.rar"), bad).unwrap();
+        let t = tested(&first, None).unwrap();
+        assert_eq!((t.damaged, t.missing, t.ranges), (vec!["zwei.bin".to_string()], vec![], vec![(3, u32::MAX)]));
+        assert_eq!(unpack(&first, None).unwrap_err(), "Das Archiv ist beschädigt: zwei.bin");
+
+        fs::remove_file(dir.path().join("Film.part5.rar")).unwrap();
+        assert_eq!(tested(&first, None).unwrap().missing, ["Film.part5.rar"]);
+        assert_eq!(names(dir.path()).len(), 4, "auch nach Fehlern bleibt nichts liegen");
+    }
+
+    #[test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    fn prueft_mit_passwort() {
+        for (name, bytes) in [
+            ("b.zip", &include_bytes!("../tests/fixtures/beispiel.zip")[..]),
+            ("b.7z", include_bytes!("../tests/fixtures/beispiel.7z")),
+            ("b.rar", include_bytes!("../tests/fixtures/beispiel.rar")),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let input = dir.path().join(name);
+            fs::write(&input, bytes).unwrap();
+            assert_eq!(tested(&input, Some("falsch")).unwrap_err(), PASSWORD, "{name}");
+            assert_eq!(tested(&input, None).unwrap_err(), PASSWORD, "{name}");
+            assert_eq!(tested(&input, Some("Testkennwort")).unwrap(), Tested { files: 1, ..Default::default() });
+        }
+    }
+
+    /// Der alte Passwortschutz von ZIP prueft nur ein Byte, jedes 256. falsche Passwort kommt durch.
+    #[test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    fn altes_zip_nennt_zufaellig_passendes_falsches_passwort_nicht_schaden() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("alt.zip");
+        fs::write(&input, include_bytes!("../tests/fixtures/zipcrypto.zip")).unwrap();
+        assert_eq!(tested(&input, Some("falsch")).unwrap_err(), PASSWORD);
+        let e = unpack(&input, Some("falsch127")).unwrap_err();
+        assert_eq!(e, "Das Passwort ist falsch oder das Archiv ist beschädigt.");
+        let t = tested(&input, Some("falsch127")).unwrap();
+        assert!(t.doubt && t.damaged.is_empty() && !t.clean(), "{t:?}");
+        assert_eq!(tested(&input, None).unwrap_err(), PASSWORD);
+        assert_eq!(tested(&input, Some("Testkennwort")).unwrap(), Tested { files: 1, ..Default::default() });
+    }
+
+    /// Braucht zum Entpacken einige Sekunden, damit zum Abbrechen Zeit bleibt
+    fn big(dir: &Path) -> PathBuf {
+        let mut seed = 1u32;
+        let noise = |_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as u8 & 63 // sonst speichert 7-Zip ohne Kompression, das ist zu schnell
+        };
+        fs::write(dir.join("gross.bin"), (0..40_000_000).map(noise).collect::<Vec<u8>>()).unwrap();
+        let made = Command::new(tool()).current_dir(dir).args(["a", "-mx1", "-mm=LZMA", "gross.zip", "gross.bin"]).stdout(Stdio::null()).status();
+        assert!(made.unwrap().success());
+        fs::remove_file(dir.join("gross.bin")).unwrap();
+        dir.join("gross.zip")
+    }
+
+    #[test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    fn zeigt_fortschritt_und_raeumt_beim_abbrechen_nur_eigenes_weg() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = big(dir.path());
+        // Reste eines anderen Laufs und fremde Dateien bleiben
+        fs::create_dir(dir.path().join(".velo-entpacken-fremd")).unwrap();
+        fs::write(dir.path().join("fremd.txt"), "x").unwrap();
+        let before = names(dir.path());
+
+        let (cancelled, seen) = (AtomicBool::new(false), std::sync::Mutex::new(Vec::new()));
+        let stop_early = |p| {
+            seen.lock().unwrap().push(p);
+            if p > 0 {
+                cancelled.store(true, Ordering::Relaxed);
+            }
+        };
+        let watch = Watch { cancelled: &cancelled, progress: &stop_early };
+        let staging = std::sync::Mutex::new(Vec::new());
+        let staged = |dir: &Path| {
+            assert!(dir.is_dir() && dir.read_dir().unwrap().next().is_none(), "noch leer");
+            staging.lock().unwrap().push(dir.to_path_buf());
+        };
+        assert_eq!(extract(&tool(), &input, None, watch, &staged).unwrap_err(), CANCELLED);
+        let staging = staging.into_inner().unwrap();
+        assert_eq!(staging.len(), 1, "der Zwischenordner ist bekannt");
+        assert!(staging[0].starts_with(dir.path()) && !staging[0].exists());
+        assert!(*seen.lock().unwrap().last().unwrap() < 100, "{seen:?}");
+        assert_eq!(names(dir.path()), before);
+
+        cancelled.store(false, Ordering::Relaxed);
+        let all = std::sync::Mutex::new(Vec::new());
+        let note = |p| all.lock().unwrap().push(p);
+        extract(&tool(), &input, None, Watch { cancelled: &cancelled, progress: &note }, &|_| {}).unwrap();
+        let all = all.into_inner().unwrap();
+        assert!(all.len() > 2 && all.is_sorted(), "{all:?}");
+        assert_eq!(names(dir.path()).len(), before.len() + 1);
+    }
+}

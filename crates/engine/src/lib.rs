@@ -1,0 +1,23 @@
+//! Velo Download-Engine.
+//!
+//! Ablauf: [`Engine::probe`] fragt den Server ab, [`Engine::start`] laedt mit
+//! dynamischer Segmentierung, [`Download::checkpoint`] liefert den Stand fuers Fortsetzen.
+
+pub mod disk;
+pub mod download;
+pub mod error;
+pub mod filename;
+pub mod limiter;
+pub mod net;
+
+/// Fuer eigene Header (Cookie, Referer) beim Aufrufer.
+pub use reqwest::header;
+/// HTTP-Client der Engine (fuer Hoster-Aufloesung ueber dieselbe Schnittstellen-Bindung).
+pub use reqwest;
+pub mod plan;
+pub mod probe;
+mod version;
+
+pub use download::{Download, Engine, EngineConfig, Progress, Request, SegView, part_path};
+pub use error::{Error, Result};
+pub use probe::ProbeInfo;

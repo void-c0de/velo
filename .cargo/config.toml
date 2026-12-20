@@ -1,0 +1,3 @@
+[build]
+# relativ zum Projektordner
+target-dir = "target"
