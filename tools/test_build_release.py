@@ -37,10 +37,10 @@ class Erweiterung(unittest.TestCase):
         self.xpi()
         (self.side / "extension").mkdir()
         (self.side / "extension" / "alt.js").write_text("x", encoding="utf-8")
-        got = b.prepare_extension(self.side, self.root)
+        got = b.prepare_extension(self.side, "7.8.9", self.root)
         self.assertEqual(
             sorted(got.values()),
-            ["erweiterung/chromium/background.js", "erweiterung/chromium/icons/32.png", "erweiterung/chromium/manifest.json", "erweiterung/velo.xpi"],
+            ["erweiterung/chromium/background.js", "erweiterung/chromium/icons/32.png", "erweiterung/chromium/manifest.json", "erweiterung/velo-7.8.9.xpi"],
         )
         for source in got:
             self.assertTrue((self.root / source).is_file(), source)
@@ -57,13 +57,13 @@ class Erweiterung(unittest.TestCase):
         ):
             make()
             with self.assertRaises(SystemExit) as e:
-                b.prepare_extension(self.side, self.root)
+                b.prepare_extension(self.side, "7.8.9", self.root)
             self.assertIn(text, str(e.exception))
 
     def test_zeilenenden_zaehlen_nicht(self):
         (self.root / "extension" / "background.js").write_bytes(b"a\r\nb")
         self.xpi(**{"background.js": "a\nb"})
-        b.prepare_extension(self.side, self.root)
+        b.prepare_extension(self.side, "7.8.9", self.root)
 
 
 if __name__ == "__main__":

@@ -53,10 +53,11 @@ def differences(xpi: zipfile.ZipFile, folder: Path) -> list[str]:
     return sorted(n for n in signed.keys() | ours.keys() if signed.get(n) != ours.get(n))
 
 
-def prepare_extension(side: Path, root: Path = ROOT) -> dict[str, str]:
+def prepare_extension(side: Path, velo: str, root: Path = ROOT) -> dict[str, str]:
     """Legt die signierte Firefox-Datei und den Chromium-Ordner bereit, damit es ohne Netz geht.
 
-    Ergebnis: Quelle (ab app/src-tauri) -> Ziel neben dem Programm.
+    Ergebnis: Quelle (ab app/src-tauri) -> Ziel neben dem Programm. Die Firefox-Datei heißt in jeder
+    Velo-Version (`velo`) anders: Hält ein Programm die alte offen, scheitert das Update sonst an ihr.
     """
     version = json.loads((root / "extension" / "manifest.json").read_text(encoding="utf-8"))["version"]
     xpi = root / "dist" / "firefox" / f"Velo-{version}.xpi"
@@ -81,8 +82,9 @@ def prepare_extension(side: Path, root: Path = ROOT) -> dict[str, str]:
         shutil.rmtree(output)
     shutil.copytree(root / "extension", output / "chromium", ignore=EXTENSION_SKIP)
     shutil.copy2(xpi, output / "velo.xpi")
+    names = {"velo.xpi": f"velo-{velo}.xpi"}
     files = sorted(p.relative_to(output).as_posix() for p in output.rglob("*") if p.is_file())
-    return {f"binaries/extension/{f}": f"erweiterung/{f}" for f in files}
+    return {f"binaries/extension/{f}": f"erweiterung/{names.get(f, f)}" for f in files}
 
 
 def prepare_archiver(side: Path) -> dict[str, str]:
@@ -138,13 +140,13 @@ def main() -> None:
     side = ROOT / "app" / "src-tauri" / "binaries"
     side.mkdir(exist_ok=True)
     # Zuerst: Fehlt die Datei, soll das nicht erst nach dem langen Bauen auffallen
-    extension = prepare_extension(side)
+    tauri_config = json.loads((ROOT / "app" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
+    version = tauri_config["version"]
+    extension = prepare_extension(side, version)
     prepare_host(side)
     config = write_config(side, prepare_archiver(side) | extension)
     run(["npm", "run", "tauri", "build", "--", "--config",
          config.relative_to(ROOT / "app").as_posix()], ROOT / "app")
-    tauri_config = json.loads((ROOT / "app" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
-    version = tauri_config["version"]
     installer = TARGET / "release" / "bundle" / "nsis" / f"Velo_{version}_x64-setup.exe"
     signature = installer.with_suffix(".exe.sig")
     if not installer.is_file() or not signature.is_file():

@@ -76,6 +76,16 @@ struct Bundled {
     version: Option<String>,
 }
 
+/// `velo-<Fassung von Velo>.xpi`, bis 0.5.1 `velo.xpi`. Aeltere bleiben liegen, wenn sie beim Update gesperrt waren.
+fn newest_xpi(dir: &Path) -> Option<PathBuf> {
+    let version = |p: &PathBuf| match p.file_name()?.to_str()?.strip_prefix("velo")?.strip_suffix(".xpi")? {
+        "" => Some(semver::Version::new(0, 0, 0)),
+        v => semver::Version::parse(v.strip_prefix('-')?).ok(),
+    };
+    let files = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path());
+    files.filter_map(|p| Some((version(&p)?, p))).max().map(|(_, p)| p)
+}
+
 fn bundled(resources: &Path) -> Bundled {
     let dir = resources.join(FOLDER);
     let folder = dir.join("chromium");
@@ -84,7 +94,7 @@ fn bundled(resources: &Path) -> Bundled {
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
         .and_then(|m| m["version"].as_str().map(str::to_string));
     Bundled {
-        xpi: Some(dir.join("velo.xpi")).filter(|p| p.is_file()),
+        xpi: newest_xpi(&dir),
         folder: Some(folder).filter(|_| version.is_some()),
         version,
     }
@@ -231,7 +241,12 @@ mod tests {
         std::fs::write(files.join("velo.xpi"), b"x").unwrap();
         std::fs::write(files.join("chromium").join("manifest.json"), br#"{"version":"0.2.4"}"#).unwrap();
         let b = bundled(dir.path());
-        assert_eq!((b.xpi.is_some(), b.folder.is_some(), b.version.as_deref()), (true, true, Some("0.2.4")));
+        assert_eq!((b.xpi, b.folder.is_some(), b.version.as_deref()), (Some(files.join("velo.xpi")), true, Some("0.2.4")));
+        // Eine alte liess sich beim Update nicht loeschen: es gilt die neueste
+        for name in ["velo-0.5.10.xpi", "velo-0.5.9.xpi", "velo-99.txt", "velo-x.xpi"] {
+            std::fs::write(files.join(name), b"x").unwrap();
+        }
+        assert_eq!(bundled(dir.path()).xpi, Some(files.join("velo-0.5.10.xpi")));
         assert_eq!(plain(Path::new(r"\\?\C:\Velo")), Path::new(r"C:\Velo"));
         assert_eq!(plain(Path::new(r"C:\Velo")), Path::new(r"C:\Velo"));
     }
