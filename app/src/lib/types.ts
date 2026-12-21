@@ -171,6 +171,8 @@ export interface BrowserJob {
   host: string;
   /** „paused“: aus der letzten Sitzung, wartet auf „Fortsetzen“ */
   status: "waiting" | "open" | "working" | "captcha" | "manual" | "paused";
+  /** Wartet, bis ein Download-Platz frei wird */
+  no_slot: boolean;
 }
 
 /** Teil eines Archivs, der dem Entpacken im Weg steht */

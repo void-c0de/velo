@@ -47,7 +47,7 @@
         <span class="dot"></span>
         <span class="name" title={j.name}>{j.name}</span>
         <span class="host">{j.host}</span>
-        <span class="status" aria-live="polite">{tr(TEXT[j.status])}</span>
+        <span class="status" aria-live="polite">{j.no_slot ? tr("wartet auf einen freien Download-Platz") : tr(TEXT[j.status])}</span>
         {#if j.status === "manual"}
           <button onclick={() => call("retry_browser_job", j.id)}>{tr("Erneut öffnen")}</button>
         {:else if j.status === "paused"}

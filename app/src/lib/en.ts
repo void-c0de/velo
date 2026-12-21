@@ -89,6 +89,7 @@ export const EN: Record<string, string> = {
   Abbrechen: "Cancel",
   "und {n} weitere": "and {n} more",
   wartet: "waiting",
+  "wartet auf einen freien Download-Platz": "waiting for a free download slot",
   "öffnet im Browser …": "opening in browser…",
   "Erweiterung startet den Download …": "extension is starting the download…",
   "Captcha im Browser lösen": "Solve the captcha in your browser",

@@ -1890,6 +1890,15 @@ impl Manager {
         if s.auto_parallel { self.inner.auto.lock().unwrap().limit(s.max_parallel) } else { s.max_parallel.max(1) }
     }
 
+    /// Freie Plaetze und was gerade startet oder laedt.
+    pub fn slots(&self) -> (usize, HashSet<i64>) {
+        let limit = self.parallel_limit();
+        let starting = self.inner.starting.lock().unwrap();
+        let mut active: HashSet<i64> = starting.keys().copied().collect();
+        active.extend(self.inner.running.lock().unwrap().keys());
+        (limit.saturating_sub(active.len()), active)
+    }
+
     /// Der Server lehnt ab (429/503). Laufen mehr Downloads als vom Nutzer vorgegeben, liegt es
     /// wohl daran: dann spaeter erneut versuchen statt als Fehler melden.
     fn extra_throttled(&self, running: usize) -> bool {
