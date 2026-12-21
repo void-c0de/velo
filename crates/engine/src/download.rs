@@ -369,6 +369,7 @@ impl Engine {
                     if sh.file.metadata()?.len() != size {
                         return Err(Error::WrongSize);
                     }
+                    unmark_sparse(&sh.file);
                     sh.fault(Step::Publish)?;
                     publish(&part, &target)?;
                     Ok(sh.fault(Step::Published)?)
@@ -809,19 +810,33 @@ fn write_all_at(f: &File, mut buf: &[u8], mut off: u64) -> std::io::Result<()> {
 /// Windows fuellt sonst alles vor einer weit hinten geschriebenen Stelle mit Nullen: Sekunden
 /// bis Minuten volle Last, in denen sich der Prozess nicht beenden laesst. Kennt das Laufwerk
 /// das nicht (FAT), bleibt es beim alten Verhalten.
-#[cfg(windows)]
 pub fn mark_sparse(f: &File) {
+    set_sparse(f, true);
+}
+
+/// Fuer vollstaendige Dateien: Windows bindet markierte ISO-Dateien nicht ein. Scheitert es,
+/// bleibt nur die Markierung stehen, der Inhalt stimmt trotzdem.
+pub fn unmark_sparse(f: &File) {
+    set_sparse(f, false);
+}
+
+#[cfg(windows)]
+fn set_sparse(f: &File, on: bool) {
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE};
-    let mut n = 0;
-    // SAFETY: gueltiger Handle, keine Puffer
+    use windows_sys::Win32::System::{
+        IO::DeviceIoControl,
+        Ioctl::{FILE_SET_SPARSE_BUFFER, FSCTL_SET_SPARSE},
+    };
+    let (input, mut n) = (FILE_SET_SPARSE_BUFFER { SetSparse: on }, 0);
+    let len = size_of_val(&input) as u32;
+    // SAFETY: gueltiger Handle, `input` lebt bis nach dem Aufruf und ist `len` Bytes gross
     unsafe {
-        DeviceIoControl(f.as_raw_handle(), FSCTL_SET_SPARSE, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut n, std::ptr::null_mut());
+        DeviceIoControl(f.as_raw_handle(), FSCTL_SET_SPARSE, (&raw const input).cast(), len, std::ptr::null_mut(), 0, &mut n, std::ptr::null_mut());
     }
 }
 
 #[cfg(not(windows))]
-pub fn mark_sparse(_: &File) {}
+fn set_sparse(_: &File, _: bool) {}
 
 #[cfg(unix)]
 fn write_all_at(f: &File, buf: &[u8], off: u64) -> std::io::Result<()> {

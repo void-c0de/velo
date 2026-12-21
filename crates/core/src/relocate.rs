@@ -594,6 +594,12 @@ impl Manager {
             return Err(e.into());
         }
         self.step("gespeichert");
+        if row.state == State::Done
+            && let Ok(f) = OpenOptions::new().write(true).open(&j.to)
+        {
+            // Bis 0.5.3 blieben fertige Dateien markiert
+            velo_engine::unmark_sparse(&f);
+        }
         self.finish_move(id, &j, row.state != State::Done);
         self.drop_empty_dir(&j.from);
         Ok(j.to)

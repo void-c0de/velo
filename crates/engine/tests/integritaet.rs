@@ -52,6 +52,68 @@ fn teildatei_von(dir: &tempfile::TempDir, cfg: &Config, missing: &[(u64, u64)]) 
     path
 }
 
+#[cfg(windows)]
+fn sparse(path: &std::path::Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
+    std::fs::metadata(path).unwrap().file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0
+}
+
+/// Windows bindet ISO-Dateien nicht ein, solange sie als „sparse“ markiert sind.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn fertige_dateien_sind_nicht_mehr_sparse() {
+    use velo_engine::Step;
+    let size = 4 * MB;
+    let srv = spawn(Config::new(size)).await;
+    // Neu, fortgesetzt und schon vollstaendig geladen, aber noch ohne Namen
+    for rest in [None, Some(vec![(MB, 2 * MB)]), Some(vec![])] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = teildatei(&dir, size, rest.as_deref().unwrap_or_default());
+        let eng = engine();
+        let info = probe(&eng, &srv).await;
+        let (part, vorher) = (part_path(&path), std::sync::Arc::new(std::sync::Mutex::new(None)));
+        let v = vorher.clone();
+        eng.set_fault(move |s| {
+            if s == Step::Sync {
+                *v.lock().unwrap() = Some(sparse(&part));
+            }
+            Ok(())
+        });
+        let mut req = Request::new(info, &path);
+        req.resume = rest.clone();
+        ende(eng.start(req).unwrap()).await.unwrap();
+        assert_eq!(*vorher.lock().unwrap(), Some(true), "{rest:?}");
+        assert!(!sparse(&path), "{rest:?}");
+        assert_eq!(sha256_file(&path), expected_sha256(size));
+    }
+}
+
+/// Auch bei grossen Dateien darf das Fertigstellen nicht spuerbar dauern.
+#[cfg(windows)]
+#[test]
+fn sparse_zuruecknehmen_schreibt_die_datei_nicht_neu() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gross.bin");
+    let mut f = std::fs::File::create(&path).unwrap();
+    velo_engine::mark_sparse(&f);
+    let block = vec![7u8; 4 << 20];
+    let t = std::time::Instant::now();
+    for _ in 0..16 {
+        f.write_all(&block).unwrap();
+    }
+    f.sync_all().unwrap();
+    let schreiben = t.elapsed();
+    assert!(sparse(&path));
+    let t = std::time::Instant::now();
+    velo_engine::unmark_sparse(&f);
+    let dauer = t.elapsed();
+    println!("64 MB: schreiben {schreiben:?}, zuruecknehmen {dauer:?}");
+    assert!(!sparse(&path));
+    assert!(dauer < schreiben / 2 + Duration::from_millis(50), "{dauer:?} gegen {schreiben:?}");
+}
+
 // ---- Fortsetzen: noch dieselbe Datei? ----
 
 #[tokio::test(flavor = "multi_thread")]

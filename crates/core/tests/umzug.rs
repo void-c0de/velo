@@ -664,3 +664,28 @@ async fn leerer_paketordner_verschwindet() {
     }
     assert!(dir.path().join("laden").exists());
 }
+
+/// Bis 0.5.3 blieben fertige Dateien „sparse“, Windows bindet solche ISO-Dateien nicht ein.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn fertige_dateien_sind_nach_dem_umzug_nicht_sparse() {
+    use std::os::windows::fs::MetadataExt;
+    let sparse = |p: &str| std::fs::metadata(p).unwrap().file_attributes() & 0x200 != 0;
+    for kopieren in [false, true] {
+        let srv = spawn(Config::new(MB)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let m = open(dir.path());
+        m.set_move_probe(kopieren, |_| {});
+        let it = m.add(&srv.url("/file"), start()).await.unwrap();
+        m.fill_slots().await;
+        let it = fertig(&m, it.id).await;
+        velo_engine::mark_sparse(&std::fs::OpenOptions::new().write(true).open(&it.path).unwrap());
+        assert!(sparse(&it.path));
+        let zeit = std::fs::metadata(&it.path).unwrap().modified().unwrap();
+        let r = einer(m.move_items(&[it.id], &ziel(dir.path())).await);
+        assert_eq!(r.error, None);
+        assert!(!sparse(&r.path), "kopieren: {kopieren}");
+        assert_eq!(std::fs::metadata(&r.path).unwrap().modified().unwrap(), zeit);
+        assert_eq!(sha256_file(Path::new(&r.path)), expected_sha256(MB));
+    }
+}
