@@ -235,6 +235,43 @@ describe("„Ersetzen“ im Browser", () => {
   });
 });
 
+describe("Herkunftsseite", () => {
+  const sentPage = (b) => b.sent.find((m) => m.cmd === "download");
+  const page = "https://forum.example/thema?id=7";
+  for (const firefox of [true, false]) {
+    const name = firefox ? "Firefox" : "Chromium";
+    it(`${name}: geht nur an Velo, der Referer bleibt gekürzt`, async () => {
+      const b = await start({ firefox });
+      await b.create({ referrer: page });
+      expect(sentPage(b).page).toBe(page);
+      expect(sentPage(b).headers).toContainEqual(["Referer", "https://forum.example/"]);
+    });
+    it(`${name}: gekürzter Referer: die Adresse des Tabs zählt`, async () => {
+      const b = await start({ firefox, tabs: [{ id: 2, windowId: 1, url: page }] });
+      await b.answer();
+      await b.create({ referrer: "https://forum.example/" });
+      expect(sentPage(b).page).toBe(page);
+    });
+    it(`${name}: Tab schon zu: der Download geht trotzdem an Velo`, async () => {
+      const b = await start({ firefox, tabs: [] });
+      await b.answer();
+      await b.create({});
+      expect(sentPage(b)).toMatchObject({ page: null });
+    });
+    it(`${name}: aus privaten Fenstern geht keine Seite mit`, async () => {
+      const b = await start({ firefox, tabs: [{ id: 2, windowId: 1, url: page, incognito: true }] });
+      await b.answer();
+      await b.create({ incognito: true, referrer: page });
+      expect(sentPage(b)).toMatchObject({ page: null });
+    });
+  }
+  it("die Kennung von Velo steht nicht in der Seite", async () => {
+    const b = await start({ jobs: { 1: job() } });
+    await b.create({ url: "https://h.example/a.zip", referrer: PAGE + "#velo-job=" + T });
+    expect(sentPage(b)).toMatchObject({ job: T, page: PAGE });
+  });
+});
+
 describe("VPN fehlt: der Browser lädt nichts selbst", () => {
   const other = { url: "https://a.example/brief.docx", filename: "C:\\Downloads\\brief.docx" };
   for (const firefox of [true, false]) {

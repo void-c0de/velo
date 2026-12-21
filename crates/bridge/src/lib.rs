@@ -45,6 +45,10 @@ pub enum Request {
         /// Genau diese Datei ersetzen. Nur nach einem bestaetigten `Keep`.
         #[serde(default)]
         target: Option<String>,
+        /// Volle Adresse der Seite, auf der der Nutzer geklickt hat. Nur fuer Velo, nie fuer den
+        /// Dateiserver. Fehlt bei privaten Fenstern und aelteren Erweiterungen.
+        #[serde(default)]
+        page: Option<String>,
     },
     /// „Ersetzen“ im Browser: alte Datei schuetzen, bevor er seinen Download abbricht und sie
     /// dabei loescht. `ok` heisst: Dort lag eine Datei, sie ist in Sicherheit.

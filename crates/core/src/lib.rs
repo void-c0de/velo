@@ -1595,10 +1595,20 @@ impl Manager {
         Ok(())
     }
 
-    /// Webseite, ueber die ein Download aus dem Browser kam. Ein fertiger Direktlink von dort
+    /// Webseite, die Velo fuer einen Download selbst im Browser geoeffnet hat. Ein fertiger Direktlink von dort
     /// laeuft ab, „Neu laden“ geht deshalb wieder ueber diese Seite.
     pub fn set_page(&self, id: i64, page: &str) -> Result<()> {
         Ok(self.inner.store.lock().unwrap().set_page(id, page)?)
+    }
+
+    /// Webseite, auf der der Nutzer den Download selbst angeklickt hat. Dort koennen viele andere
+    /// stehen, deshalb klickt Velo dort nie selbst, und „Neu laden“ laedt weiter direkt.
+    pub fn set_click_page(&self, id: i64, page: &str) -> Result<()> {
+        Ok(self.inner.store.lock().unwrap().set_click_page(id, page)?)
+    }
+
+    pub fn click_page(&self, id: i64) -> Result<Option<String>> {
+        Ok(self.inner.store.lock().unwrap().click_page(id)?)
     }
 
     /// Seite, die „Neu laden“ im Browser oeffnen muss: die gemerkte, oder die Adresse selbst, wenn

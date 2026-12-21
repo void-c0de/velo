@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULTS, browserId, isNewer, cookieHeader, cookieQuery, dirOf, fileNameOf, grabHeaders, isFileResponse, isOwnDownload, isPrivateHost, isRealLink, jobToken, matchJob, matchLocal, mayGiveBack, menuAction, menuTitle, opensAsDownload, plainName, refererFor, responseName, shouldTakeOver, siteOf, uniqueUrls, vpnAfter } from "./lib.js";
+import { DEFAULTS, browserId, isNewer, cookieHeader, cookieQuery, dirOf, fileNameOf, grabHeaders, isFileResponse, isOwnDownload, isPrivateHost, isRealLink, jobToken, matchJob, matchLocal, mayGiveBack, menuAction, menuTitle, opensAsDownload, originPage, plainName, refererFor, responseName, shouldTakeOver, siteOf, uniqueUrls, vpnAfter } from "./lib.js";
 
 const item = (o) => ({ url: "https://cdn.example.com/a.zip", finalUrl: "", filename: "", mime: "", totalBytes: 0, byExtensionId: undefined, ...o });
 
@@ -292,6 +292,36 @@ describe("refererFor: wie der Browser selbst", () => {
     expect(refererFor("http://a.example/x", "https://b.example/")).toBe("http://a.example/");
     expect(refererFor("https://nutzer:geheim@a.example/x", "https://a.example/y")).toBe("https://a.example/x");
     for (const p of ["", null, undefined, "about:blank", "file:///c:/x"]) expect(refererFor(p, "https://a.example/"), String(p)).toBe(null);
+  });
+});
+
+describe("originPage: Seite, auf der der Nutzer geklickt hat", () => {
+  const file = { url: "https://cdn.example/a.zip" };
+  const tab = (url, o) => ({ url, ...o });
+  it("nimmt die volle Adresse, notfalls die des Tabs", () => {
+    const full = "https://forum.example/thema?id=7#beitrag-3";
+    expect(originPage({ ...file, referrer: full }, tab("https://anders.example/x"))).toBe(full);
+    // Chromium kuerzt den Referer auf die Herkunft
+    expect(originPage({ ...file, referrer: "https://forum.example/" }, tab(full))).toBe(full);
+    expect(originPage(file, tab(full))).toBe(full);
+    expect(originPage({ ...file, referrer: "https://forum.example/" }, null)).toBe("https://forum.example/");
+    expect(originPage({ ...file, referrer: "https://forum.example/" }, tab("about:blank"))).toBe("https://forum.example/");
+    expect(originPage(file, null)).toBe(null);
+  });
+  it("nur http und https, ohne Zugangsdaten und ohne Kennung", () => {
+    const token = "velo-job=0123456789abcdef0123456789abcdef";
+    expect(originPage({ ...file, referrer: "https://nutzer:geheim@a.example/x" })).toBe("https://a.example/x");
+    expect(originPage({ ...file, referrer: `https://a.example/x#${token}` })).toBe("https://a.example/x");
+    expect(originPage(file, tab(`https://a.example/x#/ordner&${token}`))).toBe("https://a.example/x#/ordner");
+    for (const u of ["about:blank", "file:///c:/x.html", "moz-extension://x/y.html", "chrome://newtab/", "", undefined]) expect(originPage({ ...file, referrer: u }, tab(u)), String(u)).toBe(null);
+  });
+  it("die Datei selbst ist keine Seite", () => {
+    expect(originPage(file, tab(file.url))).toBe(null);
+    expect(originPage({ url: "https://a.example/get", finalUrl: file.url }, tab("https://a.example/get#x"))).toBe(null);
+  });
+  it("private Fenster verraten nichts", () => {
+    expect(originPage({ ...file, incognito: true, referrer: "https://a.example/x" }, tab("https://a.example/x"))).toBe(null);
+    expect(originPage({ ...file, referrer: "https://a.example/x" }, tab("https://a.example/x", { incognito: true }))).toBe(null);
   });
 });
 

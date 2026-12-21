@@ -326,7 +326,7 @@ async fn on_bridge(app: tauri::AppHandle, mgr: Manager, pending: Arc<Mutex<Vec<G
             });
             Reply::ok()
         }
-        Request::Download { url, filename, headers, job, dir, target } => {
+        Request::Download { url, filename, headers, job, dir, target, page } => {
             let target = target.map(PathBuf::from).filter(|t| t.is_absolute());
             if let Some(t) = target.clone() {
                 let _ = tauri::async_runtime::spawn_blocking(move || keep::put_back(&t)).await;
@@ -380,9 +380,7 @@ async fn on_bridge(app: tauri::AppHandle, mgr: Manager, pending: Arc<Mutex<Vec<G
                 };
                 match added {
                     Ok((it, how)) => {
-                        if let Some(job) = &found {
-                            let _ = mgr.set_page(it.id, job.url.as_str());
-                        }
+                        let _ = reload::remember_page(&mgr, it.id, found.as_ref(), page.as_deref());
                         let _ = app.emit("velo://added", (&it.filename, how));
                         if ask_again(&app, &it, how) {
                             show_main(&app);

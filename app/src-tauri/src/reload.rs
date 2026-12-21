@@ -61,6 +61,28 @@ pub fn waiting_entry(mgr: &Manager, job: &Job) -> Option<i64> {
     (Url::parse(&page).ok()? == job.url).then_some(id)
 }
 
+/// Merkt sich, woher ein Download aus dem Browser kam. Nur die Seite eines Auftrags darf Velo
+/// spaeter wieder selbst durchklicken, die vom Klick des Nutzers (`page`) steht getrennt davon.
+pub fn remember_page(mgr: &Manager, id: i64, job: Option<&Job>, page: Option<&str>) -> velo_core::Result<()> {
+    match (job, page.and_then(clean_page)) {
+        (Some(job), _) => mgr.set_page(id, job.url.as_str()),
+        (None, Some(page)) => mgr.set_click_page(id, &page),
+        (None, None) => Ok(()),
+    }
+}
+
+/// Nur Webseiten, ohne Zugangsdaten und ohne Kennung eines Auftrags.
+fn clean_page(page: &str) -> Option<String> {
+    let mut url = Url::parse(page).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+    url.set_username("").ok()?;
+    url.set_password(None).ok()?;
+    if let Some(at) = url.fragment().and_then(|f| f.rfind("velo-job=")) {
+        let rest = url.fragment().map(|f| f[..at].trim_end_matches('&').to_string());
+        url.set_fragment(rest.as_deref().filter(|r| !r.is_empty()));
+    }
+    Some(url.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,5 +123,54 @@ mod tests {
         let other = mgr.add(&srv.url("/a"), still()).await.unwrap();
         assert_eq!(other.id, b.id);
         assert_eq!(waiting_entry(&mgr, &job), None);
+    }
+
+    #[tokio::test]
+    async fn seite_des_klicks_laedt_weiter_direkt() {
+        let srv = spawn_pages(vec![Page::file("/a", "a.bin", b"a"), Page::file("/b", "b.bin", b"b")]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = Manager::open(&dir.path().join("velo.db"), Settings::new(dir.path().to_path_buf())).unwrap();
+        let a = mgr.add(&srv.url("/a"), AddOptions::default()).await.unwrap();
+        let b = mgr.add(&srv.url("/b"), AddOptions::default()).await.unwrap();
+        let list = "https://forum.example/liste?s=2";
+
+        remember_page(&mgr, a.id, None, Some(list)).unwrap();
+        assert_eq!(mgr.click_page(a.id).unwrap().as_deref(), Some(list));
+        assert_eq!(mgr.browser_page(a.id).unwrap(), None, "Velo darf dort nie selbst klicken");
+
+        // Velo hat die Seite selbst geoeffnet: die des Auftrags zaehlt
+        let mut jobs = crate::browser_jobs::Jobs::default();
+        jobs.add_wish("https://hoster.example/datei", Wish::default(), Instant::now()).unwrap();
+        let url = jobs.next_to_open(Instant::now(), true).unwrap();
+        let token = url.rsplit_once("velo-job=").unwrap().1;
+        assert!(jobs.event(token, "claim", Instant::now()));
+        let job = jobs.finish(token).unwrap();
+        remember_page(&mgr, b.id, Some(&job), Some(list)).unwrap();
+        assert_eq!(mgr.browser_page(b.id).unwrap().as_deref(), Some("https://hoster.example/datei"));
+        assert_eq!(mgr.click_page(b.id).unwrap(), None);
+
+        let (direct, pages) = split(&mgr, &[a.id, b.id]).unwrap();
+        assert_eq!((direct, pages.len(), pages[0].0.id), (vec![a.id], 1, b.id));
+
+        // Ohne Angabe (privates Fenster, aeltere Erweiterung) bleibt die bekannte Seite stehen
+        remember_page(&mgr, a.id, None, None).unwrap();
+        assert_eq!(mgr.click_page(a.id).unwrap().as_deref(), Some(list));
+    }
+
+    #[test]
+    fn nur_saubere_webseiten_werden_gemerkt() {
+        let t = "0123456789abcdef0123456789abcdef";
+        for (page, want) in [
+            ("https://a.example/x?y=1#/datei/2".to_string(), Some("https://a.example/x?y=1#/datei/2")),
+            ("https://nutzer:geheim@a.example/x".into(), Some("https://a.example/x")),
+            (format!("https://a.example/x#velo-job={t}"), Some("https://a.example/x")),
+            (format!("https://a.example/x#/ordner&velo-job={t}"), Some("https://a.example/x#/ordner")),
+            ("file:///C:/x.html".into(), None),
+            ("javascript:alert(1)".into(), None),
+            ("about:blank".into(), None),
+            ("".into(), None),
+        ] {
+            assert_eq!(clean_page(&page).as_deref(), want, "{page}");
+        }
     }
 }

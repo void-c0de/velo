@@ -246,6 +246,12 @@ impl Store {
         if !has_page {
             db.execute_batch("ALTER TABLE downloads ADD COLUMN page TEXT")?;
         }
+        let has_click_page = db
+            .prepare("SELECT 1 FROM pragma_table_info('downloads') WHERE name = 'click_page'")?
+            .exists([])?;
+        if !has_click_page {
+            db.execute_batch("ALTER TABLE downloads ADD COLUMN click_page TEXT")?;
+        }
         // Bisherige Reihenfolge behalten: aelteste zuerst, hinter allen, die schon einen Platz haben
         let last: i64 = db.query_row("SELECT COALESCE(MAX(position), 0) FROM downloads", [], |r| r.get(0))?;
         db.execute("UPDATE downloads SET position = ?1 + id WHERE position IS NULL", [last])?;
@@ -497,7 +503,7 @@ impl Store {
         Ok(())
     }
 
-    /// Webseite, von der ein Download ueber den Browser kam. Dort gibt es einen frischen Link.
+    /// Webseite, die Velo selbst im Browser geoeffnet hat. Dort gibt es einen frischen Link.
     pub fn set_page(&self, id: i64, page: &str) -> Result<()> {
         self.db.execute("UPDATE downloads SET page = ?2 WHERE id = ?1", params![id, page])?;
         Ok(())
@@ -505,6 +511,16 @@ impl Store {
 
     pub fn page(&self, id: i64) -> Result<Option<String>> {
         Ok(self.db.query_row("SELECT page FROM downloads WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten())
+    }
+
+    /// Webseite, auf der der Nutzer selbst geklickt hat. Dort koennen viele Downloads stehen.
+    pub fn set_click_page(&self, id: i64, page: &str) -> Result<()> {
+        self.db.execute("UPDATE downloads SET click_page = ?2 WHERE id = ?1", params![id, page])?;
+        Ok(())
+    }
+
+    pub fn click_page(&self, id: i64) -> Result<Option<String>> {
+        Ok(self.db.query_row("SELECT click_page FROM downloads WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten())
     }
 
     /// Zielpfade aller Eintraege, ohne den Rest zu lesen.
@@ -798,6 +814,44 @@ mod tests {
         s.delete(id).unwrap();
         let again = s.insert(&new(&i, Path::new("C:/a"))).unwrap();
         assert_eq!((again, s.page(again).unwrap()), (id, None));
+    }
+
+    #[test]
+    fn seite_des_klicks_bleibt_getrennt_von_der_des_auftrags() {
+        let s = Store::open_in_memory().unwrap();
+        let i = info();
+        let id = s.insert(&new(&i, Path::new("C:/a"))).unwrap();
+        assert_eq!(s.click_page(id).unwrap(), None);
+        s.set_click_page(id, "https://h.example/liste").unwrap();
+        assert_eq!((s.page(id).unwrap(), s.click_page(id).unwrap().as_deref()), (None, Some("https://h.example/liste")));
+        s.set_page(id, "https://h.example/1").unwrap();
+        assert_eq!(s.click_page(id).unwrap().as_deref(), Some("https://h.example/liste"));
+        assert_eq!(s.click_page(99).unwrap(), None);
+        s.delete(id).unwrap();
+        let again = s.insert(&new(&i, Path::new("C:/a"))).unwrap();
+        assert_eq!((again, s.click_page(again).unwrap()), (id, None));
+    }
+
+    /// Bis 0.5.3 gab es nur Seiten von Auftraegen. Das bleiben sie.
+    #[test]
+    fn alte_datenbank_ohne_seite_des_klicks() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("velo.db");
+        let i = info();
+        let id = {
+            let s = Store::open(&db).unwrap();
+            let id = s.insert(&new(&i, Path::new("C:/a"))).unwrap();
+            s.set_page(id, "https://h.example/1").unwrap();
+            s.db.execute_batch("ALTER TABLE downloads DROP COLUMN click_page").unwrap();
+            id
+        };
+        for _ in 0..2 {
+            let s = Store::open(&db).unwrap();
+            assert_eq!((s.page(id).unwrap().as_deref(), s.click_page(id).unwrap()), (Some("https://h.example/1"), None));
+        }
+        let s = Store::open(&db).unwrap();
+        s.set_click_page(id, "https://h.example/liste").unwrap();
+        assert_eq!(s.click_page(id).unwrap().as_deref(), Some("https://h.example/liste"));
     }
 
     #[test]
