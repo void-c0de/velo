@@ -837,13 +837,20 @@ describe("Reihenfolge ändern", () => {
     await dl.endDrag();
     dl.query = "bin";
     expect(dl.startDrag(1)).toBe(false);
-    dl.query = "";
-    dl.filter = "all";
-    dl.sort = { key: "name", reverse: false };
-    expect(dl.startDrag(1)).toBe(false);
+    expect(dl.toasts).toHaveLength(1);
+    expect(dl.toasts[0].text).toContain("Suche");
+    expect(dl.drag).toBeNull();
+  });
+
+  it("Ziehen bei anderer Sortierung schaltet auf die Warteschlange um", async () => {
+    const { dl } = await load(list());
+    dl.sort = { key: "name", reverse: true };
+    expect(dl.startDrag(1)).toBe(true);
+    expect(dl.sort).toEqual({ key: "queue", reverse: false });
+    expect(dl.drag?.order).toEqual([1, 2, 3, 4]);
     expect(dl.toasts).toHaveLength(1);
     expect(dl.toasts[0].text).toContain("Warteschlange");
-    expect(dl.drag).toBeNull();
+    await dl.endDrag();
   });
 
   it("Laufendes und Fertiges bleibt, wo es ist", async () => {
@@ -852,15 +859,25 @@ describe("Reihenfolge ändern", () => {
     expect(sent()).toEqual([]);
   });
 
-  it("bei anderer Sortierung sagt ein Hinweis, wo man es sieht", async () => {
+  it("bei anderer Sortierung schaltet Verschieben auf die Warteschlange um", async () => {
     const { dl } = await load(list());
     api.handlers.reorder = core;
-    dl.sort = { key: "name", reverse: false };
+    dl.sort = { key: "name", reverse: true };
     await dl.move([4], "top");
     await dl.move([3], "top");
-    expect(ids(dl)).toEqual([1, 2, 3, 4]);
+    expect(dl.sort).toEqual({ key: "queue", reverse: false });
+    expect(ids(dl)).toEqual([3, 4, 1, 2]);
     expect(dl.toasts).toHaveLength(1);
     expect(dl.toasts[0].text).toContain("Warteschlange");
+  });
+
+  it("bleibt nichts zu verschieben, bleibt auch die Sortierung", async () => {
+    const { dl } = await load([item(1, "running"), item(2, "done")]);
+    dl.sort = { key: "name", reverse: false };
+    await dl.move([1, 2], "top");
+    expect(dl.startDrag(1)).toBe(false);
+    expect(dl.sort.key).toBe("name");
+    expect(dl.toasts).toHaveLength(0);
   });
 });
 

@@ -803,6 +803,7 @@ class Downloads {
     const order = queueOrder(this.items);
     const plan = planMove(order, this.visible.map((i) => i.id), ids, to);
     if (!plan) return;
+    this.#toQueue();
     if (this.#current !== null && plan.ids.includes(this.#current)) this.reveal = { id: this.#current };
     await this.#reorder(order, plan);
   }
@@ -815,11 +816,11 @@ class Downloads {
     const movable = new Set(queueOrder(this.items));
     if (!movable.has(id)) return false;
     const hidden = searchWords(this.query).length > 0 || (this.filter !== "all" && this.filter !== "queued");
-    if (this.sort.key !== "queue" || hidden) {
-      const text = tr(hidden ? "Zum Verschieben Suche und Filter aufheben" : "Zum Verschieben nach „Warteschlange“ sortieren");
-      this.#announce("drag", null, () => ({ kind: "info", text }));
+    if (hidden) {
+      this.#announce("drag", null, () => ({ kind: "info", text: tr("Zum Verschieben Suche und Filter aufheben") }));
       return false;
     }
+    this.#toQueue();
     // Ohne `reveal`: Die Liste soll unter der Maus nicht rollen
     if (!this.marked.has(id)) this.#select(pick(id));
     this.drag = { ids: new Set(this.markedItems.map((i) => i.id).filter((i) => movable.has(i))), order: this.visible.map((i) => i.id) };
@@ -836,12 +837,16 @@ class Downloads {
     if (plan) await this.#reorder(order, plan);
   }
 
+  /** Verschieben zeigt die Warteschlange, sonst sähe man nicht, was sich ändert. */
+  #toQueue() {
+    if (this.sort.key === "queue") return;
+    this.sortBy("queue");
+    this.#announce("order", null, () => ({ kind: "info", text: tr("Nach „Warteschlange“ sortiert, damit du die neue Reihenfolge siehst.") }));
+  }
+
   async #reorder(order: number[], plan: Plan) {
     applyMove(order, plan.ids, plan.before).forEach((id, i) => (this.#byId.get(id)!.position = i + 1));
     this.#moveRev++;
-    if (this.sort.key !== "queue") {
-      this.#announce("order", null, () => ({ kind: "info", text: tr("Reihenfolge geändert. Zu sehen mit der Sortierung „Warteschlange“.") }));
-    }
     // Derselbe Block nochmal, bevor der letzte Schritt abging: nur das letzte Ziel zählt
     const last = this.#moves.at(-1);
     if (last && last.ids.join() === plan.ids.join()) last.before = plan.before;

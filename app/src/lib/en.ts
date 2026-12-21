@@ -421,7 +421,6 @@ export const EN: Record<string, string> = {
   "Velo {version} ist verfügbar. Öffne Einstellungen → Updates.": "Velo {version} is available. Open Settings → Updates.",
 
   // Verschieben mit der Maus
-  "Zum Verschieben nach „Warteschlange“ sortieren": "Sort by “Queue” to move downloads",
   "Zum Verschieben Suche und Filter aufheben": "Clear the search and filter to move downloads",
   "{n} Download": "{n} download",
   "{n} Downloads": "{n} downloads",
@@ -503,7 +502,7 @@ export const EN: Record<string, string> = {
   "Pausieren dauert noch …": "Still pausing…",
   "Fortsetzen dauert noch …": "Still resuming…",
   "Eintrag {id}": "Download {id}",
-  "Reihenfolge geändert. Zu sehen mit der Sortierung „Warteschlange“.": "Order changed. Sort by “Queue” to see it.",
+  "Nach „Warteschlange“ sortiert, damit du die neue Reihenfolge siehst.": "Sorted by “Queue” so you can see the new order.",
   "Kopieren hat nicht geklappt": "Could not copy",
   "Schon geladen oder in der Liste: {name}": "Already downloaded or in the list: {name}",
   "Wird fortgesetzt: {name}": "Resuming: {name}",
