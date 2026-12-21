@@ -909,3 +909,19 @@ pub fn run() {
             }
         });
 }
+
+#[cfg(test)]
+mod tests {
+    /// Die Schrift ist immer hell. Folgte das Fenster einem hell eingestellten Windows, waere
+    /// auch das Glas hell und nichts mehr lesbar.
+    #[test]
+    fn jedes_fenster_bleibt_dunkel() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let windows: Vec<tauri::utils::config::WindowConfig> =
+            serde_json::from_value(conf["app"]["windows"].clone()).unwrap();
+        assert!(!windows.is_empty());
+        for w in windows {
+            assert_eq!(w.theme, Some(tauri::Theme::Dark), "{}", w.label);
+        }
+    }
+}
