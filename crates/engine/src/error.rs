@@ -26,6 +26,12 @@ impl std::fmt::Display for Refusal {
     }
 }
 
+impl std::fmt::Display for Crowd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.refusal.fmt(f)
+    }
+}
+
 /// Der Server kann gerade nicht, spaeter aber vielleicht schon.
 pub fn is_busy(status: u16) -> bool {
     matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
@@ -54,7 +60,7 @@ pub enum Error {
     #[error("Server ausgelastet oder Verbindungslimit erreicht (Status {0})")]
     Throttled(Refusal),
     /// Dasselbe, aber andere Downloads von Velo belegen dort Plaetze
-    #[error("Server ausgelastet oder Verbindungslimit erreicht (Status {})", .0.refusal)]
+    #[error("Server ausgelastet oder Verbindungslimit erreicht (Status {0})")]
     Crowded(Crowd),
     /// Ueberlastet oder kurz gestoert (408, 500, 502, 504)
     #[error("Server antwortet mit Status {0}")]
