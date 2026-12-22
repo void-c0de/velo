@@ -29,10 +29,12 @@
   const item = $derived(dl.archiveOffers[0]);
   const active = $derived(!!item && !grabber.open && !dl.settingsOpen);
   const busy = $derived(testing || sending);
+  const waits = $derived.by(() => {
+    const entry = item && dl.items.find((i) => i.id === item.id);
+    return entry && dl.archiveJob(entry);
+  });
   /** Warum die Warteschlange nicht weiterkam */
   const reason = $derived.by(() => {
-    const entry = item && dl.items.find((i) => i.id === item.id);
-    const waits = entry && dl.archiveJob(entry);
     if (waits?.status === "password") return passwordReason(waits.error, saved.length);
     return waits?.status === "problem" && waits.error ? explain(waits.error) : "";
   });
@@ -220,7 +222,7 @@
         <p class="filename">{item.filename}</p>
         {#if reason && !error && !result && !testing}<p class="reason" role="status">{reason}</p>{/if}
         <p>{tr("Velo legt die Dateien neben dem Archiv in einem eigenen Ordner ab.")}</p>
-        <label for="archive-password">{tr("Passwort (optional)")}</label>
+        <label for="archive-password">{tr(waits?.status === "password" ? "Passwort" : "Passwort (optional)")}</label>
         <div class="field">
           <input id="archive-password" type={show ? "text" : "password"} maxlength="4096" bind:value={password} disabled={busy} autocomplete="off" spellcheck="false" />
           <button type="button" class="side" disabled={busy || !password} aria-pressed={show} onclick={() => (show = !show)}>{tr(show ? "Verbergen" : "Anzeigen")}</button>

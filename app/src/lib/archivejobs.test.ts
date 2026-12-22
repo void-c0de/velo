@@ -61,6 +61,9 @@ describe("Archive über der Liste", () => {
     let t = text(html(ArchiveJobs));
     for (const s of ["Archive · 6", "Alle entpacken", "Alle ausblenden", "und 2 weitere", "6.zip", "3.zip", "2.zip", "4.zip"]) expect(t).toContain(s);
     for (const s of ["1.zip", "5.zip"]) expect(t).not.toContain(s);
+    // Auch an die übrigen kommt man heran
+    expect(buttons(html(ArchiveJobs))).toContain("und 2 weitere");
+    expect(html(ArchiveJobs)).toMatch(/<button[^>]*aria-expanded="false"/);
     dl.archiveJobs = [job(2, "offered"), job(3, "running"), job(5, "waiting")];
     t = text(html(ArchiveJobs));
     for (const s of ["Alle entpacken", "Alle ausblenden"]) expect(t).not.toContain(s);
@@ -84,8 +87,10 @@ describe("Archive über der Liste", () => {
     expect(buttons(html(ArchiveDialog))).toEqual(["Anzeigen", "Schließen", "Prüfen", "Entpacken"]);
     dl.archiveJobs = [job(1, "password", { error: "Das Passwort ist falsch oder das Archiv ist beschädigt." })];
     expect(text(html(ArchiveDialog))).toContain("Das Passwort ist falsch oder das Archiv ist beschädigt.");
+    expect(text(html(ArchiveDialog))).not.toContain("optional");
     dl.archiveJobs = [job(1, "problem", { error: "Platte voll" })];
     expect(text(html(ArchiveDialog))).toContain("Platte voll");
+    expect(text(html(ArchiveDialog))).toContain("Passwort (optional)");
     dl.archiveJobs = [];
     expect(text(html(ArchiveDialog))).not.toContain("Platte voll");
   });
