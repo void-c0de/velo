@@ -75,6 +75,29 @@ async fn zu_grosse_warten_und_die_kleine_laedt() {
     }
 }
 
+/// Fuers Entpacken: Was laufende Downloads noch brauchen, ist schon vergeben.
+#[tokio::test(flavor = "multi_thread")]
+async fn sagt_wie_viel_platz_fehlt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (m, _) = open(dir.path(), RESERVE + 100 * MB);
+    assert_eq!(m.lacks_space(dir.path(), 100 * MB), None);
+    assert_eq!(m.lacks_space(dir.path(), 100 * MB + 1), Some(0.1), "die Reserve bleibt frei");
+    assert_eq!(m.lacks_space(dir.path(), 100 * MB + 1_200_000_000), Some(1.2));
+    assert!(m.lacks_space(dir.path(), u64::MAX).is_some(), "kein Ueberlauf");
+
+    let mut cfg = Config::new(40 * MB);
+    cfg.throttle_bps = Some(1000);
+    let srv = spawn(cfg).await;
+    let it = m.add(&srv.url("/file"), start()).await.unwrap();
+    m.fill_slots().await;
+    assert_eq!(m.get(it.id).unwrap().state, State::Running);
+    assert_eq!(m.lacks_space(dir.path(), 50 * MB), None);
+    assert_eq!(m.lacks_space(dir.path(), 90 * MB), Some(0.1));
+    m.pause(it.id).await.unwrap();
+    m.set_free_space(|_| None);
+    assert_eq!(m.lacks_space(dir.path(), u64::MAX), None, "unbekannt");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn andere_laufwerke_laden_weiter_und_der_umzug_dorthin_hilft() {
     let srv = spawn(Config::new(5 * MB)).await;
