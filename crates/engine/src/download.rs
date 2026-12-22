@@ -26,6 +26,8 @@ const BUF: usize = 1 << 20;
 /// So viele 429 in Folge gelten bei einer bewaehrten Verbindung als voruebergehend.
 pub(crate) const TRANSIENT_THROTTLES: u32 = 3;
 const MAX_RETRIES: u32 = 8;
+/// Einen abgelaufenen Link macht Warten nicht wieder gueltig
+const EXPIRED_RETRIES: u32 = 2;
 /// So oft wird bei fremden Kennungen der Inhalt verglichen. Passt er jedes Mal, taugen die ETags
 /// dieses Servers nichts (manche nennen in jeder Antwort einen neuen), nach ebenso vielen
 /// weiteren Vergleichen auch sein Datum nicht.
@@ -333,6 +335,7 @@ impl Engine {
             plan: Mutex::new(plan),
             file: Arc::new(file),
             total,
+            page: probe::is_page(info.content_type.as_deref()),
             ranged,
             min_split: req.min_split,
             read_timeout: self.cfg.lock().unwrap().read_timeout,
@@ -424,6 +427,8 @@ struct Shared {
     plan: Mutex<Plan>,
     file: Arc<File>,
     total: Option<u64>,
+    /// Die Datei ist selbst eine Webseite
+    page: bool,
     ranged: bool,
     min_split: u64,
     read_timeout: Duration,
@@ -780,7 +785,7 @@ async fn worker(sh: Arc<Shared>) -> Result<()> {
                     }
                 }
                 fails += 1;
-                if fails > MAX_RETRIES {
+                if fails > if e.is_expired() { EXPIRED_RETRIES } else { MAX_RETRIES } {
                     return Err(e);
                 }
                 tokio::select! {
@@ -845,7 +850,9 @@ async fn fetch(sh: &Arc<Shared>, job: Job) -> Result<()> {
         let resp = sh.send(rq).await?;
         let (start, total) = content_range(resp.headers());
         let version = Version::from(resp.headers());
+        let kind = resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
         match resp.status().as_u16() {
+            200 if !sh.page && probe::is_page(kind) => return Err(Error::Page),
             206 | 416 if total.is_some() && total != sh.total => return Err(Error::Changed),
             206 if start == Some(job.from) => {}
             200 if if_range.is_some() => {
@@ -941,7 +948,7 @@ async fn run_single(sh: Arc<Shared>) -> Result<()> {
                     return Err(Error::WrongSize);
                 }
                 fails += 1;
-                if fails > MAX_RETRIES {
+                if fails > if e.is_expired() { EXPIRED_RETRIES } else { MAX_RETRIES } {
                     return Err(e);
                 }
                 tokio::select! {
@@ -963,6 +970,9 @@ async fn single_attempt(sh: &Arc<Shared>) -> Result<()> {
     }
     if !resp.status().is_success() {
         return Err(Error::Status(st));
+    }
+    if !sh.page && probe::is_page(resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok())) {
+        return Err(Error::Page);
     }
     if resp.content_length().zip(sh.total).is_some_and(|(now, then)| now != then) {
         return Err(Error::Changed);

@@ -1,0 +1,257 @@
+//! Abgelaufene Links: frischen holen und an derselben Stelle weiterladen.
+
+use std::path::Path;
+use std::sync::atomic::Ordering::SeqCst;
+use std::time::Duration;
+
+use velo_core::{AddOptions, Item, Manager, Settings};
+use velo_store::State;
+use velo_testserver::{Config, TestServer, expected_sha256, expected_sha256_of, sha256_file, spawn};
+
+const MB: u64 = 1 << 20;
+const SIZE: u64 = 8 * MB;
+/// Unterwegs Verlorenes, weit weniger als noch einmal von vorn
+const SLACK: u64 = 2 * MB;
+
+fn open(dir: &Path) -> Manager {
+    let s = Settings { auto_parallel: false, ..Settings::new(dir.to_path_buf()) };
+    Manager::open(&dir.join("velo.db"), s).unwrap()
+}
+
+fn start() -> AddOptions {
+    AddOptions { start: true, ..Default::default() }
+}
+
+/// Jeder Link gilt nur fuer so viele Bytes
+fn befristet(link_bytes: u64) -> Config {
+    Config { link_bytes: Some(link_bytes), throttle_bps: Some(2 * MB), ..Config::new(SIZE) }
+}
+
+fn gesendet(srv: &TestServer) -> u64 {
+    srv.stats.bytes_sent.load(SeqCst)
+}
+
+/// Wartet, bis der Eintrag zur Ruhe kommt. Zwischendurch darf er nie weniger haben als zuvor.
+async fn ende(m: &Manager, id: i64) -> Item {
+    for _ in 0..6000 {
+        m.tick(false);
+        m.fill_slots().await;
+        let it = m.get(id).unwrap();
+        if matches!(it.state, State::Done | State::Failed | State::Paused) {
+            // Der letzte Stand wird nebenher gesichert
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            return m.get(id).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("steht bei {:?}", m.get(id).unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hoster_link_laeuft_ab_und_velo_laedt_nur_den_rest() {
+    for expired in [403, 410, 200] {
+        let srv = spawn(Config { expired, ..befristet(SIZE * 5 / 8) }).await;
+        let dir = tempfile::tempdir().unwrap();
+        let m = open(dir.path());
+        let id = m.add(&srv.url("/hoster"), start()).await.unwrap().id;
+        let it = ende(&m, id).await;
+        assert_eq!((it.state, it.error), (State::Done, None), "{expired}");
+        assert_eq!(sha256_file(Path::new(&it.path)), expected_sha256(SIZE), "{expired}");
+        assert!(gesendet(&srv) < SIZE + SLACK, "{expired}: von vorn geladen, {} Bytes", gesendet(&srv));
+        assert_eq!(srv.stats.pages.load(SeqCst), 2, "{expired}: einmal neu aufgeloest");
+    }
+}
+
+/// Direktlink, dessen erster Link nach gut der Haelfte ablaeuft
+async fn abgelaufen(merken: impl Fn(&Manager, i64)) -> (TestServer, tempfile::TempDir, Manager, Item) {
+    let srv = spawn(befristet(SIZE * 5 / 8)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    let id = m.add(&srv.url("/file?link=1"), start()).await.unwrap().id;
+    merken(&m, id);
+    let it = ende(&m, id).await;
+    assert_eq!(it.state, State::Paused, "{it:?}");
+    assert!(it.done > SIZE / 3 && it.done < SIZE, "{it:?}");
+    (srv, dir, m, it)
+}
+
+fn vom_browser(m: &Manager, id: i64) {
+    m.set_page(id, "https://hoster.example/datei").unwrap();
+}
+
+fn vom_klick(m: &Manager, id: i64) {
+    m.set_click_page(id, "https://forum.example/liste").unwrap();
+}
+
+fn neue_fassung() -> Config {
+    Config { version: 3, etag: "\"v2\"".into(), last_modified: "Thu, 17 Dec 2026 10:00:00 GMT".into(), ..befristet(MB) }
+}
+
+fn namenlos(version: u8) -> Config {
+    Config { version, etag: String::new(), last_modified: String::new(), ..Config::new(SIZE) }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn frischer_link_aus_dem_browser_liefert_nur_den_rest() {
+    let (srv, _dir, m, it) = abgelaufen(vom_browser).await;
+    assert!(it.error.unwrap().contains("wartet auf einen frischen"));
+    assert_eq!(m.take_stale(), [(it.id, false)]);
+    assert_eq!(m.take_stale(), [], "nur einmal gefragt");
+
+    m.refresh_from(it.id, &srv.url("/file?link=2"), &[]).await.unwrap();
+    let row = ende(&m, it.id).await;
+    assert_eq!((row.state, row.error), (State::Done, None));
+    assert_eq!(sha256_file(Path::new(&row.path)), expected_sha256(SIZE));
+    assert!(gesendet(&srv) < SIZE + SLACK, "von vorn geladen");
+
+    // „Neu laden“ mit frischem Link faengt dagegen bei 0 an
+    let (srv, _dir, m, it) = abgelaufen(vom_browser).await;
+    srv.set(Config::new(SIZE));
+    let before = gesendet(&srv);
+    m.redownload_from(it.id, &srv.url("/file?link=2"), &[]).await.unwrap();
+    assert_eq!(ende(&m, it.id).await.state, State::Done);
+    assert!(gesendet(&srv) - before >= SIZE);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn andere_datei_gleicher_groesse_wird_nie_gemischt() {
+    for falsch in [neue_fassung(), Config { throttle_bps: None, ..namenlos(5) }] {
+        let (srv, _dir, m, it) = abgelaufen(vom_browser).await;
+        m.take_stale();
+        srv.set(Config { link_bytes: Some(4 * MB), ..falsch });
+        let e = m.refresh_from(it.id, &srv.url("/file?link=2"), &[]).await.unwrap_err();
+        assert!(e.to_string().contains("passt nicht sicher"), "{e}");
+        let row = m.get(it.id).unwrap();
+        assert_eq!((row.state, row.done, row.url), (State::Failed, it.done, it.url), "Stand oder Adresse verloren");
+        assert_eq!(row.error, Some(e.to_string()));
+
+        // Noch einmal: wieder ueber den Browser, und der richtige Link macht weiter
+        m.resume(it.id).await.unwrap();
+        let row = ende(&m, it.id).await;
+        assert_eq!((row.state, row.done), (State::Paused, it.done));
+        assert_eq!(m.take_stale(), [(it.id, false)]);
+        srv.set(Config::new(SIZE));
+        m.refresh_from(it.id, &srv.url("/file?link=3"), &[]).await.unwrap();
+        assert_eq!(ende(&m, it.id).await.state, State::Done);
+        assert_eq!(sha256_file(Path::new(&it.path)), expected_sha256(SIZE));
+    }
+}
+
+/// Auch wenn Velo die Hoster-Seite selbst neu aufloest.
+#[tokio::test(flavor = "multi_thread")]
+async fn andere_datei_hinter_der_hoster_seite_haelt_an() {
+    let srv = spawn(befristet(SIZE)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    let id = m.add(&srv.url("/hoster"), start()).await.unwrap().id;
+    while m.tick(false).iter().all(|t| t.done < SIZE / 3) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    srv.set(neue_fassung());
+    // Laufende Antworten zu Ende, die naechste Anfrage ist abgelaufen
+    m.pause(id).await.unwrap();
+    let stand = m.get(id).unwrap().done;
+    srv.set(Config { probe_only: true, ..befristet(SIZE) });
+    m.resume(id).await.unwrap();
+    while m.get(id).unwrap().state != State::Running {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    srv.set(neue_fassung());
+    let row = ende(&m, id).await;
+    assert_eq!((row.state, row.done), (State::Failed, stand), "{row:?}");
+    assert!(std::fs::metadata(velo_engine::part_path(Path::new(&row.path))).is_ok());
+    // „Neu laden“ nimmt die neue Datei
+    srv.set(Config { link_bytes: None, throttle_bps: None, ..neue_fassung() });
+    m.redownload_items(&[id]).await.unwrap();
+    assert_eq!(ende(&m, id).await.state, State::Done);
+    assert_eq!(sha256_file(Path::new(&row.path)), expected_sha256_of(SIZE, 3));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn keine_endlosschleife_wenn_frische_links_nichts_bringen() {
+    let tot = || Config { probe_only: true, ..Config::new(SIZE) };
+    let srv = spawn(tot()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    let id = m.add(&srv.url("/hoster"), start()).await.unwrap().id;
+    let row = ende(&m, id).await;
+    assert_eq!((row.state, row.error.as_deref()), (State::Failed, Some("Server antwortet mit Status 403")));
+    assert_eq!(srv.stats.pages.load(SeqCst), 2);
+    for _ in 0..20 {
+        m.tick(false);
+        m.fill_slots().await;
+    }
+    assert_eq!((m.get(id).unwrap().state, srv.stats.pages.load(SeqCst)), (State::Failed, 2));
+
+    // Ueber den Browser genauso
+    let (srv, _dir, m, it) = abgelaufen(vom_browser).await;
+    m.take_stale();
+    srv.set(tot());
+    m.refresh_from(it.id, &srv.url("/file?link=2"), &[]).await.unwrap();
+    let row = ende(&m, it.id).await;
+    assert_eq!((row.state, row.done), (State::Failed, it.done), "{row:?}");
+    assert_eq!(m.take_stale(), []);
+    // Der Nutzer versucht es selbst noch einmal: wieder genau eine Nachfrage
+    m.resume(it.id).await.unwrap();
+    assert_eq!(ende(&m, it.id).await.state, State::Paused);
+    assert_eq!(m.take_stale(), [(it.id, false)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn selbst_angeklickter_download_wartet_auf_den_naechsten_klick() {
+    let (srv, _dir, m, it) = abgelaufen(vom_klick).await;
+    assert!(it.error.unwrap().contains("klickst du den Download noch einmal an"));
+    assert_eq!(m.take_stale(), [], "Velo klickt dort nie selbst");
+    assert_eq!(m.page_to_click(it.id).unwrap().as_deref(), Some("https://forum.example/liste"));
+
+    // Andere Dateien derselben Seite
+    let fremd = |c: Config| async move {
+        let srv = spawn(c).await;
+        (srv.url("/file?link=9"), srv)
+    };
+    let gross = fremd(Config::new(SIZE + 1)).await;
+    let inhalt = fremd(namenlos(7)).await;
+    for (url, _srv) in [&gross, &inhalt] {
+        assert!(m.refresh_any(&[it.id], url, &[], Some("file")).await.unwrap().is_none(), "{url}");
+        let row = m.get(it.id).unwrap();
+        assert_eq!((row.state, row.done, &row.url), (State::Paused, it.done, &it.url));
+    }
+
+    let same = m.refresh_any(&[it.id], &srv.url("/file?link=2"), &[], Some("anders.bin")).await.unwrap();
+    assert_eq!(same.unwrap().id, it.id);
+    assert_eq!(ende(&m, it.id).await.state, State::Done);
+    assert_eq!(sha256_file(Path::new(&it.path)), expected_sha256(SIZE));
+    assert!(gesendet(&srv) < SIZE + SLACK, "von vorn geladen");
+}
+
+/// Nach einem Neustart geht fuer das, was von selbst weiterlaeuft, kein Tab auf.
+#[tokio::test(flavor = "multi_thread")]
+async fn nach_dem_neustart_fragt_velo_erst_nach() {
+    let srv = spawn(befristet(SIZE)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let id = {
+        let m = open(dir.path());
+        let id = m.add(&srv.url("/file?link=1"), start()).await.unwrap().id;
+        vom_browser(&m, id);
+        while m.tick(false).iter().all(|t| t.done < SIZE / 3) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        m.checkpoint_all().await;
+        id
+    };
+    srv.set(befristet(1));
+    let m = open(dir.path());
+    let it = ende(&m, id).await;
+    assert!(it.state == State::Paused && it.done > 0, "{it:?}");
+    assert_eq!(m.take_stale(), [(id, true)]);
+
+    // Kommt nichts mehr aus dem Browser, sagt der Eintrag, wie es weitergeht
+    m.browser_gave_up(&[id]).unwrap();
+    assert_eq!(m.get(id).unwrap().error, it.error);
+    m.browser_gave_up(&[]).unwrap();
+    assert!(m.get(id).unwrap().error.unwrap().contains("Fortsetzen"));
+
+    m.resume(id).await.unwrap();
+    assert_eq!(ende(&m, id).await.state, State::Paused);
+    assert_eq!(m.take_stale(), [(id, false)]);
+}

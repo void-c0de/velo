@@ -6,6 +6,9 @@ pub enum Error {
     Http(#[from] reqwest::Error),
     #[error("Server antwortet mit Status {0}")]
     Status(u16),
+    /// Meist ist der Link abgelaufen
+    #[error("Der Server liefert eine Webseite statt der Datei.")]
+    Page,
     #[error("Server ausgelastet oder Verbindungslimit erreicht (Status {0})")]
     Throttled(u16),
     #[error("Dateifehler: {0}")]
@@ -44,6 +47,11 @@ impl Error {
     /// Server signalisiert „zu viele Verbindungen“.
     pub fn is_throttle(&self) -> bool {
         matches!(self, Error::Throttled(_))
+    }
+
+    /// So antworten Server auf einen abgelaufenen Link.
+    pub fn is_expired(&self) -> bool {
+        matches!(self, Error::Status(401 | 403 | 404 | 410) | Error::Page)
     }
 
     /// Kein Platz mehr auf dem Ziellaufwerk. Erneute Versuche helfen erst, wenn wieder Platz ist.

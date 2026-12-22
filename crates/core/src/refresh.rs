@@ -1,0 +1,335 @@
+//! Abgelaufene Links: Der Download holt einen frischen und laedt an derselben Stelle weiter.
+//!
+//! - Adresse einer Hoster-Seite: Velo loest sie von selbst neu auf.
+//! - Seite, die Velo selbst geoeffnet hatte: Der Browser holt den Link noch einmal (`take_stale`).
+//! - Seite, auf der der Nutzer geklickt hat: Dort klickt nur er. Der Download haelt so lange an.
+//!
+//! Erst wenn feststeht, dass der frische Link zum Geladenen gehoert, ersetzt er den alten.
+
+use std::collections::{HashMap, HashSet};
+
+use velo_engine::Download;
+use velo_store::{DownloadRow, State};
+
+use crate::later::End;
+use crate::{Error, Item, Located, Manager, Result, has_data, swapped, unix_seconds};
+
+const WAITS: &str = "Der Link ist abgelaufen. Velo wartet auf einen frischen aus dem Browser.";
+const GAVE_UP: &str = "Der Link ist abgelaufen. Mit „Fortsetzen“ holt Velo über den Browser einen frischen.";
+const CLICK: &str =
+    "Der Link ist abgelaufen. Mit „Fortsetzen“ öffnet Velo die Seite, dort klickst du den Download noch einmal an.";
+
+/// So oft von selbst, auch wenn jedes Mal etwas dazukommt
+const MAX_REFRESH: u32 = 100;
+
+/// Gegen Endlosschleifen: Der naechste frische Link muss mehr gebracht haben als der letzte.
+#[derive(Default)]
+struct Tries {
+    count: u32,
+    /// Geladene Bytes beim letzten Mal
+    done: u64,
+}
+
+pub(crate) struct Refresh {
+    tries: HashMap<i64, Tries>,
+    /// Nur weiterladen, nie von vorn: Passt der Link nicht zum Geladenen, haelt der Download an
+    strict: HashSet<i64>,
+    /// Aus der letzten Sitzung von selbst weitergelaufen. Dafuer geht kein Tab auf.
+    carried: HashSet<i64>,
+    /// Brauchen den Browser: Nummer, und ob das bis zur Nachfrage warten soll
+    stale: Vec<(i64, bool)>,
+}
+
+impl Refresh {
+    pub fn new(carried: HashSet<i64>) -> Self {
+        Self { tries: HashMap::new(), strict: HashSet::new(), carried, stale: Vec::new() }
+    }
+
+    pub fn is_strict(&self, id: i64) -> bool {
+        self.strict.contains(&id)
+    }
+
+    pub fn forget(&mut self, gone: impl Fn(i64) -> bool) {
+        self.tries.retain(|&id, _| !gone(id));
+        self.strict.retain(|&id| !gone(id));
+        self.carried.retain(|&id| !gone(id));
+        self.stale.retain(|&(id, _)| !gone(id));
+    }
+
+    /// `resumable`: Ohne Fortsetzen bringt ein frischer Link nie mehr als der letzte.
+    fn again(&mut self, id: i64, done: u64, resumable: bool) -> bool {
+        let t = self.tries.entry(id).or_default();
+        let ok = t.count == 0 || resumable && done > t.done && t.count < MAX_REFRESH;
+        if ok {
+            *t = Tries { count: t.count + 1, done };
+        }
+        ok
+    }
+}
+
+impl Manager {
+    /// Der Nutzer will, dass es weitergeht: Die Versuche zaehlen neu.
+    pub(crate) fn wake(&self, row: &DownloadRow) {
+        let mut r = self.inner.refresh.lock().unwrap();
+        r.tries.remove(&row.id);
+        r.carried.remove(&row.id);
+        if row.error.as_deref().is_some_and(|e| [WAITS, GAVE_UP, CLICK].contains(&e)) {
+            r.strict.insert(row.id);
+        }
+    }
+
+    /// Wie es weitergeht. `None`: Der Fehler gilt.
+    fn after_expiry(&self, id: i64, done: u64, resumable: bool, running: bool, quiet: bool) -> Option<(State, Option<&'static str>)> {
+        let (page, click, url) = {
+            let st = self.inner.store.lock().unwrap();
+            (st.page(id).ok()?, st.click_page(id).ok()?, st.get(id).ok()?.url)
+        };
+        let mut r = self.inner.refresh.lock().unwrap();
+        let next = if page.is_some() {
+            r.again(id, done, resumable).then(|| {
+                r.stale.push((id, quiet));
+                (State::Paused, Some(WAITS))
+            })
+        } else if running && r.again(id, done, resumable) {
+            Some((State::Queued, None))
+        } else {
+            click.map(|_| (State::Paused, Some(CLICK)))
+        }?;
+        r.strict.insert(id);
+        drop(r);
+        self.remembered(&url, true);
+        Some(next)
+    }
+
+    /// Mitten im Laden. Aufrufer halten `running`.
+    pub(crate) fn expired_while_loading(&self, id: i64, done: u64, dl: &Download) -> Option<(State, Option<&'static str>)> {
+        let quiet = {
+            let mut r = self.inner.refresh.lock().unwrap();
+            if dl.progress_with(false).received > 0 {
+                r.carried.remove(&id);
+            }
+            r.carried.contains(&id)
+        };
+        self.after_expiry(id, done, dl.checkpoint_parts().is_some(), true, quiet)
+    }
+
+    /// Schon beim Start abgelaufen. Hier war die Adresse gerade erst neu aufgeloest.
+    pub(crate) fn expired_at_start(&self, row: &DownloadRow, e: &Error) -> Option<End> {
+        // Eine Webseite statt der Datei meldet `locate` als Fall fuer den Browser
+        if !matches!(e, Error::Browser { .. }) && !matches!(e, Error::Engine(e) if e.is_expired()) {
+            return None;
+        }
+        let quiet = self.inner.refresh.lock().unwrap().carried.contains(&row.id);
+        let (state, error) = self.after_expiry(row.id, row.done_bytes, true, false, quiet)?;
+        self.inner.anew.lock().unwrap().remove(&row.id);
+        Some(End::new(row.id, state, error))
+    }
+
+    /// Eintraege, deren Seite der Browser noch einmal oeffnen soll. `true`: erst auf Nachfrage,
+    /// nach einem Neustart gehen von selbst keine Tabs auf.
+    pub fn take_stale(&self) -> Vec<(i64, bool)> {
+        std::mem::take(&mut self.inner.refresh.lock().unwrap().stale)
+    }
+
+    pub fn has_stale(&self) -> bool {
+        !self.inner.refresh.lock().unwrap().stale.is_empty()
+    }
+
+    /// Fuer diese Eintraege kommt aus dem Browser nichts mehr (`asked`: hier laeuft noch etwas).
+    pub fn browser_gave_up(&self, asked: &[i64]) -> Result<()> {
+        let st = self.inner.store.lock().unwrap();
+        for row in st.list()? {
+            let waits = row.state == State::Paused && row.error.as_deref() == Some(WAITS) && !asked.contains(&row.id);
+            // Erst jetzt nachsehen: Der Vermerk entsteht vor dem Zustand
+            if waits && !self.inner.refresh.lock().unwrap().stale.iter().any(|(id, _)| *id == row.id) {
+                st.set_state(row.id, State::Paused, Some(GAVE_UP))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Seite, auf der der Nutzer den Download noch einmal anklicken muss, damit es weitergeht.
+    pub fn page_to_click(&self, id: i64) -> Result<Option<String>> {
+        let st = self.inner.store.lock().unwrap();
+        let row = st.get(id)?;
+        let waits = row.state == State::Paused && row.error.as_deref() == Some(CLICK);
+        Ok(if waits { st.click_page(id)? } else { None })
+    }
+
+    /// Frische Adresse aus dem Browser: weiter an derselben Stelle. Passt sie nicht, haelt der
+    /// Eintrag mit einer Meldung an und behaelt Adresse und Stand.
+    pub async fn refresh_from(&self, id: i64, url: &str, headers: &[(String, String)]) -> Result<Item> {
+        self.net_guard()?;
+        let row = self.inner.store.lock().unwrap().get(id)?;
+        let fits = match self.locate(url, headers, false).await {
+            Ok(l) => self.fits(&row, &l).await,
+            Err(e) => Err(e),
+        };
+        match fits {
+            Ok(()) => self.adopt(&row, url, headers).await,
+            Err(e) => {
+                if matches!(e, Error::OtherSize { .. } | Error::OtherPart { .. } | Error::NotSame) {
+                    let st = self.inner.store.lock().unwrap();
+                    if st.get(id)?.state == State::Paused {
+                        st.set_state(id, State::Failed, Some(&e.to_string()))?;
+                    }
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Zu welchem dieser Eintraege gehoert der Download, den der Nutzer angeklickt hat? Der laedt
+    /// damit weiter. `None`: zu keinem oder nicht eindeutig, dann aendert sich nichts.
+    pub async fn refresh_any(&self, ids: &[i64], url: &str, headers: &[(String, String)], name: Option<&str>) -> Result<Option<Item>> {
+        self.net_guard()?;
+        let mut rows = self.inner.store.lock().unwrap().list()?;
+        rows.retain(|r| ids.contains(&r.id));
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let l = self.locate(url, headers, false).await?;
+        let names = [name, l.filename.as_deref(), Some(&l.info.filename)];
+        let Some(row) = pick(&rows, &names.into_iter().flatten().collect::<Vec<_>>(), l.info.size) else { return Ok(None) };
+        match self.fits(row, &l).await {
+            Ok(()) => self.adopt(row, url, headers).await.map(Some),
+            Err(Error::OtherSize { .. } | Error::OtherPart { .. } | Error::NotSame) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Fehler, wenn der Link nicht sicher zum Geladenen gehoert.
+    async fn fits(&self, row: &DownloadRow, l: &Located) -> Result<()> {
+        let cp = self.inner.store.lock().unwrap().load_checkpoint(row.id)?;
+        let cp = cp.filter(|_| row.done_bytes > 0 && has_data(&row.path, row.info.size));
+        swapped(row, &l.info, l.filename.as_deref(), cp.is_some())?;
+        let Some(rest) = cp else { return Ok(()) };
+        let headers = self.download_headers(&l.info.final_url, &l.headers);
+        if self.inner.engine.same_file(&l.info, &row.info, &headers, &row.path, &rest).await? { Ok(()) } else { Err(Error::NotSame) }
+    }
+
+    /// Neue Adresse eintragen und einreihen. Wer schon wieder laedt oder fertig ist, braucht sie nicht.
+    async fn adopt(&self, row: &DownloadRow, url: &str, headers: &[(String, String)]) -> Result<Item> {
+        let _queue = self.inner.queue.lock().await;
+        self.not_moving(&[row.id])?;
+        self.save_late()?;
+        {
+            let starting = self.inner.starting.lock().unwrap();
+            let st = self.inner.store.lock().unwrap();
+            let now = st.get(row.id)?;
+            if matches!(now.state, State::Running | State::Done) || starting.contains_key(&row.id) {
+                return Ok(Item::from(&now));
+            }
+            st.batch(|st| {
+                st.set_source(row.id, url, headers)?;
+                st.set_state(row.id, State::Queued, None)
+            })?;
+            self.inner.retries.lock().unwrap().remove(&row.id);
+            let mut r = self.inner.refresh.lock().unwrap();
+            r.carried.remove(&row.id);
+            r.strict.insert(row.id);
+            // Nach einem Neustart unbekannt: Dieser Link zaehlt als erster Versuch
+            r.tries.entry(row.id).or_insert(Tries { count: 1, done: now.done_bytes });
+        }
+        self.launch(unix_seconds());
+        self.get(row.id)
+    }
+}
+
+/// Der eine Eintrag mit diesem Namen, sonst der eine mit genau dieser Groesse. Eine andere Groesse
+/// oder Teilnummer schliesst aus, ein Name ohne bekannte Groesse genuegt.
+fn pick<'a>(rows: &'a [DownloadRow], names: &[&str], size: Option<u64>) -> Option<&'a DownloadRow> {
+    let own = |r: &DownloadRow| [Some(r.info.filename.clone()), r.path.file_name().map(|n| n.to_string_lossy().into_owned())];
+    let has = |r: &DownloadRow, f: &dyn Fn(&str, &str) -> bool| own(r).iter().flatten().any(|a| names.iter().any(|b| f(a, b)));
+    let possible = |r: &&DownloadRow| {
+        r.info.size.zip(size).is_none_or(|(a, b)| a == b) && !has(r, &|a, b| velo_links::other_number(a, b))
+    };
+    let only = |wanted: &dyn Fn(&DownloadRow) -> bool| {
+        let mut all = rows.iter().filter(possible).filter(|r| wanted(r));
+        let first = all.next();
+        (first, all.next().is_some())
+    };
+    match only(&|r| has(r, &|a, b| a.eq_ignore_ascii_case(b))) {
+        (Some(_), true) => None,
+        (Some(r), false) => Some(r),
+        (None, _) => match only(&|r| size.is_some_and(|s| s > 0) && r.info.size == size) {
+            (r, false) => r,
+            _ => None,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use velo_engine::ProbeInfo;
+
+    fn row(id: i64, name: &str, size: Option<u64>) -> DownloadRow {
+        DownloadRow {
+            id,
+            url: String::new(),
+            path: format!("C:/x/{name}").into(),
+            info: ProbeInfo {
+                final_url: String::new(),
+                size,
+                ranges: true,
+                etag: None,
+                last_modified: None,
+                filename: name.into(),
+                content_type: None,
+            },
+            state: State::Paused,
+            done_bytes: 1,
+            connections: 1,
+            limit_bps: 0,
+            category: None,
+            error: None,
+            created_at: 0,
+            finished_at: None,
+            headers: vec![],
+            retry_at: None,
+            scheduled_at: None,
+            pause_at: None,
+            position: id,
+        }
+    }
+
+    #[test]
+    fn zuordnung_ueber_name_oder_groesse_nur_wenn_eindeutig() {
+        let rows = [
+            row(1, "Film.part1.rar", Some(100)),
+            row(2, "Film.part2.rar", Some(100)),
+            row(3, "Bild.zip", Some(50)),
+            row(4, "ohne.bin", None),
+        ];
+        for (name, size, erwartet) in [
+            ("film.PART2.rar", Some(100), Some(2)),
+            ("Bild.zip", Some(50), Some(3)),
+            ("Bild.zip", None, Some(3)),
+            ("Bild.zip", Some(51), None),
+            ("download", Some(50), Some(3)),
+            ("download", Some(100), None),
+            ("Film.part3.rar", Some(100), None),
+            ("ohne.bin", Some(7), Some(4)),
+            ("download", Some(7), None),
+            ("download", None, None),
+            ("download", Some(0), None),
+        ] {
+            assert_eq!(pick(&rows, &[name], size).map(|r| r.id), erwartet, "{name} {size:?}");
+        }
+        let twice = [row(1, "a.zip", Some(5)), row(2, "a.zip", Some(5))];
+        assert!(pick(&twice, &["a.zip"], Some(5)).is_none());
+    }
+
+    #[test]
+    fn nur_solange_jeder_link_etwas_bringt() {
+        let mut r = Refresh::new(HashSet::new());
+        assert!(r.again(1, 0, true) && !r.again(1, 0, true));
+        assert!(r.again(1, 5, true) && !r.again(1, 5, true) && !r.again(1, 4, true));
+        assert!(r.again(2, 5, false) && !r.again(2, 9, false), "ohne Fortsetzen nur einmal");
+        let n = (1..1000).filter(|n| r.again(3, *n, true)).count();
+        assert_eq!(n as u32, MAX_REFRESH);
+        r.forget(|id| id == 1);
+        assert!(r.again(1, 0, true));
+    }
+}

@@ -36,6 +36,13 @@ impl ProbeInfo {
     }
 }
 
+pub(crate) fn is_page(content_type: Option<&str>) -> bool {
+    content_type.is_some_and(|t| {
+        let t = t.to_ascii_lowercase();
+        t.starts_with("text/html") || t.starts_with("application/xhtml")
+    })
+}
+
 /// Fragt Byte 0 an. 206 => Range-Support und Gesamtgroesse aus `Content-Range`.
 pub async fn probe(client: &reqwest::Client, url: &str, headers: &HeaderMap) -> Result<ProbeInfo> {
     url::Url::parse(url).map_err(|e| Error::BadUrl(format!("{url}: {e}")))?;
