@@ -12,7 +12,7 @@ use tauri_plugin_opener::OpenerExt;
 use url::Url;
 use velo_core::{Item, Manager};
 
-use crate::browser_jobs::{Job, Wish, site};
+use crate::browser_jobs::{Job, Status, Wish, site};
 use crate::waiting::{blocking, net_guard};
 use crate::{AppState, Browser, Res, err, logbook, pump_browser};
 
@@ -70,45 +70,123 @@ pub fn ask_browser(mgr: &Manager, jobs: &Browser) -> Res<bool> {
             logbook::error("Browser", e);
         }
     }
+    let dropped = drop_unwanted(mgr, jobs, false)?;
     let asked = jobs.lock().unwrap().entries();
-    Ok(mgr.browser_works_on(&asked).map_err(err)? || !stale.is_empty())
+    Ok(mgr.browser_works_on(&asked).map_err(err)? || dropped || !stale.is_empty())
 }
 
 /// So viele Seiten gehen auf einmal auf
 const MAX_PAGES: usize = 2;
 
-/// Was Velo selbst fortsetzt, und welche Seiten der Nutzer dafuer braucht.
-fn split_click(mgr: &Manager, ids: &[i64]) -> Res<(Vec<i64>, Vec<String>)> {
-    let (mut own, mut pages) = (ids.to_vec(), Vec::new());
+/// Was Velo selbst fortsetzt, welche Seiten der Nutzer dafuer braucht, und wie viele Eintraege
+/// auf weitere Seiten warten.
+fn split_click(mgr: &Manager, ids: &[i64]) -> Res<(Vec<i64>, Vec<String>, usize)> {
+    let (mut own, mut pages, mut more) = (ids.to_vec(), Vec::new(), 0);
     for (it, page) in mgr.to_click().map_err(err)? {
         if ids.contains(&it.id) {
             own.retain(|id| *id != it.id);
-            if !pages.contains(&page) {
+            if pages.contains(&page) {
+                continue;
+            }
+            if pages.len() < MAX_PAGES {
                 pages.push(page);
+            } else {
+                more += 1;
             }
         }
     }
-    pages.truncate(MAX_PAGES);
-    Ok((own, pages))
+    Ok((own, pages, more))
 }
 
-/// „Fortsetzen“: Oeffnet die Seiten der Eintraege, die auf einen Klick des Nutzers warten.
-/// Zurueck kommen die uebrigen.
-pub async fn open_pages(app: &tauri::AppHandle, mgr: &Manager, ids: Vec<i64>) -> Res<Vec<i64>> {
-    let m = mgr.clone();
-    let (own, pages) = blocking(move || split_click(&m, &ids)).await??;
-    if !pages.is_empty() {
-        net_guard(mgr).await?;
-        for page in pages {
-            app.opener().open_url(page, None::<&str>).map_err(|e| {
-                logbook::error("Browser", format!("Seite laesst sich nicht oeffnen: {e}"));
-                "Dieser Link lässt sich nicht im Browser öffnen."
-            })?;
-        }
-        let text = "Klicke den Download auf der geöffneten Seite noch einmal an. Velo lädt dann weiter.";
+/// „Fortsetzen“: Eintraege, die auf einen Klick des Nutzers warten, brauchen ihre Seite.
+/// `now`: startet sofort und verdraengt, sonst stellen sich alle an.
+pub async fn resume(app: &tauri::AppHandle, mgr: &Manager, ids: &[i64], now: bool) -> Res<()> {
+    let open = |page: &str| {
+        app.opener().open_url(page, None::<&str>).map_err(|e| {
+            logbook::error("Browser", format!("Seite laesst sich nicht oeffnen: {e}"));
+            "Dieser Link lässt sich nicht im Browser öffnen.".to_string()
+        })
+    };
+    if let Some(text) = resume_with(mgr, ids, now, open).await? {
         let _ = app.emit("velo://notice", serde_json::json!({ "kind": "info", "text": text }));
     }
-    Ok(own)
+    Ok(())
+}
+
+/// Hinweis fuer den Nutzer, wenn er jetzt klicken muss.
+async fn resume_with(mgr: &Manager, ids: &[i64], now: bool, open: impl Fn(&str) -> Res<()>) -> Res<Option<String>> {
+    let (m, all) = (mgr.clone(), ids.to_vec());
+    let (own, pages, more) = blocking(move || split_click(&m, &all)).await??;
+    // Zuerst: Eine Seite, die nicht aufgeht, haelt die anderen nicht auf
+    match own[..] {
+        [id] if now => mgr.resume(id).await,
+        _ => mgr.resume_items(&own).await,
+    }
+    .map_err(err)?;
+    if pages.is_empty() {
+        return Ok(None);
+    }
+    net_guard(mgr).await?;
+    pages.iter().try_for_each(|p| open(p))?;
+    Ok(Some(match more {
+        0 => "Klicke den Download auf der geöffneten Seite noch einmal an. Velo lädt dann weiter.".into(),
+        n => format!("Klicke die Downloads auf den geöffneten Seiten noch einmal an. Danach noch einmal „Fortsetzen“, es warten weitere ({n})."),
+    }))
+}
+
+/// Verwirft Auftraege abgelaufener Downloads, die es nicht mehr gibt, mit `paused` auch die der
+/// angehaltenen. Ist der Tab schon offen, bleibt der Auftrag: Was von dort kommt, gehoert dazu.
+/// „Neu laden“ hat der Nutzer selbst verlangt. `true`, wenn sich etwas geaendert hat.
+pub fn drop_unwanted(mgr: &Manager, jobs: &Browser, paused: bool) -> Res<bool> {
+    let idle = jobs.lock().unwrap().idle_refreshes();
+    if idle.is_empty() {
+        return Ok(false);
+    }
+    let items = mgr.list().map_err(err)?;
+    let mut changed = false;
+    for job in idle {
+        let halted = |i: &Item| i.state == velo_core::State::Paused && i.error.is_none();
+        let gone = match items.iter().find(|i| Some(i.id) == job.wish.entry) {
+            Some(i) if paused && halted(i) => true,
+            Some(_) => waiting_entry(mgr, &job).is_none(),
+            None => true,
+        };
+        if gone {
+            jobs.lock().unwrap().remove(&job.token);
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+/// Hat der Nutzer selbst geklickt? Dann ist nur vermutet, dass der Download zu diesem abgelaufenen
+/// Eintrag gehoert.
+pub fn is_guess(job: &Job, token: Option<&str>) -> bool {
+    job.wish.go_on && (token != Some(&job.token) || job.status == Status::Manual)
+}
+
+/// Laedt den Eintrag des Auftrags weiter, wenn Name oder Groesse passen. Sonst wartet der Auftrag
+/// weiter, und der Download ist ein ganz normaler neuer.
+pub async fn take_guess(
+    mgr: &Manager,
+    jobs: &Browser,
+    job: Job,
+    url: &str,
+    headers: &[(String, String)],
+    name: Option<&str>,
+    target: Option<&Path>,
+) -> Option<Item> {
+    let id = waiting_entry(mgr, &job)?;
+    let here = target.is_none_or(|t| mgr.get(id).is_ok_and(|it| t == Path::new(&it.path)));
+    let found = if here { mgr.refresh_any(&[id], url, headers, name).await } else { Ok(None) };
+    let found = found.unwrap_or_else(|e| {
+        logbook::info("Browser", format!("Kein frischer Link: {e}"));
+        None
+    });
+    if found.is_none() {
+        jobs.lock().unwrap().put_back(job);
+    }
+    found
 }
 
 /// Der Nutzer hat selbst geklickt: Wartet ein Eintrag von derselben Seite auf genau diese Datei?
@@ -333,8 +411,8 @@ mod tests {
         let (a, b) = (&items[0], &items[1]);
 
         // „Fortsetzen“ oeffnet die Seite einmal, der Rest geht den normalen Weg
-        assert_eq!(split_click(&mgr, &[a.id, b.id, 99]).unwrap(), (vec![99], vec![list.to_string()]));
-        assert_eq!(split_click(&mgr, &[99]).unwrap(), (vec![99], vec![]));
+        assert_eq!(split_click(&mgr, &[a.id, b.id, 99]).unwrap(), (vec![99], vec![list.to_string()], 0));
+        assert_eq!(split_click(&mgr, &[99]).unwrap(), (vec![99], vec![], 0));
         assert!(!ask_browser(&mgr, &Browser::default()).unwrap(), "Velo klickt dort nie selbst");
 
         srv.set(Config::new(8 * MB));
@@ -360,6 +438,137 @@ mod tests {
         assert_eq!(it.id, a.id);
         finished(&mgr, a.id).await;
         assert_eq!(sha256_file(Path::new(&a.path)), expected_sha256(8 * MB));
+    }
+
+    /// Oeffnet die naechste Seite und meldet sie an.
+    fn claim(jobs: &Browser) -> String {
+        let mut j = jobs.lock().unwrap();
+        let url = j.next_to_open(Instant::now(), true).unwrap();
+        let token = url.rsplit_once("velo-job=").unwrap().1.to_string();
+        assert!(j.event(&token, "claim", Instant::now()));
+        token
+    }
+
+    fn count(jobs: &Browser) -> usize {
+        jobs.lock().unwrap().views().len()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn entfernte_und_angehaltene_brauchen_den_browser_nicht_mehr() {
+        let srv = spawn(config(5 * MB)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let names = ["a.bin", "b.bin", "c.bin"];
+        let page = |m: &Manager, id| m.set_page(id, &format!("https://hoster{id}.example/datei")).unwrap();
+        let (mgr, items) = expired(&srv, dir.path(), &names, page).await;
+        let jobs = Browser::default();
+        ask_browser(&mgr, &jobs).unwrap();
+        // „Neu laden“ hat der Nutzer selbst verlangt
+        let wish = Wish { entry: Some(items[0].id), ..Default::default() };
+        jobs.lock().unwrap().add_wish("https://selbst.example/", wish, Instant::now()).unwrap();
+        assert!(!drop_unwanted(&mgr, &jobs, true).unwrap());
+        assert_eq!(count(&jobs), 4);
+
+        // Der Tab ist schon offen: Sein Download gehoert noch zum Auftrag
+        let token = claim(&jobs);
+        for it in &items[..2] {
+            mgr.remove(it.id, true).await.unwrap();
+        }
+        assert!(drop_unwanted(&mgr, &jobs, false).unwrap());
+        assert_eq!(count(&jobs), 3);
+        assert!(jobs.lock().unwrap().event(&token, "stuck", Instant::now()));
+        ask_browser(&mgr, &jobs).unwrap();
+        assert_eq!(count(&jobs), 2, "von selbst kommt dort nichts mehr");
+
+        mgr.pause_all().await.unwrap();
+        assert!(!drop_unwanted(&mgr, &jobs, false).unwrap());
+        assert!(drop_unwanted(&mgr, &jobs, true).unwrap());
+        assert_eq!(count(&jobs), 1);
+    }
+
+    /// Ein Klick ohne Kennung kann eine ganz andere Datei derselben Seite meinen.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn geratene_zuordnung_nimmt_keine_fremde_datei() {
+        let srv = spawn(config(5 * MB)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let page = "https://hoster.example/datei";
+        let (mgr, items) = expired(&srv, dir.path(), &["a.bin"], |m, id| m.set_page(id, page).unwrap()).await;
+        let it = &items[0];
+        let jobs = Browser::default();
+        ask_browser(&mgr, &jobs).unwrap();
+        let token = claim(&jobs);
+        assert!(jobs.lock().unwrap().event(&token, "stuck", Instant::now()));
+        let take = |token: Option<&str>, name| jobs.lock().unwrap().take(token, Some(page), Some(name), Instant::now()).unwrap();
+
+        let other = spawn(Config::new(MB)).await;
+        for token in [None, Some(token.as_str())] {
+            let job = take(token, "b.zip");
+            assert!(is_guess(&job, token));
+            let url = other.url("/file");
+            assert!(take_guess(&mgr, &jobs, job, &url, &[], Some("b.zip"), None).await.is_none());
+            let now = mgr.get(it.id).unwrap();
+            assert_eq!((now.state, now.done, &now.url), (State::Paused, it.done, &it.url));
+            assert_eq!(jobs.lock().unwrap().entries(), [it.id], "der Auftrag wartet weiter");
+        }
+
+        srv.set(Config::new(8 * MB));
+        let url = srv.url("/file?link=neu");
+        let fremd = dir.path().join("fremd.bin");
+        assert!(take_guess(&mgr, &jobs, take(None, "a.bin"), &url, &[], Some("a.bin"), Some(&fremd)).await.is_none());
+        let got = take_guess(&mgr, &jobs, take(None, "a.bin"), &url, &[], Some("a.bin"), None).await.unwrap();
+        assert_eq!((got.id, count(&jobs)), (it.id, 0));
+        finished(&mgr, it.id).await;
+        assert_eq!(sha256_file(Path::new(&it.path)), expected_sha256(8 * MB));
+
+        // Velo hat sich selbst durchgeklickt: Das ist keine Vermutung
+        let wish = Wish { go_on: true, ..Default::default() };
+        jobs.lock().unwrap().add_wish(page, wish, Instant::now()).unwrap();
+        let token = claim(&jobs);
+        assert!(!is_guess(&take(Some(&token), "a.bin"), Some(&token)));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn neu_laden_geht_einem_alten_vermerk_vor() {
+        let srv = spawn(config(5 * MB)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let page = "https://hoster.example/datei";
+        let (mgr, items) = expired(&srv, dir.path(), &["a.bin"], |m, id| m.set_page(id, page).unwrap()).await;
+        assert!(mgr.has_stale());
+        let jobs = Browser::default();
+        to_browser(&mgr, &jobs, &vec![(items[0].clone(), page.into())]).await.unwrap();
+        ask_browser(&mgr, &jobs).unwrap();
+        let token = claim(&jobs);
+        assert!(!jobs.lock().unwrap().finish(&token).unwrap().wish.go_on);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fortsetzen_haelt_die_uebrigen_nicht_auf() {
+        let srv = spawn(config(5 * MB)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let names = ["a.bin", "b.bin", "c.bin"];
+        let page = |m: &Manager, id| m.set_click_page(id, &format!("https://forum{id}.example/")).unwrap();
+        let (mgr, items) = expired(&srv, dir.path(), &names, page).await;
+        srv.set(Config::new(8 * MB));
+        let own = mgr.add(&srv.url("/file"), AddOptions { filename: Some("d.bin".into()), ..Default::default() }).await.unwrap();
+        let mut ids: Vec<i64> = items.iter().map(|i| i.id).collect();
+        ids.push(own.id);
+
+        // Die Seite laesst sich nicht oeffnen, etwa ohne VPN
+        let e = resume_with(&mgr, &ids, false, |_| Err("geht nicht".into())).await.unwrap_err();
+        assert_eq!(e, "geht nicht");
+        finished(&mgr, own.id).await;
+
+        let opened = std::sync::Mutex::new(Vec::new());
+        let open = |p: &str| {
+            opened.lock().unwrap().push(p.to_string());
+            Ok(())
+        };
+        let text = resume_with(&mgr, &ids, false, open).await.unwrap().unwrap();
+        assert_eq!(opened.lock().unwrap().len(), MAX_PAGES);
+        assert!(text.contains("weitere (1)"), "{text}");
+        let text = resume_with(&mgr, &ids[..2], false, open).await.unwrap().unwrap();
+        assert!(!text.contains("weitere"), "{text}");
+        assert_eq!(resume_with(&mgr, &[own.id], true, open).await.unwrap(), None);
+        assert!(items.iter().all(|i| mgr.get(i.id).unwrap().state == State::Paused));
     }
 
     #[test]

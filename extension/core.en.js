@@ -137,6 +137,8 @@ export const CORE_EN = {
   "Der Link ist abgelaufen. Mit „Fortsetzen“ holt Velo über den Browser einen frischen.": "The link has expired. “Resume” makes Velo get a new one through the browser.",
   "Der Link ist abgelaufen. Mit „Fortsetzen“ öffnet Velo die Seite, dort klickst du den Download noch einmal an.": "The link has expired. “Resume” opens the page, where you click the download once more.",
   "Klicke den Download auf der geöffneten Seite noch einmal an. Velo lädt dann weiter.": "Click the download once more on the page that just opened. Velo will then continue.",
+  "Klicke die Downloads auf den geöffneten Seiten noch einmal an. Danach noch einmal „Fortsetzen“, es warten weitere ({n}).": "Click the downloads once more on the pages that just opened. Then press “Resume” again, more are waiting ({n}).",
+  "Der Eintrag ist nicht mehr in der Liste.": "The entry is no longer in the list.",
   "Der frische Link passt nicht sicher zu dem, was schon geladen ist. Es bleibt erhalten, „Neu laden“ beginnt von vorn.": "The new link may not belong to what has already been downloaded. That part is kept. “Download again” starts from the beginning.",
   "Der Server liefert eine Webseite statt der Datei.": "The server returned a web page instead of the file.",
   "Der Hoster liefert eine Webseite statt der Datei.": "The file host returned a web page instead of the file.",

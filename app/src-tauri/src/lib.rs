@@ -337,10 +337,11 @@ async fn on_bridge(app: tauri::AppHandle, mgr: Manager, pending: Arc<Mutex<Vec<G
                 }
                 return Reply::blocked(e);
             }
-            let found = {
+            let mut found = {
                 let referer = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("referer")).map(|(_, v)| v.as_str());
                 browser.lock().unwrap().take(job.as_deref(), referer, filename.as_deref(), Instant::now())
             };
+            let guess = found.take_if(|j| reload::is_guess(j, job.as_deref()));
             let wish = found.as_ref().map(|j| j.wish.clone()).unwrap_or_default();
             let (folder, filename) = (wish.folder, wish.filename.or(filename));
             // „Ersetzen“ im LinkGrabber meint die Datei in Velos Ordner, nicht die im Ordner des Browsers
@@ -349,6 +350,14 @@ async fn on_bridge(app: tauri::AppHandle, mgr: Manager, pending: Arc<Mutex<Vec<G
             let (notice, name) = (app.clone(), filename.clone().unwrap_or_else(|| url.clone()));
             let shown = name.clone();
             let work = async move {
+                if let Some(job) = guess {
+                    let got = reload::take_guess(&mgr, &browser, job, &url, &headers, filename.as_deref(), target.as_deref()).await;
+                    if let Some(it) = got {
+                        pump_browser(&app, &mgr, &browser).await;
+                        let _ = app.emit("velo://added", (&it.filename, velo_core::Added::Resumed));
+                        return Reply { info: Some(it.filename), ..Reply::ok() };
+                    }
+                }
                 pump_browser(&app, &mgr, &browser).await;
                 let m = mgr.clone();
                 let wanted = dir.clone();
@@ -364,6 +373,12 @@ async fn on_bridge(app: tauri::AppHandle, mgr: Manager, pending: Arc<Mutex<Vec<G
                     Ok(found) => found,
                     Err(e) => return Reply::err(e),
                 };
+                if entry.is_none() && wish.go_on {
+                    let e = "Der Eintrag ist nicht mehr in der Liste.";
+                    let text = format!("Nicht geladen: „{name}“. {e}", name = shown);
+                    let _ = app.emit("velo://notice", serde_json::json!({ "kind": "info", "text": text }));
+                    return Reply::ok();
+                }
                 // Vom Nutzer angeklickt: Vielleicht wartet ein abgelaufener Download genau darauf
                 if found.is_none() {
                     match reload::go_on_with(&mgr, &url, &headers, filename.as_deref(), page.as_deref(), target.as_deref()).await {
@@ -390,6 +405,8 @@ async fn on_bridge(app: tauri::AppHandle, mgr: Manager, pending: Arc<Mutex<Vec<G
                 let added = match entry {
                     // Der alte Link war abgelaufen: an derselben Stelle weiter
                     Some(id) if wish.go_on => match mgr.refresh_from(id, &url, &opts.headers).await {
+                        // Inzwischen von Hand angehalten: Der frische Link ist nur gemerkt
+                        Ok(it) if it.state == velo_core::State::Paused => return Reply { info: Some(it.filename), ..Reply::ok() },
                         Ok(it) => Ok((it, velo_core::Added::Resumed)),
                         // Der Eintrag sagt, warum er anhaelt. Der Browser soll die fremde Datei auch nicht laden.
                         Err(e) if e.is_other_file() => {
@@ -443,31 +460,46 @@ async fn schedule_download_pause(s: State<'_, AppState>, id: i64, pause_at: Opti
 }
 
 #[tauri::command]
-async fn pause(s: State<'_, AppState>, id: i64) -> Res<()> {
-    s.mgr.pause(id).await.map_err(err)
+async fn pause(app: tauri::AppHandle, s: State<'_, AppState>, id: i64) -> Res<()> {
+    s.mgr.pause(id).await.map_err(err)?;
+    drop_unwanted(&app, &s, true).await
 }
 
 #[tauri::command]
 async fn resume(app: tauri::AppHandle, s: State<'_, AppState>, id: i64) -> Res<()> {
-    if reload::open_pages(&app, &s.mgr, vec![id]).await?.is_empty() {
-        return Ok(());
+    reload::resume(&app, &s.mgr, &[id], true).await
+}
+
+#[tauri::command]
+async fn remove(app: tauri::AppHandle, s: State<'_, AppState>, id: i64, delete_file: bool) -> Res<()> {
+    s.mgr.remove(id, delete_file).await.map_err(err)?;
+    drop_unwanted(&app, &s, false).await
+}
+
+#[tauri::command]
+async fn clear_list(app: tauri::AppHandle, s: State<'_, AppState>, all: bool, delete_partial: bool) -> Res<usize> {
+    let n = s.mgr.clear(all, delete_partial).await.map_err(err)?;
+    drop_unwanted(&app, &s, false).await?;
+    Ok(n)
+}
+
+#[tauri::command]
+async fn remove_items(app: tauri::AppHandle, s: State<'_, AppState>, ids: Vec<i64>, files: velo_core::FileMode) -> Res<velo_core::Removed> {
+    let removed = s.mgr.remove_items(&ids, files).await.map_err(err)?;
+    drop_unwanted(&app, &s, false).await?;
+    Ok(removed)
+}
+
+/// Fuer Entferntes und (`paused`) Angehaltenes geht kein Tab mehr auf. Die Handlung selbst hat da
+/// schon geklappt, ein Fehler gehoert deshalb nur ins Protokoll.
+async fn drop_unwanted(app: &tauri::AppHandle, s: &AppState, paused: bool) -> Res<()> {
+    let (m, b) = (s.mgr.clone(), s.browser.clone());
+    match blocking(move || reload::drop_unwanted(&m, &b, paused)).await.flatten() {
+        Ok(true) => pump_browser(app, &s.mgr, &s.browser).await,
+        Ok(false) => {}
+        Err(e) => logbook::error("Browser", e),
     }
-    s.mgr.resume(id).await.map_err(err)
-}
-
-#[tauri::command]
-async fn remove(s: State<'_, AppState>, id: i64, delete_file: bool) -> Res<()> {
-    s.mgr.remove(id, delete_file).await.map_err(err)
-}
-
-#[tauri::command]
-async fn clear_list(s: State<'_, AppState>, all: bool, delete_partial: bool) -> Res<usize> {
-    s.mgr.clear(all, delete_partial).await.map_err(err)
-}
-
-#[tauri::command]
-async fn remove_items(s: State<'_, AppState>, ids: Vec<i64>, files: velo_core::FileMode) -> Res<velo_core::Removed> {
-    s.mgr.remove_items(&ids, files).await.map_err(err)
+    Ok(())
 }
 
 #[tauri::command]
@@ -476,14 +508,14 @@ async fn redownload_items(s: State<'_, AppState>, ids: Vec<i64>) -> Res<()> {
 }
 
 #[tauri::command]
-async fn pause_items(s: State<'_, AppState>, ids: Vec<i64>) -> Res<()> {
-    s.mgr.pause_items(&ids).await.map_err(err)
+async fn pause_items(app: tauri::AppHandle, s: State<'_, AppState>, ids: Vec<i64>) -> Res<()> {
+    s.mgr.pause_items(&ids).await.map_err(err)?;
+    drop_unwanted(&app, &s, true).await
 }
 
 #[tauri::command]
 async fn resume_items(app: tauri::AppHandle, s: State<'_, AppState>, ids: Vec<i64>) -> Res<()> {
-    let ids = reload::open_pages(&app, &s.mgr, ids).await?;
-    s.mgr.resume_items(&ids).await.map_err(err)
+    reload::resume(&app, &s.mgr, &ids, false).await
 }
 
 #[tauri::command]
@@ -492,13 +524,17 @@ async fn reorder(s: State<'_, AppState>, ids: Vec<i64>, before: Option<i64>) -> 
 }
 
 #[tauri::command]
-async fn pause_all(s: State<'_, AppState>) -> Res<()> {
-    s.mgr.pause_all().await.map_err(err)
+async fn pause_all(app: tauri::AppHandle, s: State<'_, AppState>) -> Res<()> {
+    s.mgr.pause_all().await.map_err(err)?;
+    drop_unwanted(&app, &s, true).await
 }
 
 #[tauri::command]
-async fn resume_all(s: State<'_, AppState>) -> Res<()> {
-    s.mgr.resume_all().await.map_err(err)
+async fn resume_all(app: tauri::AppHandle, s: State<'_, AppState>) -> Res<()> {
+    let m = s.mgr.clone();
+    let items = blocking(move || m.list().map_err(err)).await??;
+    let ids: Vec<i64> = items.iter().map(|i| i.id).collect();
+    reload::resume(&app, &s.mgr, &ids, false).await
 }
 
 /// Ordnerauswahl von Windows. `None`: abgebrochen.

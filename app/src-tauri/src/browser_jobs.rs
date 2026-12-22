@@ -153,6 +153,19 @@ impl Jobs {
         self.0.iter().filter(|j| j.status != Status::Paused).filter_map(|j| j.wish.entry).collect()
     }
 
+    /// Auftraege abgelaufener Downloads, fuer die gerade kein Tab arbeitet.
+    pub fn idle_refreshes(&self) -> Vec<Job> {
+        let active = |j: &Job| matches!(j.status, Status::Open | Status::Working | Status::Captcha);
+        self.0.iter().filter(|j| j.wish.go_on && !active(j)).cloned().collect()
+    }
+
+    /// Der Download gehoerte doch nicht zu diesem Auftrag: Er bleibt offen, wie er war.
+    pub fn put_back(&mut self, job: Job) {
+        if !self.0.iter().any(|j| j.url == job.url && j.wish.entry == job.wish.entry) {
+            self.0.push(job);
+        }
+    }
+
     /// Naechste Adresse, die jetzt geoeffnet werden soll (mit Kennung).
     /// `online`: false, solange das gewaehlte VPN fehlt. Dann bleibt alles in der Schlange.
     pub fn next_to_open(&mut self, now: Instant, online: bool) -> Option<String> {
