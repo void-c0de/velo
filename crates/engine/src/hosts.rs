@@ -13,6 +13,9 @@ const NEXT_STEP: u32 = 60;
 /// So lange kann ein Server beendete Verbindungen noch mitzaehlen. Lehnt er in dieser Zeit ab,
 /// gilt weiter, was er eben noch annahm.
 const LINGER: Duration = Duration::from_secs(10);
+/// So lange hat ein neuer Download Vorrang, bis er seine erste Antwort hat. Bekommt er sie nicht,
+/// versucht er es noch gut 40 s, und darauf soll sonst niemand warten.
+const PRIORITY: Duration = Duration::from_secs(5);
 
 pub(crate) type SharedHost = Arc<Mutex<Host>>;
 
@@ -42,6 +45,7 @@ struct Entry {
     served: bool,
     /// Nur eine Anfrage, siehe `Member::guest`
     guest: bool,
+    since: Instant,
 }
 
 /// Was vor den blossen Anfragen galt, die gerade laufen
@@ -124,9 +128,9 @@ impl Host {
         self.downloads.iter().any(|d| !d.guest)
     }
 
-    /// Wartet einer davon noch auf die erste Antwort?
+    /// Kam eben erst einer davon dazu und wartet noch auf die erste Antwort?
     pub fn is_connecting(&self) -> bool {
-        self.downloads.iter().any(|d| !d.guest && !d.served)
+        self.downloads.iter().any(|d| !d.guest && !d.served && d.since.elapsed() < PRIORITY)
     }
 
     /// Verbindungen aller Downloads, die der Server gerade angenommen hat
@@ -287,7 +291,7 @@ impl Member {
         }
         let id = h.next_id;
         h.next_id += 1;
-        h.downloads.push(Entry { id, want, accepted: 0, served: false, guest });
+        h.downloads.push(Entry { id, want, accepted: 0, served: false, guest, since: Instant::now() });
         Self { host: host.clone(), id }
     }
 
@@ -342,7 +346,7 @@ mod tests {
     fn host(downloads: &[(usize, usize)]) -> Host {
         let mut h = Host::default();
         for (id, &(want, accepted)) in (0..).zip(downloads) {
-            h.downloads.push(Entry { id, want, accepted: 0, served: false, guest: false });
+            h.downloads.push(Entry { id, want, accepted: 0, served: false, guest: false, since: Instant::now() });
             (0..accepted).for_each(|_| h.accept(id, LONG));
         }
         h

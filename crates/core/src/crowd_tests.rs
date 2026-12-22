@@ -194,3 +194,27 @@ async fn gemeinsame_adresse_haelt_den_freien_server_nicht_auf() {
     task.abort();
     m.pause_all().await.unwrap();
 }
+
+/// Der volle Server sagt einem Download zu und gibt ihm dann doch keine Verbindung. Bis der
+/// aufgibt, vergehen gut 40 s: So lange wartet nicht alles hinter derselben Adresse.
+#[tokio::test(flavor = "multi_thread")]
+async fn zugesagter_download_ohne_verbindung_haelt_die_anderen_nicht_auf() {
+    let mut faults = vec![Fault::Status(503); 1000];
+    faults[0] = Fault::None;
+    let (srv, free) = (spawn(Config { faults, ..Config::new(MB) }).await, spawn(Config::new(64 * KB)).await);
+    let to = |n: usize| match n {
+        0..10 => srv.url(&format!("/file?{n}")).replace("127.0.0.1", "localhost"),
+        _ => free.url(&format!("/file?{n}")).replace("127.0.0.1", "localhost."),
+    };
+    let pages = (0..20).map(|n| Page::html(&format!("/n{n}"), "").status(302).header("location", &to(n))).collect();
+    let links = spawn_pages(pages).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    let ids = waiting(&m, (0..20).map(|n| links.url(&format!("/n{n}")))).await;
+    let task = m.spawn_loop(|_| {});
+    let t = until("der freie Server liefert", 200, || ids[10..].iter().any(|id| started(&m, *id))).await;
+    println!("{t:?}");
+    assert!(t < Duration::from_secs(20), "{t:?}");
+    task.abort();
+    m.pause_all().await.unwrap();
+}

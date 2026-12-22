@@ -363,7 +363,7 @@ impl Engine {
         self.hosts.lock().unwrap().get(host).is_some_and(|h| h.lock().unwrap().refused_at.is_some_and(|t| t.elapsed() < time))
     }
 
-    /// Wartet dort ein Download noch auf seine erste Antwort?
+    /// Kam dort eben erst ein Download dazu und wartet noch auf seine erste Antwort?
     pub fn is_connecting(&self, host: &str) -> bool {
         self.hosts.lock().unwrap().get(host).is_some_and(|h| h.lock().unwrap().is_connecting())
     }
