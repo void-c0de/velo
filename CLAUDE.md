@@ -99,10 +99,10 @@ Neu in 0.3.0: allgemeine Hoster-Erkennung und Downloads über den Browser (Erwei
 Bei „weiter“ hier nachsehen, Erledigtes abhaken. Veröffentlicht wird nur auf Zusage.
 - [ ] **Etappe 1, Zuverlässigkeit:** abgelaufene Links auffrischen und weiterladen, Herkunftsseite merken, bei Limit und überlastetem Server warten, nicht bei einer Verbindung pro Server hängen bleiben, `sparse` nach dem Laden zurücknehmen (ISO), Captcha-Seiten erst bei freiem Platz, festes dunkles Fenster bei hellem Windows, Markierung „aus dem Internet“, getarnte Dateinamen
 - [ ] **Etappe 2, Archive ohne Handarbeit:** Entpacken im Hintergrund mit Warteschlange, automatisch wenn alle Teile da sind, gemerkte Passwörter durchprobieren, danach aufräumen und Ordner öffnen
-- [ ] **Etappe 3:** mehrteilige Archive als eine aufklappbare Zeile
+- [x] **Etappe 3:** mehrteilige Archive als eine aufklappbare Zeile
 - [ ] **Etappe 4:** MCP-Zugang für KI-Assistenten (nur lesen, ab Werk aus)
 
-Danach offen: gesammelte Links im LinkGrabber behalten, weitere Premium-Accounts und DLC-Import, weitere Scheduler-Aktionen (etwa Shutdown), Queue-Regeln, Video-Grabber yt-dlp, Torrent librqbit, Site-Grabber, Clipboard-Monitor. Alle 165 gesammelten Ideen stehen lokal in `dist/Velo-Ideen.md`.
+Danach offen: Update-Reste von Velo im Temp-Ordner (`Velo-*-updater-*`) nach dem Update löschen, gesammelte Links im LinkGrabber behalten, weitere Premium-Accounts und DLC-Import, weitere Scheduler-Aktionen (etwa Shutdown), Queue-Regeln, Video-Grabber yt-dlp, Torrent librqbit, Site-Grabber, Clipboard-Monitor. Alle 165 gesammelten Ideen stehen lokal in `dist/Velo-Ideen.md`.
 
 Click’n’Load läuft auf 127.0.0.1:9666. Velo fragt vor der Online-Prüfung der Links im LinkGrabber. Bei einem fertigen ZIP-, 7z- oder RAR-Download bietet Velo „Entpacken“ und „Überspringen“ an. Ein Passwort kann pro Archiv eingegeben und gemerkt werden (höchstens 20, in der Windows-Anmeldeinformationsverwaltung, `archive_passwords.rs`). Übersprungene Archive lassen sich später im Detailbereich entpacken. Der Installer bringt 7-Zip mit. Für den Entwicklungsbuild kann 7-Zip installiert oder der absolute Pfad per VELO_7ZIP gesetzt werden.
 
