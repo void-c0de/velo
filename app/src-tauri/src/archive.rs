@@ -494,15 +494,18 @@ pub fn unlock(binary: &Path, archive: &Path, passwords: &[String], watch: Watch)
     Err(PASSWORD.into())
 }
 
-/// Besteht das Archiv laut 7-Zip aus genau so vielen Teilen? Der Name allein beweist es nicht: Neben
-/// einer vollstaendigen x.zip kann eine fremde x.z01 liegen, die 7-Zip nie liest.
-pub fn has_volumes(binary: &Path, archive: &Path, password: Option<&str>, count: usize, watch: Watch) -> Result<bool, String> {
+/// Besteht das Archiv laut 7-Zip aus genau so vielen Teilen und sonst nichts? Der Name allein beweist
+/// es nicht: Neben einer vollstaendigen x.zip kann eine fremde x.z01 liegen, die 7-Zip nie liest. Und
+/// haengt etwas hinter dem Archiv, warnt 7-Zip nur hier, das Entpacken gilt trotzdem als gelungen.
+pub fn is_whole(binary: &Path, archive: &Path, password: Option<&str>, count: usize, watch: Watch) -> Result<bool, String> {
     let format = format_of(archive, password)?;
     let done = run(binary, archive, format, "l", &["-slt".into()], password, watch)?;
     let text = String::from_utf8_lossy(&done.stdout);
-    let head = text.lines().take_while(|l| !l.starts_with("----------"));
-    let mut named = head.filter_map(|l| l.strip_prefix("Volumes = ")).map(|n| n.trim().parse() == Ok(count)).peekable();
-    Ok(done.ok && named.peek().is_some() && named.all(|same| same))
+    let head: Vec<&str> = text.lines().take_while(|l| !l.starts_with("----------")).collect();
+    let warned = head.iter().any(|l| l.starts_with("WARNING") || l.starts_with("Tail Size = "));
+    let mut named = head.iter().filter_map(|l| l.strip_prefix("Volumes = ")).map(|n| n.trim().parse() == Ok(count)).peekable();
+    let counted = count == 1 || named.peek().is_some();
+    Ok(done.ok && !warned && counted && named.all(|same| same))
 }
 
 /// Hierhin entpackt Velo dieses Archiv.
@@ -657,7 +660,7 @@ mod tests {
     #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
     fn zaehlt_die_teile_die_wirklich_dazugehoeren() {
         let watch = Watch { cancelled: &IDLE, progress: &|_| {} };
-        let count = |archive: &Path, n| has_volumes(&tool(), archive, Some("Richtig"), n, watch).unwrap();
+        let count = |archive: &Path, n| is_whole(&tool(), archive, Some("Richtig"), n, watch).unwrap();
         let temp = tempfile::tempdir().unwrap();
         let zip = split_zip(temp.path(), b"erste Haelfte, zweite Haelfte");
         assert!(count(&zip, 2) && !count(&zip, 3));
@@ -666,7 +669,7 @@ mod tests {
         assert!(count(&rar, n) && !count(&rar, n + 1));
         // Allein nennt 7-Zip keine Anzahl
         let alone = pack(temp.path(), "y.7z", &["-mhe=on"], &[("b.txt", b"b")]);
-        assert!(!count(&alone, 2));
+        assert!(count(&alone, 1) && !count(&alone, 2));
     }
 
     #[test]

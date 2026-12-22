@@ -90,6 +90,8 @@ struct Job {
     cancelled: Arc<AtomicBool>,
     /// Vom Nutzer abgebrochen, nicht nur angehalten
     dropped: bool,
+    /// Seit dem Start wurde ein Teil fertig, den dieser Lauf vielleicht nicht kannte
+    news: bool,
     /// Eintraege mit den Teilen, solange Velo sie liest
     ids: Vec<i64>,
 }
@@ -187,6 +189,7 @@ impl Inner {
             percent: 0,
             cancelled: Arc::default(),
             dropped: false,
+            news: false,
             ids: Vec::new(),
         });
         self.jobs.last_mut().expect("gerade angelegt")
@@ -317,7 +320,10 @@ impl Queue {
                     j.force = false;
                     continue;
                 }
-                Some(j) if !matches!(j.status, Status::Done { .. }) => continue,
+                Some(j) if !matches!(j.status, Status::Done { .. }) => {
+                    j.news = true;
+                    continue;
+                }
                 _ => {}
             }
             let status = match unpack {
@@ -455,7 +461,7 @@ impl Queue {
                 let mut inner = self.inner.lock().unwrap();
                 let held = inner.held > 0;
                 let j = inner.job(key).filter(|j| !held && j.status == Status::Waiting)?;
-                (j.status, j.percent, j.dropped, j.cancelled) = (Status::Running, 0, false, Arc::default());
+                (j.status, j.percent, j.dropped, j.news, j.cancelled) = (Status::Running, 0, false, false, Arc::default());
                 let (password, cancelled) = (j.password.clone(), j.cancelled.clone());
                 Some(Task { key, item, items, force: j.force, password, remember: j.remember, cancelled })
             });
@@ -503,6 +509,10 @@ impl Queue {
             }
             End::Clean(..) => unreachable!("steht oben"),
             End::Password => Status::Password(j.password.take().map(|_| archive::DOUBT.into())),
+            End::Problem(_) if j.news => {
+                j.force = false;
+                Status::Waiting
+            }
             End::Problem(e) => Status::Problem(e),
             // Angehalten: Das Passwort bleibt fuer den naechsten Versuch im Speicher
             End::Stopped => Status::Waiting,
@@ -679,11 +689,11 @@ impl SevenZip {
         Ok((done, password))
     }
 
-    /// Hat 7-Zip wirklich alle diese Teile gelesen?
+    /// Hat 7-Zip wirklich alle diese Teile gelesen, und zwar bis zum Ende?
     fn read_all(&self, archive: &Path, password: Option<&str>, count: usize, watch: Watch) -> bool {
         let watch = Watch { progress: &|_| {}, ..watch };
-        let ask = |tool: PathBuf| archive::has_volumes(&tool, archive, password, count, watch);
-        count == 1 || (self.tool)().and_then(ask).unwrap_or(false)
+        let ask = |tool: PathBuf| archive::is_whole(&tool, archive, password, count, watch);
+        (self.tool)().and_then(ask).unwrap_or(false)
     }
 }
 
@@ -712,7 +722,7 @@ impl Worker for SevenZip {
             Ok((folder, _)) if self.mgr.settings().after_unpack == FileMode::Keep => End::Done(folder),
             Ok((folder, password)) => {
                 if !self.read_all(&archive, password.as_deref(), all.len(), watch) {
-                    before.doubt = before.doubt.or(Some("7-Zip hat nicht alle Teile gelesen"));
+                    before.doubt = before.doubt.or(Some("7-Zip hat nicht alles gelesen"));
                 }
                 End::Clean(folder, before)
             }
@@ -961,6 +971,27 @@ pub mod tests {
         q.observe(&items, Unpack::Never);
         assert_eq!(kinds(&q), [(1, Kind::Waiting)]);
         assert!(!q.inner.lock().unwrap().jobs[0].force, "gilt nicht fuer den neuen Stand");
+    }
+
+    /// Der letzte Teil wird fertig, waehrend 7-Zip noch an den ersten arbeitet.
+    #[tokio::test]
+    async fn waehrend_des_entpackens_fertiger_teil_setzt_ein_problem_fort() {
+        let q = Queue::default();
+        let first = at(1, Stand::Done, "a.part1.rar");
+        observed(&q, std::slice::from_ref(&first), Unpack::Auto);
+        let all = [first.clone(), at(2, Stand::Done, "a.part2.rar")];
+        let (q1, seen) = (q.clone(), all.clone());
+        let missing = || End::Problem(Some("Ein Teil des Archivs fehlt: „a.part2.rar“".into()));
+        let w = Fake::new(&q, &[first], move |_, _| {
+            q1.observe(&seen, Unpack::Auto);
+            missing()
+        });
+        assert!(q.turn(&w).await);
+        assert_eq!(kinds(&q), [(1, Kind::Waiting)]);
+        // Kam nichts Neues dazu, bleibt es beim Problem
+        assert!(q.turn(&Fake::new(&q, &all, move |_, _| missing())).await);
+        q.observe(&all, Unpack::Auto);
+        assert_eq!(kinds(&q), [(1, Kind::Problem)]);
     }
 
     #[tokio::test]
@@ -1548,6 +1579,31 @@ pub mod tests {
         until(|| kinds(&q)[0].1 != Kind::Cleaning).await;
         assert_eq!((kinds(&q), q.views()[0].note.as_deref()), (vec![(1, Kind::Done)], Some("1 Archivteil blieb liegen.")));
         assert!(path.exists() && m.get(1).is_ok());
+    }
+
+    /// Zwei Archive in einer Datei: 7-Zip entpackt nur das erste und warnt bloss.
+    #[tokio::test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    async fn archiv_mit_angehaengten_daten_bleibt() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, data) in [
+            ("a.7z", &include_bytes!("../tests/fixtures/beispiel.7z")[..]),
+            ("a.zip", include_bytes!("../tests/fixtures/beispiel.zip")),
+        ] {
+            let path = dir.path().join(name);
+            for (times, note) in [(2, Some("1 Archivteil blieb liegen.")), (1, None)] {
+                std::fs::write(&path, data.repeat(times)).unwrap();
+                let m = manager(&[(&path, Stand::Done)]);
+                after(&m, FileMode::Delete).await;
+                let (q, w) = (Queue::default(), seven_zip(&m, || Ok(vec!["Testkennwort".into()]), |_| Ok(())));
+                q.request(&m, 1, None, false, false).unwrap();
+                assert!(q.turn(&w).await);
+                until(|| kinds(&q)[0].1 != Kind::Cleaning).await;
+                assert_eq!((kinds(&q), q.views()[0].note.as_deref()), (vec![(1, Kind::Done)], note), "{name}");
+                assert_eq!(path.exists(), note.is_some());
+                std::fs::remove_dir_all(archive::target(&path).unwrap()).unwrap();
+            }
+        }
     }
 
     /// Ein vollstaendiges ZIP neben einem fremden Rest: Der Name passt, gelesen hat es 7-Zip nie.
