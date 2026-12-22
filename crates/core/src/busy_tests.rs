@@ -239,3 +239,114 @@ async fn absage_als_webseite_wartet_auch() {
         m.remove(it.id, true).await.unwrap();
     }
 }
+
+/// Der Starttermin des Nutzers ersetzt die Wartezeit eines ausgelasteten Servers.
+#[tokio::test(flavor = "multi_thread")]
+async fn starttermin_geht_vor_wartezeit() {
+    let srv = spawn(Config::new(SIZE)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    let it = refused(&m, &srv, refuses(429, Some("86400"))).await;
+    let at = unix_seconds() + 600;
+    // Einen Termin zu loeschen, den es nicht gibt, aendert nichts
+    m.schedule(it.id, None).await.unwrap();
+    let row = m.get(it.id).unwrap();
+    assert_eq!((row.retry_at, row.error.as_deref()), (it.retry_at, Some(TEXT)));
+    m.schedule(it.id, Some(at)).await.unwrap();
+    let row = m.get(it.id).unwrap();
+    assert_eq!((row.state, row.scheduled_at, row.retry_at, row.error), (State::Queued, Some(at), None, None));
+    srv.set(Config::new(SIZE));
+    m.fill_slots_with_clock(|| at + 1).await;
+    until(&m, it.id, |i| i.state == State::Done).await;
+}
+
+/// Fehlt solange das Laufwerk, bleibt der Grund stehen: Sonst liesse sich die Wartezeit nicht mehr ueberspringen.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn fehlendes_laufwerk_loescht_den_grund_nicht() {
+    let srv = spawn(Config::new(SIZE)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    let it = refused(&m, &srv, refuses(429, Some("3600"))).await;
+    let free = ('E'..='Z').rev().find(|c| !Path::new(&format!("{c}:\\")).exists()).unwrap();
+    let away = |n: &str| format!("{free}:\\weg\\{n}");
+    let note = serde_json::json!({ "from": away("a"), "to": away("b"), "kind": "Part", "len": SIZE, "time": 1 }).to_string();
+    let key = format!("umzug:{}", it.id);
+    {
+        let st = m.inner.store.lock().unwrap();
+        let info = st.get(it.id).unwrap().info;
+        st.set_path_and_info(it.id, Path::new(&away("a")), &info).unwrap();
+    }
+    m.set_note(&key, Some(&note)).unwrap();
+    m.inner.away.lock().unwrap().insert(it.id);
+    assert!(m.mend_items(&[it.id]).await.is_err());
+    let row = m.get(it.id).unwrap();
+    assert_eq!((row.error.as_deref(), row.retry_at), (Some(TEXT), it.retry_at));
+    // Ist die Wartezeit um, fehlt nur noch das Laufwerk
+    m.inner.store.lock().unwrap().defer(it.id, unix_seconds() - 1).unwrap();
+    assert!(m.mend_items(&[it.id]).await.is_err());
+    assert_eq!(m.get(it.id).unwrap().error.as_deref(), Some("Das Laufwerk mit der Datei ist nicht erreichbar."));
+}
+
+/// Ohne Teilbereiche beginnt jeder Versuch bei null: Was dabei ankommt, sind keine neuen Daten.
+#[tokio::test(flavor = "multi_thread")]
+async fn ohne_fortsetzen_gibt_velo_trotz_empfangener_daten_auf() {
+    let size = 2 << 20;
+    let slow = Config { throttle_bps: Some(512 * 1024), ranges: false, ..Config::new(size) };
+    let srv = spawn(slow.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    let it = m.add(&srv.url("/file"), AddOptions::default()).await.unwrap();
+    for (busy, state, text) in [(5, State::Queued, TEXT), (MAX_BUSY, State::Failed, STILL_BUSY)] {
+        m.inner.retries.lock().unwrap().insert(it.id, Retry { at: Instant::now(), tries: 0, busy });
+        srv.set(Config { faults: vec![Fault::Drop(300 * 1024)], ..slow.clone() });
+        let before = srv.stats.starts.lock().unwrap().len();
+        {
+            let st = m.inner.store.lock().unwrap();
+            st.undefer(it.id).unwrap();
+            st.set_state(it.id, State::Queued, None).unwrap();
+        }
+        m.fill_slots().await;
+        let t = Instant::now();
+        while srv.stats.starts.lock().unwrap().len() == before {
+            assert!(t.elapsed() < Duration::from_secs(40), "es wird nichts geladen");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        srv.set(Config { faults: vec![Fault::Status(503)], retry_after: Some("3600".into()), ..slow.clone() });
+        let row = until(&m, it.id, |i| i.state != State::Running).await;
+        assert_eq!((row.state, row.error.as_deref()), (state, Some(text)), "{busy}");
+        let counted = m.inner.retries.lock().unwrap().get(&it.id).map(|r| r.busy);
+        assert_eq!(counted, (state == State::Queued).then_some(busy + 1));
+    }
+}
+
+/// Nennt die Schnittstelle eines Hosters zu einem Serverfehler eine Zeit, ist das keine Frist:
+/// Es zaehlt als Versuch, der Abstand waechst, und von Hand geht es sofort weiter.
+#[tokio::test(flavor = "multi_thread")]
+async fn serverfehler_des_hosters_mit_zeitangabe_ist_keine_frist() {
+    let srv = spawn_pages(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    m.override_hoster("https://pixeldrain.com", &srv.url(""));
+    let at = unix_seconds() + 600;
+    let url = "https://pixeldrain.com/u/voll";
+    for status in [408, 500, 502, 504] {
+        let page = |s: &str| vec![Page::json("/api/file/voll/info", "{}").status(status).header("retry-after", s)];
+        srv.set(page("3600"));
+        let it = m.add(url, AddOptions { start: true, scheduled_at: Some(at), ..Default::default() }).await.unwrap();
+        m.schedule(it.id, None).await.unwrap();
+        m.fill_slots().await;
+        let row = m.get(it.id).unwrap();
+        assert_eq!((row.state, row.error.as_deref()), (State::Queued, Some(TEXT)), "{status}");
+        assert!(waits(&row, 3600), "{status}: {row:?}");
+
+        srv.set(page("0"));
+        m.resume(it.id).await.unwrap();
+        m.fill_slots().await;
+        assert!(waits(&m.get(it.id).unwrap(), 0), "{status}: {:?}", m.get(it.id));
+        m.fill_slots_with_clock(|| unix_seconds() + 100).await;
+        let row = m.get(it.id).unwrap();
+        assert!(waits(&row, 30), "{status}: {row:?}");
+        m.remove(it.id, true).await.unwrap();
+    }
+}

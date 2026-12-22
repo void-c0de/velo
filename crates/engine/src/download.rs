@@ -581,6 +581,11 @@ impl Download {
         }
     }
 
+    /// Macht ein neuer Versuch dort weiter, wo dieser endet?
+    pub fn can_resume(&self) -> bool {
+        self.sh.ranged
+    }
+
     /// Fehlende Bereiche, garantiert konsistent mit den Daten auf der Platte.
     /// `None`, wenn der Server kein Fortsetzen erlaubt.
     pub async fn checkpoint(&self) -> Result<Option<Vec<(u64, u64)>>> {

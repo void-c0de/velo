@@ -54,9 +54,9 @@ pub enum Error {
     Unreachable(String),
     #[error("Hoster bittet um eine Wartezeit von {0} s")]
     HosterWait(u64),
-    /// Hoster ausgelastet, ohne Zeitangabe
-    #[error("{0}")]
-    HosterBusy(String),
+    /// Hoster ausgelastet. Eine genannte Zeit (s) ist hier keine Frist.
+    #[error("{reason}")]
+    HosterBusy { reason: String, retry_after: Option<u64> },
     #[error("{0}")]
     Schedule(String),
     /// Wartet, bis Platz ist. `bytes` braucht der Download selbst noch.
@@ -465,7 +465,10 @@ fn hoster_error(e: velo_hosters::Error) -> Error {
     match e {
         velo_hosters::Error::Limited { retry_after: Some(seconds) } => Error::HosterWait(seconds),
         velo_hosters::Error::Captcha => Error::Browser { captcha: true },
-        e if e.is_busy() => Error::HosterBusy(e.to_string()),
+        velo_hosters::Error::Busy { retry_after, .. } => {
+            Error::HosterBusy { reason: e.to_string(), retry_after: Some(retry_after) }
+        }
+        e if e.is_busy() => Error::HosterBusy { reason: e.to_string(), retry_after: None },
         velo_hosters::Error::Network(_) => Error::Unreachable(e.to_string()),
         _ => Error::Hoster(e.to_string()),
     }
@@ -1308,6 +1311,10 @@ impl Manager {
                 return Err(Error::Schedule("Der Download läuft bereits oder ist abgeschlossen.".into()));
             }
             validate_schedule_order(scheduled_at, row.pause_at)?;
+            // Der Termin des Nutzers ersetzt die Wartezeit, solange der Server nur ausgelastet war
+            if scheduled_at.is_some() {
+                skip_busy(&store, &row)?;
+            }
             store.schedule(id, scheduled_at)?;
             if let Some((_, h)) = starting.remove(&id) {
                 h.abort();
@@ -1887,7 +1894,7 @@ impl Manager {
                 self.extra_throttled(running)
             };
             // `auto` nie unter `store` sperren: `measure` sperrt umgekehrt
-            if matches!(e, Error::HosterWait(_) | Error::HosterBusy(_)) {
+            if matches!(e, Error::HosterWait(_) | Error::HosterBusy { .. }) {
                 self.inner.auto.lock().unwrap().throttled(Instant::now());
             }
             let lost = match &e {
@@ -1903,7 +1910,7 @@ impl Manager {
             };
             let busy = match &e {
                 Error::Engine(e) => busy_server(e),
-                Error::HosterBusy(_) => Some(None),
+                Error::HosterBusy { retry_after, .. } => Some(*retry_after),
                 _ => None,
             };
             if lost || busy.is_some() {
@@ -2108,7 +2115,9 @@ impl Manager {
                     let busy = r.as_ref().err().and_then(busy_server);
                     let lost = matches!(r, Err(e) if lost_connection(e));
                     let full = matches!(r, Err(e) if e.is_disk_full());
-                    finished.push((id, out.len(), throttled, busy, all_loaded(&p), lost, p.received > 0, full, unsynced(r)));
+                    // Ohne Fortsetzen faengt der naechste Versuch bei null an: Das Empfangene zaehlt nicht
+                    let progress = p.received > 0 && run.dl.can_resume();
+                    finished.push((id, out.len(), throttled, busy, all_loaded(&p), lost, progress, full, unsynced(r)));
                 }
                 out.push(Tick {
                     id,

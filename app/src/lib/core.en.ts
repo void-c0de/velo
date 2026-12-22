@@ -173,6 +173,7 @@ export const CORE_EN = {
   // Netzwerk und Server
   "Netzwerkfehler: {}": "Network error: {}",
   "Netzwerkfehler: {m}": "Network error: {m}",
+  "Netzwerkfehler: HTTP {status}": "Network error: HTTP {status}",
   "Server antwortet mit Status {0}": "Server responded with status {0}",
   "Server ausgelastet oder Verbindungslimit erreicht (Status {0})": "Server busy or connection limit reached (status {0})",
   "Dateifehler: {0}": "File error: {0}",

@@ -42,6 +42,8 @@ pub enum Error {
     Parse(String),
     Network(String),
     Limited { retry_after: Option<u64> },
+    /// Serverfehler, zu dem der Hoster eine Zeit (s) nennt. Keine Sperre, der Server ist nur ueberlastet.
+    Busy { status: u16, retry_after: u64 },
     Captcha,
     Unsupported,
 }
@@ -52,6 +54,7 @@ impl std::fmt::Display for Error {
             Error::Offline(m) => write!(f, "Datei nicht mehr verfügbar: {m}"),
             Error::Parse(m) => write!(f, "Hoster-Seite nicht verstanden: {m}"),
             Error::Network(m) => write!(f, "Netzwerkfehler: {m}"),
+            Error::Busy { status, .. } => write!(f, "Netzwerkfehler: HTTP {status}"),
             Error::Limited { retry_after: Some(seconds) } => {
                 write!(f, "Hoster bittet um eine Wartezeit von {seconds} s")
             }
@@ -70,7 +73,7 @@ impl Error {
     /// Der Hoster hat geantwortet, kann aber gerade nicht: spaeter noch einmal versuchen
     pub fn is_busy(&self) -> bool {
         match self {
-            Error::Limited { .. } => true,
+            Error::Limited { .. } | Error::Busy { .. } => true,
             Error::Network(m) => {
                 m.strip_prefix("HTTP ").and_then(|s| s.parse().ok()).is_some_and(velo_engine::error::is_busy)
             }
@@ -93,7 +96,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 fn check_limit(response: &Response) -> Result<()> {
     let retry_after = velo_engine::error::retry_after(response.headers());
     if response.status() == StatusCode::TOO_MANY_REQUESTS
-        || (velo_engine::error::is_busy(response.status().as_u16()) && retry_after.is_some())
+        || (response.status() == StatusCode::SERVICE_UNAVAILABLE && retry_after.is_some())
     {
         return Err(Error::Limited { retry_after });
     }
@@ -103,8 +106,13 @@ fn check_limit(response: &Response) -> Result<()> {
 /// Sperre oder Serverfehler. Beides sagt nichts darueber, ob es die Datei gibt.
 fn check_answer(response: &Response) -> Result<()> {
     check_limit(response)?;
-    if response.status().is_server_error() {
-        return Err(Error::Network(format!("HTTP {}", response.status().as_u16())));
+    let status = response.status().as_u16();
+    let busy = velo_engine::error::is_busy(status);
+    if busy && let Some(retry_after) = velo_engine::error::retry_after(response.headers()) {
+        return Err(Error::Busy { status, retry_after });
+    }
+    if busy || response.status().is_server_error() {
+        return Err(Error::Network(format!("HTTP {status}")));
     }
     Ok(())
 }
