@@ -282,7 +282,8 @@ impl Engine {
                 if h.accepted() > 0 {
                     crowd.get_or_insert((name, h.left));
                 }
-                h.can_give() || h.has_guests() || h.just_left()
+                // Nennt der Server selbst eine Zeit, liegt es nicht an eben beendeten Verbindungen
+                h.can_give() || h.has_guests() || refusal.retry_after.is_none() && h.just_left()
             };
             let long = fails >= TRANSIENT_THROTTLES && refusal.retry_after.is_some_and(|s| s > MAX_PAUSE.as_secs());
             if fails > PROBE_RETRIES || long || !room_soon && guest.is_none() {
