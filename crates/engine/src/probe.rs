@@ -43,18 +43,17 @@ pub(crate) fn is_page(content_type: Option<&str>) -> bool {
     })
 }
 
-/// Fragt Byte 0 an. 206 => Range-Support und Gesamtgroesse aus `Content-Range`.
-pub async fn probe(client: &reqwest::Client, url: &str, headers: &HeaderMap) -> Result<ProbeInfo> {
+/// Fragt Byte 0 an.
+pub async fn ask(client: &reqwest::Client, url: &str, headers: &HeaderMap) -> Result<reqwest::Response> {
     url::Url::parse(url).map_err(|e| Error::BadUrl(format!("{url}: {e}")))?;
-    let resp = client
-        .get(url)
-        .headers(headers.clone())
-        .header(header::RANGE, "bytes=0-0")
-        .send()
-        .await?;
+    Ok(client.get(url).headers(headers.clone()).header(header::RANGE, "bytes=0-0").send().await?)
+}
+
+/// Liest die Antwort auf `ask`. 206 => Range-Support und Gesamtgroesse aus `Content-Range`.
+pub fn read(resp: &reqwest::Response) -> Result<ProbeInfo> {
     let st = resp.status().as_u16();
     if !resp.status().is_success() {
-        return Err(Error::refused(&resp));
+        return Err(Error::refused(resp));
     }
     let h = resp.headers();
     let get = |k: header::HeaderName| h.get(k).and_then(|v| v.to_str().ok()).map(str::to_string);

@@ -44,6 +44,9 @@ pub enum Error {
     Page,
     #[error("Server ausgelastet oder Verbindungslimit erreicht (Status {0})")]
     Throttled(Refusal),
+    /// Dasselbe, aber andere Downloads von Velo belegen dort Plaetze
+    #[error("Server ausgelastet oder Verbindungslimit erreicht (Status {0})")]
+    Crowded(Refusal),
     /// Ueberlastet oder kurz gestoert (408, 500, 502, 504)
     #[error("Server antwortet mit Status {0}")]
     Busy(Refusal),
@@ -94,14 +97,19 @@ impl Error {
     /// Absage, nach der ein spaeterer Versuch lohnt
     pub fn refusal(&self) -> Option<Refusal> {
         match self {
-            Error::Throttled(r) | Error::Busy(r) => Some(*r),
+            Error::Throttled(r) | Error::Crowded(r) | Error::Busy(r) => Some(*r),
             _ => None,
         }
     }
 
     /// Server signalisiert „zu viele Verbindungen“.
     pub fn is_throttle(&self) -> bool {
-        matches!(self, Error::Throttled(_))
+        matches!(self, Error::Throttled(_) | Error::Crowded(_))
+    }
+
+    /// Abgelehnt, waehrend Velo selbst Plaetze bei diesem Server belegt.
+    pub fn is_crowded(&self) -> bool {
+        matches!(self, Error::Crowded(_))
     }
 
     /// So antworten Server auf einen abgelaufenen Link.

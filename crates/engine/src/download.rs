@@ -43,6 +43,10 @@ const FLUSH_EVERY: Duration = Duration::from_millis(100);
 const REFILL_EVERY: Duration = Duration::from_millis(500);
 /// So lange wartet eine abgelehnte Verbindung, ob der Server eine andere annimmt.
 const FIRST_ANSWER: Duration = Duration::from_millis(250);
+/// So oft fragt `probe` nach, waehrend andere Downloads Plaetze abgeben, zusammen einige Sekunden.
+const PROBE_RETRIES: u32 = 4;
+/// So lange bleibt der Platz nach so einer Anfrage frei, damit der Download auch starten kann.
+const KEEP_PLACE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
@@ -245,7 +249,50 @@ impl Engine {
     pub async fn probe(&self, url: &str, headers: &HeaderMap) -> Result<ProbeInfo> {
         let wait = self.cfg.lock().unwrap().read_timeout;
         let client = self.client();
-        tokio::time::timeout(wait, probe::probe(&client, url, headers)).await.map_err(|_| Error::Timeout)?
+        // Belegt Velo den Server selbst, meldet sich die Anfrage dort wie ein Download an: Dann
+        // geben die anderen einen Platz ab.
+        let mut guest: Option<Member> = None;
+        let mut fails = 0;
+        loop {
+            let ask = probe::ask(&client, url, headers);
+            let resp = tokio::time::timeout(wait, ask).await.map_err(|_| Error::Timeout)??;
+            let refusal = match probe::read(&resp) {
+                Err(Error::Throttled(r)) => r,
+                r => {
+                    if let Some(guest) = guest.filter(|_| r.is_ok()) {
+                        guest.answered();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(KEEP_PLACE).await;
+                            drop(guest);
+                        });
+                    }
+                    return r;
+                }
+            };
+            fails += 1;
+            // Nach einer Weiterleitung zaehlt der Server, der wirklich abgelehnt hat
+            let host = self.host(resp.url());
+            drop(resp);
+            let (own, can_give) = {
+                let h = host.lock().unwrap();
+                (h.accepted() > 0, h.can_give())
+            };
+            if !own && guest.is_none() {
+                return Err(Error::Throttled(refusal));
+            }
+            let long = fails >= TRANSIENT_THROTTLES && refusal.retry_after.is_some_and(|s| s > MAX_PAUSE.as_secs());
+            if fails > PROBE_RETRIES || long || !can_give && guest.is_none() {
+                return Err(Error::Crowded(refusal));
+            }
+            let guest = guest.get_or_insert_with(|| Member::new(&host, 1));
+            guest.refuse(fails >= TRANSIENT_THROTTLES, self.cfg.lock().unwrap().relearn);
+            tokio::time::sleep(backoff(fails)).await;
+        }
+    }
+
+    fn host(&self, url: &url::Url) -> SharedHost {
+        let name = url.host_str().unwrap_or_default().to_string();
+        self.hosts.lock().unwrap().entry(name).or_default().clone()
     }
 
     /// Liegt auf dem Server noch die Datei, von der zu `path` schon alles ausser `missing` geladen
@@ -286,10 +333,6 @@ impl Engine {
     /// Startet den Download im Hintergrund.
     pub fn start(&self, req: Request) -> Result<Download> {
         let info = &req.info;
-        let host = url::Url::parse(&info.final_url)
-            .ok()
-            .and_then(|u| u.host_str().map(str::to_string))
-            .unwrap_or_default();
         let ranged = info.ranges && info.size.is_some_and(|s| s > 0);
         let total = info.size;
 
@@ -327,7 +370,7 @@ impl Engine {
             Plan::new(0)
         };
 
-        let host = self.hosts.lock().unwrap().entry(host).or_default().clone();
+        let host = url::Url::parse(&info.final_url).map(|u| self.host(&u)).unwrap_or_default();
         let member = Member::new(&host, if ranged { req.connections.clamp(1, 32) } else { 1 });
 
         let if_range = info.validator().and_then(|v| HeaderValue::from_str(&v).ok());
