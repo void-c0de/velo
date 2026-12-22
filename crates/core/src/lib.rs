@@ -235,6 +235,8 @@ pub struct AddOptions {
     /// Genau `dir`/`filename` ersetzen, auch wenn es die Datei woanders schon gibt.
     /// Die alte bleibt liegen, bis die neue vollstaendig ist.
     pub replace: bool,
+    /// Der Nutzer hat genau diesen Namen gewaehlt: Tarnende Zeichen bleiben, sonst waere es eine andere Datei.
+    pub exact_name: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -1102,11 +1104,12 @@ impl Manager {
         });
         let s = self.settings();
         let dir = opts.dir.clone().unwrap_or(s.download_dir);
+        let clean = if opts.exact_name { velo_engine::filename::windows_name } else { velo_engine::filename::sanitize };
         let name = opts
             .filename
             .clone()
             .or(hoster_name)
-            .map(|n| velo_engine::filename::sanitize(&n))
+            .map(|n| clean(&n))
             .filter(|n| !n.is_empty())
             .or_else(|| (!info.filename.is_empty()).then(|| info.filename.clone()))
             .or_else(|| velo_engine::filename::from_url(url))

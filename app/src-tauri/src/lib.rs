@@ -369,6 +369,7 @@ async fn on_bridge(app: tauri::AppHandle, mgr: Manager, pending: Arc<Mutex<Vec<G
                     opts.dir = Some(dir.into());
                     opts.filename = Some(name.into());
                     opts.replace = true;
+                    opts.exact_name = true;
                 } else if let Some(d) = missing {
                     let text = format!("Der Ordner „{d}“ ist nicht erreichbar. Velo speichert im eigenen Download-Ordner.");
                     let _ = app.emit("velo://notice", serde_json::json!({ "kind": "error", "text": text }));

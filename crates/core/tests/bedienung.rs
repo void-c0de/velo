@@ -406,6 +406,23 @@ async fn alte_eintraege_mit_getarntem_namen_werden_erkannt() {
     assert_eq!((same.id, how), (it.id, Added::Already));
 }
 
+/// Der Nutzer ersetzt im Browser die Datei mit dem unsichtbaren Zeichen, nicht die gleich aussehende daneben.
+#[tokio::test(flavor = "multi_thread")]
+async fn ersetzen_trifft_die_gewaehlte_datei_auch_mit_getarntem_namen() {
+    let srv = spawn_pages(vec![Page::file("/a", "Film.rar", b"neu")]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path(), 4);
+    let (gewaehlt, fremd) = (dir.path().join("Film\u{200b}.rar"), dir.path().join("Film.rar"));
+    std::fs::write(&gewaehlt, "alt").unwrap();
+    std::fs::write(&fremd, "fremd").unwrap();
+    let opts = AddOptions { replace: true, exact_name: true, ..start("Film\u{200b}.rar") };
+    let (it, how) = m.add_or_reuse(&srv.url("/a"), opts).await.unwrap();
+    assert_eq!(how, Added::New);
+    until(&m, it.id, |i| i.state == State::Done).await;
+    assert_eq!(std::fs::read(&fremd).unwrap(), b"fremd");
+    assert_eq!(std::fs::read(&gewaehlt).unwrap(), b"neu");
+}
+
 /// „Ersetzen“ mit Starttermin: Fertiges am selben Ort laedt erst zum Termin neu.
 #[tokio::test(flavor = "multi_thread")]
 async fn ersetzen_haelt_den_starttermin_ein() {
