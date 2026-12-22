@@ -398,6 +398,7 @@ pub async fn install_update(
     app: AppHandle,
     state: State<'_, UpdateState>,
     downloads: State<'_, AppState>,
+    archives: State<'_, crate::archive_queue::Queue>,
     version: String,
 ) -> Res<()> {
     let pending = state
@@ -432,6 +433,8 @@ pub async fn install_update(
     update
         .verify(&bytes)
         .map_err(|_| "Die Update-Signatur oder die signierte Version ist ungültig.")?;
+    // 7-Zip liefe sonst weiter und sperrte 7z.exe, die der Installer ersetzt. Scheitert er, geht es weiter.
+    let _held = archives.halt(&downloads.mgr, Duration::from_secs(10)).await;
     downloads.mgr.checkpoint_all().await;
     update.install(bytes).map_err(err)
 }
@@ -448,6 +451,16 @@ mod tests {
         let hook = code.split(".on_before_exit(").nth(1).expect("Aktion vor dem Beenden");
         let hook = &hook[..hook.find(".build()").unwrap()];
         assert!(hook.contains("cleanup_before_exit()") && hook.contains("logbook::finish()"), "{hook}");
+    }
+
+    /// Sonst liefe 7-Zip beim Installieren weiter. Der Waechter muss bis nach `install` leben.
+    #[test]
+    fn haelt_vor_dem_installieren_das_entpacken_an() {
+        let code = include_str!("updater.rs").split("mod tests {").next().unwrap();
+        let (before, _) = code.split_once("update.install(").expect("Installieren");
+        let steps = before.split_once(".verify(").expect("Pruefen der Signatur").1;
+        let held = steps.find("let _held = archives.halt(").expect("Entpacken anhalten");
+        assert!(held < steps.find("checkpoint_all()").unwrap());
     }
 
     fn release(tag: &str, assets: serde_json::Value) -> Release {

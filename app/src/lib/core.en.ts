@@ -19,6 +19,7 @@ export const CORE_EN = {
   "Das Archiv ist beschädigt: „{name}“": "The archive is damaged: “{name}”",
   "Das Passwort ist falsch oder das Archiv ist beschädigt.": "The password is wrong or the archive is damaged.",
   "Der Zwischenordner „{}“ ließ sich nicht löschen. Velo versucht es beim nächsten Start noch einmal.": "The temporary folder “{}” could not be deleted. Velo will try again the next time it starts.",
+  "Zu wenig Platz auf {drive} zum Entpacken (es fehlen {missing:.1} GB)": "Not enough space on {drive} to extract ({missing:.1} GB short)",
   "Das Passwort konnte nicht in der Windows-Anmeldeinformationsverwaltung gespeichert werden.": "The password could not be saved in Windows Credential Manager.",
   "Dieses Passwort lässt sich nicht merken.": "This password cannot be remembered.",
 

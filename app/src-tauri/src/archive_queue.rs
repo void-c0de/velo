@@ -1,0 +1,1320 @@
+//! Entpacken im Hintergrund, ein Archiv nach dem anderen. Die Oberflaeche zeigt nur an und schickt
+//! Befehle. Offene Auftraege ueberleben einen Neustart, Passwoerter nie.
+
+use std::cell::OnceCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tauri::{Emitter as _, State};
+use velo_core::{FileMode, Item, Manager, NotRemoved, Removed, State as Stand, Unpack};
+
+use crate::archive::{self, Watch};
+use crate::archive_jobs::{self, ArchiveJob, READING};
+use crate::waiting::blocking;
+use crate::{AppState, Res, archive_parts as parts, archive_passwords, err, leftovers, logbook};
+
+const KEY: &str = "entpacken-auftraege";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Offered,
+    Waiting,
+    Running,
+    Cleaning,
+    Password,
+    Problem,
+    Done,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Status {
+    /// Als Einziges noch nicht gewollt
+    Offered,
+    Waiting,
+    Running,
+    /// Entpackt, die Archivteile kommen gerade weg
+    Cleaning,
+    Password(Option<String>),
+    /// Ohne Text: Mit den Teilen stimmt etwas nicht, das Fenster zeigt es genauer
+    Problem(Option<String>),
+    Done { folder: PathBuf, note: Option<String> },
+}
+
+impl Status {
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Offered => Kind::Offered,
+            Self::Waiting => Kind::Waiting,
+            Self::Running => Kind::Running,
+            Self::Cleaning => Kind::Cleaning,
+            Self::Password(_) => Kind::Password,
+            Self::Problem(_) => Kind::Problem,
+            Self::Done { .. } => Kind::Done,
+        }
+    }
+
+    fn error(&self) -> Option<String> {
+        match self {
+            Self::Password(e) | Self::Problem(e) => e.clone(),
+            _ => None,
+        }
+    }
+
+    /// 7-Zip oder das Aufraeumen arbeitet an den Teilen
+    fn busy(&self) -> bool {
+        matches!(self, Self::Running | Self::Cleaning)
+    }
+}
+
+/// Ohne `Debug`, damit das Passwort nie in einer Ausgabe landet.
+struct Job {
+    /// Nur im Speicher. Nummern entfernter Eintraege vergibt die Datenbank neu, diese nie.
+    key: u64,
+    /// Eintrag von Teil 1. Gilt nur zusammen mit `created_at`.
+    id: i64,
+    created_at: i64,
+    name: String,
+    status: Status,
+    /// Trotz gemeldeter Probleme entpacken
+    force: bool,
+    password: Option<String>,
+    remember: bool,
+    percent: u8,
+    cancelled: Arc<AtomicBool>,
+    /// Vom Nutzer abgebrochen, nicht nur angehalten
+    dropped: bool,
+    /// Eintraege mit den Teilen, solange Velo sie liest
+    ids: Vec<i64>,
+}
+
+impl Job {
+    fn is(&self, item: &Item) -> bool {
+        (self.id, self.created_at) == (item.id, item.created_at)
+    }
+}
+
+/// Was die Oberflaeche sieht
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct View {
+    key: u64,
+    id: i64,
+    name: String,
+    status: Kind,
+    percent: u8,
+    error: Option<String>,
+    folder: Option<PathBuf>,
+    note: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    id: i64,
+    created_at: i64,
+    name: String,
+    status: Kind,
+    error: Option<String>,
+    force: bool,
+}
+
+/// Ein Archiv, das jetzt dran ist
+pub struct Task {
+    key: u64,
+    item: Item,
+    items: Vec<Item>,
+    force: bool,
+    password: Option<String>,
+    remember: bool,
+    cancelled: Arc<AtomicBool>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum End {
+    Done(PathBuf),
+    Password,
+    Problem(Option<String>),
+    /// Abgebrochen oder angehalten
+    Stopped,
+}
+
+/// Was die Warteschlange braucht. In den Tests ohne 7-Zip.
+pub trait Worker: Clone + Send + Sync + 'static {
+    fn list(&self) -> Res<Vec<Item>>;
+    /// `false`: Einer der Eintraege zieht gerade um.
+    fn free(&self, ids: &[i64]) -> bool;
+    fn work(&self, task: &Task, watch: Watch) -> End;
+}
+
+/// Stand und Ende eines Eintrags beim letzten Blick auf die Liste
+type Seen = (Stand, Option<i64>, i64);
+
+#[derive(Default)]
+struct Inner {
+    jobs: Vec<Job>,
+    last_key: u64,
+    /// `None`: gerade erst gestartet, Altes bietet Velo nicht an.
+    seen: Option<HashMap<i64, Seen>>,
+    /// Solange groesser 0, startet nichts.
+    held: usize,
+}
+
+impl Inner {
+    fn job(&mut self, key: u64) -> Option<&mut Job> {
+        self.jobs.iter_mut().find(|j| j.key == key)
+    }
+
+    fn add(&mut self, id: i64, created_at: i64, name: String, status: Status) -> &mut Job {
+        self.last_key += 1;
+        self.jobs.push(Job {
+            key: self.last_key,
+            id,
+            created_at,
+            name,
+            status,
+            force: false,
+            password: None,
+            remember: false,
+            percent: 0,
+            cancelled: Arc::default(),
+            dropped: false,
+            ids: Vec::new(),
+        });
+        self.jobs.last_mut().expect("gerade angelegt")
+    }
+}
+
+/// Zuletzt gesicherter Stand. Aussen `None`: noch unbekannt.
+#[derive(Default)]
+struct Backup {
+    json: Option<Option<String>>,
+    error: Option<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct Queue {
+    inner: Arc<Mutex<Inner>>,
+    backup: Arc<Mutex<Backup>>,
+    /// „Prüfen“ im Fenster laeuft daneben.
+    pub window: ArchiveJob,
+}
+
+/// Solange es lebt, startet kein Archiv.
+pub struct Hold(Queue);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.inner.lock().unwrap().held -= 1;
+    }
+}
+
+impl Queue {
+    pub fn views(&self) -> Vec<View> {
+        let view = |j: &Job| {
+            let (folder, note) = match &j.status {
+                Status::Done { folder, note } => (Some(folder.clone()), note.clone()),
+                _ => (None, None),
+            };
+            let (status, error) = (j.status.kind(), j.status.error());
+            View { key: j.key, id: j.id, name: j.name.clone(), status, percent: j.percent, error, folder, note }
+        };
+        self.inner.lock().unwrap().jobs.iter().map(view).collect()
+    }
+
+    /// Offenes fuer den naechsten Start. Laufendes beginnt dann von vorn.
+    fn save(&self) -> Option<String> {
+        let saved = |j: &Job| {
+            let status = match j.status.kind() {
+                Kind::Done | Kind::Cleaning => return None,
+                Kind::Running if j.dropped => return None,
+                Kind::Running => Kind::Waiting,
+                other => other,
+            };
+            Some(Saved { id: j.id, created_at: j.created_at, name: j.name.clone(), status, error: j.status.error(), force: j.force })
+        };
+        let all: Vec<Saved> = self.inner.lock().unwrap().jobs.iter().filter_map(saved).collect();
+        if all.is_empty() { None } else { serde_json::to_string(&all).ok() }
+    }
+
+    fn restore(&self, json: &str) {
+        let all: Vec<Saved> = serde_json::from_str(json).unwrap_or_default();
+        let mut inner = self.inner.lock().unwrap();
+        for s in all {
+            let status = match s.status {
+                Kind::Offered => Status::Offered,
+                Kind::Password => Status::Password(s.error),
+                Kind::Problem => Status::Problem(s.error),
+                _ => Status::Waiting,
+            };
+            inner.add(s.id, s.created_at, s.name, status).force = s.force;
+        }
+    }
+
+    pub fn load(&self, mgr: &Manager) {
+        let Ok(old) = mgr.note(KEY) else { return };
+        if let Some(json) = &old {
+            self.restore(json);
+        }
+        self.backup.lock().unwrap().json = Some(old);
+    }
+
+    /// Sichert den Stand, wenn er sich geaendert hat. Blockiert.
+    fn store(&self, mgr: &Manager) -> bool {
+        // Erst sperren, dann den Stand holen: So gewinnt immer der neueste
+        let mut backup = self.backup.lock().unwrap();
+        let now = self.save();
+        if backup.json.as_ref() == Some(&now) {
+            return true;
+        }
+        match mgr.set_note(KEY, now.as_deref()).map_err(err) {
+            Ok(()) => *backup = Backup { json: Some(now), error: None },
+            Err(e) if backup.error.as_ref() == Some(&e) => return false,
+            Err(e) => {
+                logbook::error("Entpacken", format!("Auftraege nicht gesichert: {e}"));
+                backup.error = Some(e);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Bekommt regelmaessig die ganze Liste und findet, was neu fertig ist. Nicht an die
+    /// Live-Meldungen gehaengt: Die kommen, bevor die Datenbank den Endstand kennt. Blockiert.
+    pub fn observe(&self, items: &[Item], unpack: Unpack) {
+        let now: HashMap<i64, Seen> = items.iter().map(|i| (i.id, (i.state, i.finished_at, i.created_at))).collect();
+        let old = self.inner.lock().unwrap().seen.replace(now.clone());
+        let is_new = |i: &&Item| i.state == Stand::Done && old.as_ref().is_some_and(|old| old.get(&i.id) != now.get(&i.id));
+        // Der Zielordner kann auf einem traegen Laufwerk liegen: nicht unter der Sperre nachsehen
+        let ready: Vec<Item> = items
+            .iter()
+            .filter(is_new)
+            .filter_map(|i| parts::offer(i, items))
+            .filter(|i| archive::vacant(Path::new(&i.path)).is_ok())
+            .collect();
+        let mut inner = self.inner.lock().unwrap();
+        inner.jobs.retain(|j| {
+            let entry = items.iter().find(|i| j.is(i));
+            match j.status {
+                // Kommt ein weiterer Teil dazu, ist das Archiv doch noch nicht fertig
+                Status::Offered => entry.and_then(|i| parts::offer(i, items)).is_some_and(|i| j.is(&i)),
+                Status::Waiting | Status::Password(_) | Status::Problem(_) => entry.is_some(),
+                Status::Running | Status::Cleaning | Status::Done { .. } => true,
+            }
+        });
+        for item in ready {
+            match inner.jobs.iter_mut().find(|j| j.is(&item)) {
+                Some(j) if matches!(j.status, Status::Password(_) | Status::Problem(_)) => {
+                    j.status = Status::Waiting;
+                    j.force = false;
+                    continue;
+                }
+                Some(j) if !matches!(j.status, Status::Done { .. }) => continue,
+                _ => {}
+            }
+            let status = match unpack {
+                Unpack::Ask => Status::Offered,
+                Unpack::Auto => Status::Waiting,
+                Unpack::Never => continue,
+            };
+            inner.jobs.retain(|j| !j.is(&item));
+            inner.add(item.id, item.created_at, item.filename, status);
+        }
+    }
+
+    /// Aus dem Fenster: anlegen oder den vorhandenen Auftrag neu einreihen.
+    fn order(&self, item: &Item, password: Option<String>, remember: bool, force: bool) -> Res<()> {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.jobs.iter().any(|j| j.is(item) && j.status.busy()) {
+            return Err(READING.into());
+        }
+        inner.jobs.retain(|j| !(j.is(item) && matches!(j.status, Status::Done { .. })));
+        let at = inner.jobs.iter().position(|j| j.is(item));
+        let job = match at {
+            Some(at) => &mut inner.jobs[at],
+            None => inner.add(item.id, item.created_at, item.filename.clone(), Status::Waiting),
+        };
+        job.status = Status::Waiting;
+        (job.password, job.remember, job.force) = (password, remember, force);
+        Ok(())
+    }
+
+    /// Ohne `keys`: alle Angebote.
+    fn accept(&self, keys: Option<&[u64]>) {
+        for j in &mut self.inner.lock().unwrap().jobs {
+            let wanted = match (&j.status, keys) {
+                (Status::Offered, None) => true,
+                (Status::Offered | Status::Password(_) | Status::Problem(_), Some(keys)) => keys.contains(&j.key),
+                _ => false,
+            };
+            if wanted {
+                j.status = Status::Waiting;
+            }
+        }
+    }
+
+    /// Blendet aus oder bricht ab. Ohne `keys`: alles, was weder laeuft noch wartet.
+    fn dismiss(&self, keys: Option<&[u64]>) {
+        self.inner.lock().unwrap().jobs.retain_mut(|j| {
+            if keys.is_some_and(|keys| !keys.contains(&j.key)) || j.status == Status::Cleaning {
+                return true;
+            }
+            match j.status {
+                Status::Running if keys.is_some() => {
+                    j.dropped = true;
+                    j.cancelled.store(true, Ordering::Relaxed);
+                    true
+                }
+                Status::Running | Status::Waiting => keys.is_none(),
+                _ => false,
+            }
+        });
+    }
+
+    fn reads(&self, id: i64) -> bool {
+        self.inner.lock().unwrap().jobs.iter().any(|j| j.ids.contains(&id))
+    }
+
+    /// Fehler, solange die Warteschlange einen dieser Eintraege liest.
+    pub fn not_unpacking(&self, ids: &[i64]) -> Res<()> {
+        if ids.iter().any(|id| self.reads(*id)) { Err(READING.into()) } else { Ok(()) }
+    }
+
+    /// Fehler, solange Velo einen Teil dieses Eintrags entpackt oder prueft.
+    pub fn not_reading(&self, id: i64) -> Res<()> {
+        self.window.not_reading(id)?;
+        self.not_unpacking(&[id])
+    }
+
+    pub fn none_reading(&self, ids: &[i64]) -> Res<()> {
+        ids.iter().try_for_each(|id| self.not_reading(*id))
+    }
+
+    /// Wie `Manager::remove_items`, laesst aber Dateien liegen, die Velo gerade liest.
+    pub async fn remove_items(&self, mgr: &Manager, ids: &[i64], files: FileMode) -> Res<Removed> {
+        let (free, reading): (Vec<i64>, Vec<i64>) =
+            ids.iter().partition(|id| files == FileMode::Keep || self.not_reading(**id).is_ok());
+        let mut out = mgr.remove_items(&free, files).await.map_err(err)?;
+        out.failed.extend(reading.into_iter().map(|id| NotRemoved { id, reason: READING.into() }));
+        Ok(out)
+    }
+
+    fn unpacking(&self) -> bool {
+        self.inner.lock().unwrap().jobs.iter().any(|j| j.status.busy())
+    }
+
+    /// Es gibt zu tun, der PC soll wach bleiben.
+    pub fn active(&self) -> bool {
+        self.window.active() || self.inner.lock().unwrap().jobs.iter().any(|j| j.status.busy() || j.status == Status::Waiting)
+    }
+
+    fn remove(&self, key: u64) {
+        self.inner.lock().unwrap().jobs.retain(|j| j.key != key);
+    }
+
+    /// Das naechste Archiv, das anfangen kann. Blockiert.
+    fn claim(&self, worker: &impl Worker) -> Option<Task> {
+        let waiting: Vec<(u64, i64, i64)> = {
+            let inner = self.inner.lock().unwrap();
+            let waiting = inner.jobs.iter().filter(|j| inner.held == 0 && j.status == Status::Waiting);
+            waiting.map(|j| (j.key, j.id, j.created_at)).collect()
+        };
+        if waiting.is_empty() {
+            return None;
+        }
+        let items = worker.list().ok()?;
+        for (key, id, created_at) in waiting {
+            let entry = |items: &[Item]| items.iter().find(|i| (i.id, i.created_at) == (id, created_at)).cloned();
+            let Some(item) = entry(&items) else {
+                self.remove(key);
+                continue;
+            };
+            if let Err(e) = archive::vacant(&parts::first(&parts::parts(&item, &items), &item)) {
+                self.edit_waiting(key, |j| j.status = Status::Problem(Some(e)));
+                continue;
+            }
+            let ids = parts::siblings(&item, &items);
+            // Erst anmelden, dann nachsehen: So faengt dazwischen kein Umzug an. Als laufend gilt es
+            // erst danach, sonst flackerte die Zeile.
+            if !self.edit_waiting(key, |j| j.ids = ids.clone()) {
+                continue;
+            }
+            let free = worker.free(&ids) && ids.iter().all(|id| self.window.not_reading(*id).is_ok());
+            // Noch einmal lesen: Ab jetzt aendert niemand mehr etwas an den Teilen
+            let fresh = if free { worker.list().ok() } else { None };
+            let task = fresh.and_then(|items| {
+                let item = entry(&items)?;
+                let mut inner = self.inner.lock().unwrap();
+                let held = inner.held > 0;
+                let j = inner.job(key).filter(|j| !held && j.status == Status::Waiting)?;
+                (j.status, j.percent, j.dropped, j.cancelled) = (Status::Running, 0, false, Arc::default());
+                let (password, cancelled) = (j.password.clone(), j.cancelled.clone());
+                Some(Task { key, item, items, force: j.force, password, remember: j.remember, cancelled })
+            });
+            if task.is_some() {
+                return task;
+            }
+            self.edit_waiting(key, |j| j.ids.clear());
+        }
+        None
+    }
+
+    /// `false`: Der Auftrag ist weg oder wartet nicht mehr.
+    fn edit_waiting(&self, key: u64, change: impl FnOnce(&mut Job)) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let job = inner.job(key).filter(|j| j.status == Status::Waiting);
+        job.map(change).is_some()
+    }
+
+    fn progress(&self, key: u64, percent: u8) {
+        if let Some(j) = self.inner.lock().unwrap().job(key) {
+            j.percent = percent;
+        }
+    }
+
+    fn finish(&self, key: u64, end: End) {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(j) = inner.job(key) else { return };
+        j.ids.clear();
+        j.status = match end {
+            End::Done(folder) => {
+                j.password = None;
+                Status::Done { folder, note: None }
+            }
+            End::Password => Status::Password(j.password.take().map(|_| archive::DOUBT.into())),
+            End::Problem(e) => Status::Problem(e),
+            // Angehalten: Das Passwort bleibt fuer den naechsten Versuch im Speicher
+            End::Stopped => Status::Waiting,
+        };
+        if j.dropped && j.status == Status::Waiting {
+            inner.jobs.retain(|j| j.key != key);
+        }
+    }
+
+    /// Entpackt das naechste Archiv. `false`: Gerade gibt es nichts zu tun.
+    async fn turn(&self, worker: &impl Worker) -> bool {
+        let (q, w) = (self.clone(), worker.clone());
+        let Ok(Some(task)) = blocking(move || q.claim(&w)).await else { return false };
+        let (q, w, key) = (self.clone(), worker.clone(), task.key);
+        let work = move || w.work(&task, Watch { cancelled: &task.cancelled, progress: &|p| q.progress(key, p) });
+        let end = blocking(work).await.unwrap_or_else(|e| {
+            logbook::error("Entpacken", format!("Abgestuerzt: {e}"));
+            End::Problem(Some("Das Archiv konnte nicht entpackt werden.".into()))
+        });
+        self.finish(key, end);
+        true
+    }
+
+    /// Haelt alles an. Das laufende Archiv beginnt danach von vorn.
+    pub fn hold(&self) -> Hold {
+        let mut inner = self.inner.lock().unwrap();
+        inner.held += 1;
+        inner.jobs.iter().for_each(|j| j.cancelled.store(true, Ordering::Relaxed));
+        Hold(self.clone())
+    }
+
+    /// Vor dem Beenden und vor einem Update: haelt an, sichert und wartet hoechstens `limit`, bis
+    /// 7-Zip weg und das halb Entpackte geloescht ist.
+    pub async fn halt(&self, mgr: &Manager, limit: Duration) -> Hold {
+        let hold = self.hold();
+        self.window.cancel();
+        let store = |look: bool| {
+            let (q, m) = (self.clone(), mgr.clone());
+            blocking(move || {
+                // Vielleicht ist gerade eben noch ein Archiv fertig geworden
+                if look && let Ok(items) = m.list() {
+                    q.observe(&items, m.settings().unpack);
+                }
+                q.store(&m);
+            })
+        };
+        let work = async {
+            // Sofort sichern: Das Loeschen kann laenger dauern, als Zeit bleibt
+            let _ = store(true).await;
+            self.window.stop().await;
+            while self.unpacking() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let _ = store(false).await;
+        };
+        let _ = tokio::time::timeout(limit, work).await;
+        hold
+    }
+
+    /// Arbeitet ab, sobald die Reste vom letzten Mal weg sind, und meldet Aenderungen.
+    pub fn start(&self, app: tauri::AppHandle, mgr: Manager, cleaning: JoinHandle<()>) {
+        let (q, worker) = (self.clone(), SevenZip::new(&app, &mgr));
+        tauri::async_runtime::spawn(async move {
+            let _ = blocking(move || cleaning.join()).await;
+            loop {
+                if !q.turn(&worker).await {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            }
+        });
+        let q = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let (mut shown, mut saved) = (Vec::new(), None);
+            loop {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let now = q.views();
+                if now != shown {
+                    let _ = app.emit("velo://archives", &now);
+                    shown = now;
+                }
+                let json = Some(q.save());
+                if json != saved {
+                    let (q, m) = (q.clone(), mgr.clone());
+                    if blocking(move || q.store(&m)).await == Ok(true) {
+                        saved = json;
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// Der echte Arbeiter
+#[derive(Clone)]
+struct SevenZip {
+    mgr: Manager,
+    tool: Arc<dyn Fn() -> Res<PathBuf> + Send + Sync>,
+    /// Gemerkte Passwoerter lesen und eines nach oben holen
+    known: fn() -> Res<Vec<String>>,
+    keep: fn(&str) -> Res<()>,
+    notice: Arc<dyn Fn(String) + Send + Sync>,
+}
+
+impl SevenZip {
+    fn new(app: &tauri::AppHandle, mgr: &Manager) -> Self {
+        let (a, b) = (app.clone(), app.clone());
+        Self {
+            mgr: mgr.clone(),
+            tool: Arc::new(move || archive_jobs::tool(&a)),
+            known: archive_passwords::known,
+            keep: archive_passwords::keep,
+            notice: Arc::new(move |text| drop(b.emit("velo://notice", serde_json::json!({ "kind": "error", "text": text })))),
+        }
+    }
+
+    fn unpack(&self, task: &Task, archive: &Path, watch: Watch) -> Res<PathBuf> {
+        let tool = (self.tool)()?;
+        let known = (self.known)().unwrap_or_else(|e| {
+            logbook::error("Entpacken", format!("Gemerkte Passwoerter nicht lesbar: {e}"));
+            Vec::new()
+        });
+        let mut candidates: Vec<String> = task.password.iter().cloned().collect();
+        candidates.extend(known.iter().filter(|p| Some(*p) != task.password.as_ref()).cloned());
+        let password = archive::unlock(&tool, archive, &candidates, watch)?;
+
+        let room = |bytes| match self.mgr.lacks_space(archive, bytes) {
+            Some(missing) => {
+                let drive = velo_core::drive(archive);
+                Err(format!("Zu wenig Platz auf {drive} zum Entpacken (es fehlen {missing:.1} GB)"))
+            }
+            None => Ok(()),
+        };
+        let staging = OnceCell::new();
+        let staged = |dir: &Path| {
+            leftovers::remember(&self.mgr, dir);
+            let _ = staging.set(dir.to_path_buf());
+        };
+        let done = archive::extract(&tool, archive, password.as_deref(), watch, &room, &staged);
+        if let Some(dir) = staging.get().filter(|dir| !leftovers::remove(&self.mgr, dir)) {
+            (self.notice)(format!("Der Zwischenordner „{}“ ließ sich nicht löschen. Velo versucht es beim nächsten Start noch einmal.", dir.display()));
+        }
+        let done = done?;
+        // Erst nach Erfolg, damit keine falschen Passwoerter in der Liste landen
+        if let Some(p) = password.filter(|p| task.remember || known.contains(p))
+            && let Err(e) = (self.keep)(&p)
+        {
+            logbook::error("Entpacken", format!("Passwort nicht gemerkt: {e}"));
+        }
+        Ok(done)
+    }
+}
+
+impl Worker for SevenZip {
+    fn list(&self) -> Res<Vec<Item>> {
+        self.mgr.list().map_err(err)
+    }
+
+    fn free(&self, ids: &[i64]) -> bool {
+        self.mgr.not_moving(ids).is_ok()
+    }
+
+    fn work(&self, task: &Task, watch: Watch) -> End {
+        let all = parts::parts(&task.item, &task.items);
+        if task.item.state != Stand::Done || !(task.force || parts::check(&all).is_empty()) {
+            return End::Problem(None);
+        }
+        match self.unpack(task, &parts::first(&all, &task.item), watch) {
+            Ok(folder) => End::Done(folder),
+            Err(e) if e == archive::CANCELLED => End::Stopped,
+            Err(e) if e == archive::PASSWORD => End::Password,
+            Err(e) => {
+                // Kommen die Teile einzeln ueber den Browser, fehlt nach jedem noch einer
+                if !e.starts_with("Ein Teil des Archivs fehlt") { logbook::error("Entpacken", &e) }
+                End::Problem(Some(e))
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub fn archive_jobs(q: State<'_, Queue>) -> Vec<View> {
+    q.views()
+}
+
+#[tauri::command]
+pub fn start_archives(q: State<'_, Queue>, keys: Option<Vec<u64>>) {
+    q.accept(keys.as_deref());
+}
+
+#[tauri::command]
+pub fn dismiss_archives(q: State<'_, Queue>, keys: Option<Vec<u64>>) {
+    q.dismiss(keys.as_deref());
+}
+
+/// Aus dem Fenster. Was sicher nicht geht, meldet Velo sofort, den Rest zeigt die Zeile.
+#[tauri::command]
+pub async fn extract_archive(
+    app: tauri::AppHandle,
+    s: State<'_, AppState>,
+    q: State<'_, Queue>,
+    id: i64,
+    password: Option<String>,
+    remember: bool,
+    force: bool,
+) -> Res<()> {
+    archive_jobs::tool(&app)?;
+    let (m, q) = (s.mgr.clone(), q.inner().clone());
+    blocking(move || q.request(&m, id, password.filter(|p| !p.is_empty()), remember, force)).await?
+}
+
+impl Queue {
+    fn request(&self, mgr: &Manager, id: i64, password: Option<String>, remember: bool, force: bool) -> Res<()> {
+        let (item, items) = archive_jobs::ready(mgr, id)?;
+        let item = match parts::lead(&item, &items) {
+            Some(lead) => archive_jobs::ready(mgr, lead.id)?.0,
+            None => item,
+        };
+        self.not_reading(item.id)?;
+        let archive = parts::first(&parts::parts(&item, &items), &item);
+        archive::format_of(&archive, password.as_deref())?;
+        archive::vacant(&archive)?;
+        self.order(&item, password, remember, force)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::archive_parts::tests::entry;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Instant;
+    use velo_core::Settings;
+    use velo_store::{NewDownload, Store};
+
+    type Work = dyn Fn(&Task, Watch) -> End + Send + Sync;
+
+    /// Arbeiter ohne 7-Zip
+    #[derive(Clone)]
+    struct Fake {
+        items: Arc<Mutex<Vec<Item>>>,
+        moving: Arc<Mutex<Vec<i64>>>,
+        /// Name jedes Archivs, das drankam
+        log: Arc<Mutex<Vec<String>>>,
+        /// Alles, was die Oberflaeche beim Nachsehen gezeigt haette
+        shown: Arc<Mutex<Vec<View>>>,
+        queue: Queue,
+        work: Arc<Work>,
+    }
+
+    impl Fake {
+        fn new(q: &Queue, items: &[Item], work: impl Fn(&Task, Watch) -> End + Send + Sync + 'static) -> Self {
+            Self {
+                items: Arc::new(Mutex::new(items.to_vec())),
+                moving: Arc::default(),
+                log: Arc::default(),
+                shown: Arc::default(),
+                queue: q.clone(),
+                work: Arc::new(work),
+            }
+        }
+    }
+
+    impl Worker for Fake {
+        fn list(&self) -> Res<Vec<Item>> {
+            Ok(self.items.lock().unwrap().clone())
+        }
+        fn free(&self, ids: &[i64]) -> bool {
+            self.shown.lock().unwrap().extend(self.queue.views());
+            !ids.iter().any(|id| self.moving.lock().unwrap().contains(id))
+        }
+        fn work(&self, task: &Task, watch: Watch) -> End {
+            self.log.lock().unwrap().push(task.item.filename.clone());
+            (self.work)(task, watch)
+        }
+    }
+
+    const NOWHERE: &str = "D:/gibt es nicht";
+
+    fn at(id: i64, state: Stand, name: &str) -> Item {
+        entry(id, state, &format!("{NOWHERE}/{name}"))
+    }
+
+    fn done(_: &Task, _: Watch) -> End {
+        End::Done("D:/fertig".into())
+    }
+
+    /// Arbeitet, bis jemand abbricht. Nicht ewig, sonst haengt ein Test, der fehlschlaegt.
+    fn endless(_: &Task, watch: Watch) -> End {
+        let start = Instant::now();
+        while watch.check().is_ok() && start.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        End::Stopped
+    }
+
+    fn kinds(q: &Queue) -> Vec<(i64, Kind)> {
+        q.views().iter().map(|v| (v.id, v.status)).collect()
+    }
+
+    async fn until(what: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !what() {
+            assert!(start.elapsed() < Duration::from_secs(20), "haengt");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Erst laedt alles, dann ist `items` der Stand.
+    fn observed(q: &Queue, items: &[Item], unpack: Unpack) {
+        let loading: Vec<Item> = items.iter().map(|i| Item { state: Stand::Running, ..i.clone() }).collect();
+        q.observe(&loading, unpack);
+        q.observe(items, unpack);
+    }
+
+    fn manager(items: &[(&Path, Stand)]) -> Manager {
+        let store = Store::open_in_memory().unwrap();
+        for (path, state) in items {
+            let info = velo_engine::ProbeInfo {
+                final_url: String::new(),
+                size: std::fs::metadata(path).ok().map(|m| m.len()),
+                ranges: true,
+                etag: None,
+                last_modified: None,
+                filename: path.file_name().unwrap().to_string_lossy().into_owned(),
+                content_type: None,
+            };
+            let new = NewDownload {
+                url: "http://localhost/x",
+                path,
+                info: &info,
+                state: Stand::Paused,
+                connections: 1,
+                limit_bps: 0,
+                category: None,
+                headers: &[],
+                retry_at: None,
+                scheduled_at: None,
+            };
+            let id = store.insert(&new).unwrap();
+            store.set_state(id, *state, None).unwrap();
+        }
+        Manager::with_store(store, Settings::new("C:/dl".into())).unwrap()
+    }
+
+    #[test]
+    fn bietet_neu_fertiges_nach_einstellung_an() {
+        for (unpack, wanted) in
+            [(Unpack::Ask, vec![(1, Kind::Offered)]), (Unpack::Auto, vec![(1, Kind::Waiting)]), (Unpack::Never, vec![])]
+        {
+            let q = Queue::default();
+            let mut items = [at(1, Stand::Running, "a.zip"), at(2, Stand::Done, "alt.zip"), at(3, Stand::Running, "b.pdf")];
+            q.observe(&items, unpack);
+            assert_eq!(kinds(&q), [], "war schon vorher fertig");
+            // Die Datenbank kennt den Endstand noch nicht
+            q.observe(&items, unpack);
+            assert_eq!(kinds(&q), []);
+            (items[0].state, items[2].state) = (Stand::Done, Stand::Done);
+            q.observe(&items, unpack);
+            q.observe(&items, unpack);
+            assert_eq!(kinds(&q), wanted);
+        }
+    }
+
+    #[test]
+    fn kein_angebot_wenn_der_zielordner_schon_da_ist() {
+        let dir = tempfile::tempdir().unwrap();
+        let item = entry(1, Stand::Done, &dir.path().join("a.zip").to_string_lossy());
+        std::fs::create_dir(dir.path().join("a.zip.entpackt")).unwrap();
+        let q = Queue::default();
+        observed(&q, &[item], Unpack::Auto);
+        assert_eq!(kinds(&q), []);
+    }
+
+    #[test]
+    fn neuer_unfertiger_teil_zieht_das_angebot_zurueck() {
+        let q = Queue::default();
+        let mut items = vec![at(1, Stand::Done, "a.part1.rar")];
+        observed(&q, &items, Unpack::Ask);
+        assert_eq!(kinds(&q), [(1, Kind::Offered)]);
+        items.push(at(2, Stand::Queued, "a.part2.rar"));
+        q.observe(&items, Unpack::Ask);
+        assert_eq!(kinds(&q), []);
+        items[1].state = Stand::Done;
+        q.observe(&items, Unpack::Ask);
+        assert_eq!(kinds(&q), [(1, Kind::Offered)]);
+    }
+
+    #[tokio::test]
+    async fn nachgeladener_teil_setzt_ein_problem_fort() {
+        let q = Queue::default();
+        let mut items = vec![at(1, Stand::Done, "a.part1.rar"), at(2, Stand::Failed, "a.part2.rar")];
+        q.observe(&items, Unpack::Ask);
+        q.order(&items[0], None, false, true).unwrap();
+        assert!(q.turn(&Fake::new(&q, &items, |_, _| End::Problem(None))).await);
+        assert_eq!(kinds(&q), [(1, Kind::Problem)]);
+        items[1].state = Stand::Running;
+        q.observe(&items, Unpack::Ask);
+        assert_eq!(kinds(&q), [(1, Kind::Problem)]);
+        items[1].state = Stand::Done;
+        q.observe(&items, Unpack::Never);
+        assert_eq!(kinds(&q), [(1, Kind::Waiting)]);
+        assert!(!q.inner.lock().unwrap().jobs[0].force, "gilt nicht fuer den neuen Stand");
+    }
+
+    #[tokio::test]
+    async fn immer_nur_eines_und_der_reihe_nach() {
+        let q = Queue::default();
+        let items: Vec<Item> = (1..=3).map(|i| at(i, Stand::Done, &format!("{i}.zip"))).collect();
+        observed(&q, &items, Unpack::Ask);
+        q.accept(None);
+        let (inside, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (i, m, seen) = (inside.clone(), most.clone(), q.clone());
+        let w = Fake::new(&q, &items, move |task, watch| {
+            m.fetch_max(i.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            (watch.progress)(42);
+            let views = seen.views();
+            let running: Vec<_> = views.iter().filter(|v| v.status == Kind::Running).map(|v| (v.id, v.percent)).collect();
+            assert_eq!(running, [(task.item.id, 42)]);
+            assert!(seen.reads(task.item.id) && seen.not_reading(task.item.id).is_err());
+            i.fetch_sub(1, Ordering::SeqCst);
+            End::Done("D:/fertig".into())
+        });
+        while q.turn(&w).await {}
+        assert_eq!(most.load(Ordering::SeqCst), 1);
+        assert_eq!(*w.log.lock().unwrap(), ["1.zip", "2.zip", "3.zip"]);
+        assert!(q.views().iter().all(|v| v.status == Kind::Done && v.folder.as_deref() == Some(Path::new("D:/fertig"))));
+        assert!(!q.reads(1) && !q.active());
+    }
+
+    #[tokio::test]
+    async fn was_umzieht_haelt_die_anderen_nicht_auf() {
+        let q = Queue::default();
+        let items = [at(1, Stand::Done, "1.zip"), at(2, Stand::Done, "2.zip"), at(3, Stand::Done, "3.zip")];
+        observed(&q, &items, Unpack::Auto);
+        let w = Fake::new(&q, &items, done);
+        w.moving.lock().unwrap().push(1);
+        // Das zweite prueft gerade das Fenster
+        let turn = q.window.start(vec![2]).unwrap();
+        assert!(q.turn(&w).await);
+        assert!(!q.turn(&w).await);
+        assert_eq!(kinds(&q), [(1, Kind::Waiting), (2, Kind::Waiting), (3, Kind::Done)]);
+        assert!(w.shown.lock().unwrap().iter().all(|v| v.id == 3 || v.status == Kind::Waiting), "flackert nicht");
+        assert!(!q.reads(1) && !q.reads(2) && q.active());
+        w.moving.lock().unwrap().clear();
+        drop(turn);
+        while q.turn(&w).await {}
+        assert_eq!(*w.log.lock().unwrap(), ["3.zip", "1.zip", "2.zip"]);
+    }
+
+    /// Handelt genau zwischen Anmelden und Anfangen
+    #[derive(Clone)]
+    struct Between(Item, Arc<dyn Fn() + Send + Sync>);
+
+    impl Worker for Between {
+        fn list(&self) -> Res<Vec<Item>> {
+            Ok(vec![self.0.clone()])
+        }
+        fn free(&self, _: &[i64]) -> bool {
+            (self.1)();
+            true
+        }
+        fn work(&self, _: &Task, _: Watch) -> End {
+            panic!("faengt trotzdem an")
+        }
+    }
+
+    #[tokio::test]
+    async fn anhalten_und_ausblenden_gelten_auch_im_letzten_moment() {
+        let (q, item) = (Queue::default(), at(1, Stand::Done, "1.zip"));
+        q.order(&item, None, false, false).unwrap();
+        let (q1, holds) = (q.clone(), Arc::new(Mutex::new(Vec::new())));
+        let h = holds.clone();
+        let hold = Between(item.clone(), Arc::new(move || h.lock().unwrap().push(q1.hold())));
+        assert!(!q.turn(&hold).await);
+        assert_eq!((kinds(&q), q.reads(1)), (vec![(1, Kind::Waiting)], false));
+        holds.lock().unwrap().clear();
+        let q1 = q.clone();
+        let dismiss = Between(item, Arc::new(move || q1.dismiss(Some(&[q1.views()[0].key]))));
+        assert!(!q.turn(&dismiss).await);
+        assert_eq!(kinds(&q), []);
+    }
+
+    #[tokio::test]
+    async fn neustart_kennt_offenes_aber_keine_passwoerter() {
+        let m = manager(&[]);
+        let q = Queue::default();
+        q.load(&m);
+        let items: Vec<Item> = (1..=6).map(|i| at(i, Stand::Done, &format!("{i}.zip"))).collect();
+        observed(&q, &items, Unpack::Ask);
+        for item in &items[1..5] {
+            q.order(item, Some("streng geheim".into()), true, item.id == 3).unwrap();
+        }
+        // 2 ist fertig, 3 hat ein Problem, 4 braucht ein anderes Passwort, 5 laeuft noch
+        let w = Fake::new(&q, &items, |t, watch| match t.item.id {
+            2 => End::Done("D:/x".into()),
+            3 => End::Problem(Some("Die Archivdatei fehlt.".into())),
+            4 => End::Password,
+            _ => endless(t, watch),
+        });
+        for _ in 0..3 {
+            assert!(q.turn(&w).await);
+        }
+        let (q1, w1) = (q.clone(), w.clone());
+        let running = tokio::spawn(async move { q1.turn(&w1).await });
+        until(|| kinds(&q)[4] == (5, Kind::Running)).await;
+        assert!(q.store(&m));
+        let json = m.note(KEY).unwrap().unwrap();
+        assert!(!json.contains("geheim") && !serde_json::to_string(&q.views()).unwrap().contains("geheim"));
+
+        let next = Queue::default();
+        next.load(&m);
+        assert_eq!(kinds(&next), [(1, Kind::Offered), (3, Kind::Problem), (4, Kind::Password), (5, Kind::Waiting), (6, Kind::Offered)]);
+        let views = next.views();
+        assert_eq!(views[1].error.as_deref(), Some("Die Archivdatei fehlt."));
+        assert_eq!(views[2].error.as_deref(), Some(archive::DOUBT));
+        assert_eq!(next.inner.lock().unwrap().jobs.iter().map(|j| j.force).collect::<Vec<_>>(), [false, true, false, false, false]);
+
+        q.hold();
+        running.await.unwrap();
+        q.dismiss(Some(&q.views().iter().map(|v| v.key).collect::<Vec<_>>()));
+        assert!(q.store(&m) && m.note(KEY).unwrap().is_none());
+        m.set_note(KEY, Some("unsinn")).unwrap();
+        let next = Queue::default();
+        next.load(&m);
+        assert_eq!(kinds(&next), []);
+        assert!(next.store(&m) && m.note(KEY).unwrap().is_none(), "raeumt den Unsinn weg");
+    }
+
+    #[tokio::test]
+    async fn neu_vergebene_nummer_ist_ein_anderer_eintrag() {
+        let q = Queue::default();
+        let old = [at(1, Stand::Done, "alt.zip"), at(2, Stand::Done, "warte.zip")];
+        observed(&q, &old, Unpack::Ask);
+        q.order(&old[0], None, false, false).unwrap();
+        assert!(q.turn(&Fake::new(&q, &old, done)).await);
+        q.accept(None);
+        let new = [1, 2].map(|id| Item { created_at: 77, ..at(id, Stand::Done, &format!("neu{id}.zip")) });
+        q.observe(&new, Unpack::Ask);
+        let views = q.views();
+        let seen: Vec<_> = views.iter().map(|v| (v.name.as_str(), v.status)).collect();
+        assert_eq!(seen, [("alt.zip", Kind::Done), ("neu1.zip", Kind::Offered), ("neu2.zip", Kind::Offered)]);
+        assert_ne!(views[0].key, views[1].key);
+        // Auch ohne Blick auf die Liste: Das falsche Archiv wird nie entpackt
+        let q = Queue::default();
+        q.order(&old[0], None, false, false).unwrap();
+        let w = Fake::new(&q, &new, done);
+        assert!(!q.turn(&w).await);
+        assert!(w.log.lock().unwrap().is_empty() && q.views().is_empty());
+    }
+
+    #[tokio::test]
+    async fn anhalten_beginnt_spaeter_von_vorn() {
+        let q = Queue::default();
+        let items = [at(1, Stand::Done, "1.zip"), at(2, Stand::Done, "2.zip")];
+        observed(&q, &items, Unpack::Auto);
+        q.order(&items[0], Some("eingegeben".into()), false, false).unwrap();
+        let (q1, w) = (q.clone(), Fake::new(&q, &items, endless));
+        let running = tokio::spawn(async move { q1.turn(&w).await });
+        until(|| kinds(&q)[0].1 == Kind::Running).await;
+        let hold = q.hold();
+        running.await.unwrap();
+        assert_eq!(kinds(&q), [(1, Kind::Waiting), (2, Kind::Waiting)]);
+        let w = Fake::new(&q, &items, |t, _| {
+            assert_eq!(t.password.as_deref(), (t.item.id == 1).then_some("eingegeben"));
+            End::Done("D:/x".into())
+        });
+        let other = q.hold();
+        assert!(!q.turn(&w).await);
+        drop(hold);
+        assert!(!q.turn(&w).await, "noch haelt jemand an");
+        drop(other);
+        while q.turn(&w).await {}
+        assert_eq!(kinds(&q), [(1, Kind::Done), (2, Kind::Done)]);
+    }
+
+    #[tokio::test]
+    async fn abbrechen_durch_den_nutzer_entfernt_den_auftrag() {
+        let q = Queue::default();
+        let items = [at(1, Stand::Done, "1.zip"), at(2, Stand::Done, "2.zip"), at(3, Stand::Done, "3.zip")];
+        observed(&q, &items, Unpack::Ask);
+        let keys: Vec<u64> = q.views().iter().map(|v| v.key).collect();
+        q.accept(Some(&keys[..2]));
+        let (q1, w) = (q.clone(), Fake::new(&q, &items, endless));
+        let running = tokio::spawn(async move { q1.turn(&w).await });
+        until(|| kinds(&q)[0].1 == Kind::Running).await;
+        q.dismiss(None);
+        assert_eq!(kinds(&q), [(1, Kind::Running), (2, Kind::Waiting)], "„Alle ausblenden“ laesst Gewolltes in Ruhe");
+        q.dismiss(Some(&keys[..1]));
+        assert!(!q.save().unwrap().contains("1.zip"), "auch nach einem Absturz nicht wieder da");
+        running.await.unwrap();
+        assert_eq!(kinds(&q), [(2, Kind::Waiting)]);
+        q.dismiss(Some(&keys));
+        assert_eq!(kinds(&q), []);
+    }
+
+    #[tokio::test]
+    async fn aufraeumen_laesst_sich_nicht_ausblenden() {
+        let q = Queue::default();
+        let item = at(1, Stand::Done, "1.zip");
+        observed(&q, std::slice::from_ref(&item), Unpack::Ask);
+        q.inner.lock().unwrap().jobs[0].status = Status::Cleaning;
+        q.dismiss(None);
+        q.dismiss(Some(&[q.views()[0].key]));
+        q.observe(&[], Unpack::Ask);
+        assert_eq!(kinds(&q), [(1, Kind::Cleaning)]);
+        assert!(q.active() && q.save().is_none() && q.order(&item, None, false, false).is_err());
+    }
+
+    #[tokio::test]
+    async fn absturz_eines_archivs_stoppt_die_schlange_nicht() {
+        let q = Queue::default();
+        let items = [at(1, Stand::Done, "1.zip"), at(2, Stand::Done, "2.zip")];
+        observed(&q, &items, Unpack::Auto);
+        let w = Fake::new(&q, &items, |t, _| if t.item.id == 1 { panic!("kaputt") } else { End::Done("D:/x".into()) });
+        while q.turn(&w).await {}
+        assert_eq!(kinds(&q), [(1, Kind::Problem), (2, Kind::Done)]);
+        assert!(!q.reads(1));
+    }
+
+    #[tokio::test]
+    async fn vorhandener_zielordner_wird_gemeldet_bevor_etwas_anfaengt() {
+        let dir = tempfile::tempdir().unwrap();
+        let item = entry(1, Stand::Done, &dir.path().join("a.zip").to_string_lossy());
+        std::fs::create_dir(dir.path().join("a.zip.entpackt")).unwrap();
+        let q = Queue::default();
+        q.order(&item, None, false, false).unwrap();
+        let w = Fake::new(&q, &[item], done);
+        assert!(!q.turn(&w).await);
+        assert!(w.log.lock().unwrap().is_empty());
+        assert!(q.views()[0].error.as_ref().unwrap().starts_with("Der Zielordner existiert bereits: "));
+    }
+
+    #[tokio::test]
+    async fn beenden_sichert_auch_wenn_das_loeschen_haengt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.zip");
+        std::fs::write(&path, "PK").unwrap();
+        let m = manager(&[(&path, Stand::Done)]);
+        let item = m.get(1).unwrap();
+        let q = Queue::default();
+        q.load(&m);
+        q.order(&item, None, false, false).unwrap();
+        let (release, stuck) = std::sync::mpsc::channel::<()>();
+        let stuck = Mutex::new(stuck);
+        let w = Fake::new(&q, &[item], move |t, watch| {
+            let end = endless(t, watch);
+            let _ = stuck.lock().unwrap().recv_timeout(Duration::from_secs(20));
+            end
+        });
+        let q1 = q.clone();
+        let running = tokio::spawn(async move { q1.turn(&w).await });
+        until(|| kinds(&q) == [(1, Kind::Running)]).await;
+        let start = Instant::now();
+        let hold = q.halt(&m, Duration::from_millis(500)).await;
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(m.note(KEY).unwrap().unwrap().contains("waiting"));
+        release.send(()).unwrap();
+        running.await.unwrap();
+        drop(hold);
+        // Ohne Haenger wartet es nur so lange wie noetig
+        let start = Instant::now();
+        let _hold = q.halt(&m, Duration::from_secs(20)).await;
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn beenden_vergisst_nichts_gerade_fertig_gewordenes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.zip");
+        std::fs::write(&path, "PK").unwrap();
+        let m = manager(&[(&path, Stand::Done)]);
+        let q = Queue::default();
+        q.load(&m);
+        q.observe(&[Item { state: Stand::Running, ..m.get(1).unwrap() }], Unpack::Ask);
+        let _hold = q.halt(&m, Duration::from_secs(20)).await;
+        assert!(m.note(KEY).unwrap().unwrap().contains("offered"));
+    }
+
+    #[tokio::test]
+    async fn dateien_unter_7zip_bleiben_der_eintrag_darf_gehen() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["a.part1.rar", "a.part2.rar", "b.zip"].map(|n| dir.path().join(n));
+        paths.iter().for_each(|p| std::fs::write(p, "x").unwrap());
+        let m = manager(&paths.each_ref().map(|p| (p.as_path(), Stand::Done)));
+        let items = m.list().unwrap();
+        let q = Queue::default();
+        let part1 = items.iter().find(|i| i.id == 1).unwrap();
+        q.order(part1, None, false, false).unwrap();
+        assert!(q.none_reading(&[1, 2, 3]).is_ok(), "Wartendes sperrt nichts");
+        let (q1, w) = (q.clone(), Fake::new(&q, &items, endless));
+        let running = tokio::spawn(async move { q1.turn(&w).await });
+        until(|| q.reads(2) && kinds(&q)[0].1 == Kind::Running).await;
+        assert!(q.none_reading(&[3, 2]).is_err() && q.none_reading(&[3]).is_ok());
+        assert!(q.order(part1, None, false, false).is_err());
+
+        let removed = q.remove_items(&m, &[2, 3], FileMode::Delete).await.unwrap();
+        assert_eq!((removed.removed, removed.failed), (vec![3], vec![NotRemoved { id: 2, reason: READING.into() }]));
+        assert!(paths[1].exists() && !paths[2].exists() && m.get(2).is_ok());
+        let removed = q.remove_items(&m, &[2], FileMode::Keep).await.unwrap();
+        assert_eq!(removed.removed, [2]);
+        assert!(paths[1].exists());
+        q.hold();
+        running.await.unwrap();
+    }
+
+    /// Die Befehle selbst brauchen ein Fenster. Hier zaehlt nur: erst nachsehen, dann aendern.
+    #[test]
+    fn neu_laden_prueft_vor_jeder_aenderung() {
+        for (code, name) in [(include_str!("lib.rs"), "fn redownload_items("), (include_str!("reload.rs"), "fn reload_items(")] {
+            let body = code.split(name).nth(1).unwrap();
+            let body = &body[body.find("{\n").unwrap() + 2..];
+            assert!(body.trim_start().starts_with("archives.none_reading(&ids)?;"), "{name}");
+        }
+    }
+
+    #[test]
+    fn das_fenster_meldet_sofort_was_nicht_geht() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["a.part1.rar", "a.part2.rar", "b.zip", "c.zip"].map(|n| dir.path().join(n));
+        paths.iter().for_each(|p| std::fs::write(p, b"Rar!\x1a\x07\x01\x00").unwrap());
+        std::fs::write(&paths[3], b"PK\x03\x04").unwrap();
+        let states = [Stand::Done, Stand::Done, Stand::Done, Stand::Paused];
+        let m = manager(&std::array::from_fn::<_, 4, _>(|i| (paths[i].as_path(), states[i])));
+        let q = Queue::default();
+        assert!(q.request(&m, 3, None, false, false).unwrap_err().contains("keine unterstützte"));
+        assert!(q.request(&m, 4, None, false, false).unwrap_err().contains("erst nach Abschluss"));
+        assert!(q.request(&m, 1, Some("a\nb".into()), false, false).unwrap_err().contains("Zeilenumbruch"));
+        assert!(q.views().is_empty());
+        // Ueber Teil 2 aufgerufen: Der Auftrag gehoert trotzdem zu Teil 1
+        q.request(&m, 2, Some("geheim".into()), true, true).unwrap();
+        q.request(&m, 1, None, false, false).unwrap();
+        assert_eq!(kinds(&q), [(1, Kind::Waiting)]);
+        assert!(q.inner.lock().unwrap().jobs[0].password.is_none(), "der letzte Klick zaehlt");
+        std::fs::create_dir(dir.path().join("a.part1.rar.entpackt")).unwrap();
+        assert!(q.request(&m, 1, None, false, false).unwrap_err().contains("existiert bereits"));
+    }
+
+    fn seven_zip(mgr: &Manager, known: fn() -> Res<Vec<String>>, keep: fn(&str) -> Res<()>) -> SevenZip {
+        let tool = PathBuf::from(std::env::var_os("VELO_7ZIP").expect("VELO_7ZIP setzen"));
+        SevenZip { mgr: mgr.clone(), tool: Arc::new(move || Ok(tool.clone())), known, keep, notice: Arc::new(|t| panic!("{t}")) }
+    }
+
+    /// Ordner mit dem Beispielarchiv (Passwort „Testkennwort“) und ein Manager, der es kennt
+    fn example() -> (tempfile::TempDir, Manager, Queue) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("beispiel.7z");
+        std::fs::write(&path, include_bytes!("../tests/fixtures/beispiel.7z")).unwrap();
+        let m = manager(&[(&path, Stand::Done)]);
+        (dir, m, Queue::default())
+    }
+
+    fn names(dir: &tempfile::TempDir) -> Vec<String> {
+        let mut all: Vec<_> = dir.path().read_dir().unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        all.sort();
+        all
+    }
+
+    #[tokio::test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    async fn findet_ein_gemerktes_passwort_und_holt_es_nach_oben() {
+        static KEPT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let (dir, m, q) = example();
+        let w = seven_zip(&m, || Ok(vec!["nein".into(), "Testkennwort".into()]), |p| {
+            KEPT.lock().unwrap().push(p.into());
+            Ok(())
+        });
+        q.request(&m, 1, Some("auch nicht".into()), false, false).unwrap();
+        assert!(q.turn(&w).await);
+        let folder = dir.path().join("beispiel.7z.entpackt");
+        assert_eq!(q.views()[0].folder.as_deref(), Some(folder.as_path()));
+        assert!(folder.is_dir());
+        assert_eq!(*KEPT.lock().unwrap(), ["Testkennwort"]);
+        assert_eq!(names(&dir), ["beispiel.7z", "beispiel.7z.entpackt"]);
+    }
+
+    #[tokio::test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    async fn falsches_passwort_fragt_nach_und_wird_nicht_gemerkt() {
+        let (dir, m, q) = example();
+        let w = seven_zip(&m, || Err("Speicher zu".into()), |_| panic!("nichts zu merken"));
+        q.request(&m, 1, None, false, false).unwrap();
+        assert!(q.turn(&w).await);
+        assert_eq!((kinds(&q), q.views()[0].error.clone()), (vec![(1, Kind::Password)], None));
+        q.request(&m, 1, Some("falsch".into()), true, false).unwrap();
+        assert!(q.turn(&w).await);
+        assert_eq!((kinds(&q), q.views()[0].error.as_deref()), (vec![(1, Kind::Password)], Some(archive::DOUBT)));
+        assert!(q.inner.lock().unwrap().jobs[0].password.is_none());
+        assert_eq!(names(&dir), ["beispiel.7z"]);
+    }
+
+    #[tokio::test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    async fn zu_wenig_platz_endet_ohne_reste_und_geht_spaeter() {
+        static KEPT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let (dir, m, q) = example();
+        m.set_free_space(|_| Some(velo_core::RESERVE));
+        let w = seven_zip(&m, || Ok(Vec::new()), |p| {
+            KEPT.lock().unwrap().push(p.into());
+            Ok(())
+        });
+        q.request(&m, 1, Some("Testkennwort".into()), true, false).unwrap();
+        assert!(q.turn(&w).await);
+        let error = q.views()[0].error.clone().unwrap();
+        assert!(error.starts_with("Zu wenig Platz auf ") && error.ends_with(" zum Entpacken (es fehlen 0.1 GB)"), "{error}");
+        assert_eq!(names(&dir), ["beispiel.7z"]);
+        assert!(KEPT.lock().unwrap().is_empty());
+        m.set_free_space(|_| Some(u64::MAX));
+        q.accept(Some(&[q.views()[0].key]));
+        assert!(q.turn(&w).await);
+        assert_eq!((kinds(&q), KEPT.lock().unwrap().clone()), (vec![(1, Kind::Done)], vec!["Testkennwort".to_string()]));
+    }
+
+    #[tokio::test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    async fn unvollstaendiges_faengt_nicht_an_ausser_auf_wunsch() {
+        let dir = tempfile::tempdir().unwrap();
+        let film = crate::rar5::sample::film();
+        let paths = [1, 2, 4].map(|n| dir.path().join(format!("Film.part{n}.rar")));
+        for (p, n) in paths.iter().zip([0, 1, 3]) {
+            std::fs::write(p, &film[n]).unwrap();
+        }
+        let m = manager(&paths.each_ref().map(|p| (p.as_path(), Stand::Done)));
+        let (q, w) = (Queue::default(), seven_zip(&m, || Ok(Vec::new()), |_| Ok(())));
+        q.request(&m, 1, None, false, false).unwrap();
+        assert!(q.turn(&w).await);
+        assert_eq!((kinds(&q), q.views()[0].error.clone()), (vec![(1, Kind::Problem)], None));
+        q.request(&m, 1, None, false, true).unwrap();
+        assert!(q.turn(&w).await);
+        let error = q.views()[0].error.clone().unwrap();
+        assert!(error.starts_with("Ein Teil des Archivs fehlt: "), "{error}");
+        assert_eq!(names(&dir).len(), 3, "keine Reste");
+    }
+}

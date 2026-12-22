@@ -6,6 +6,7 @@ mod archive;
 mod archive_jobs;
 mod archive_parts;
 mod archive_passwords;
+mod archive_queue;
 mod awake;
 mod browser_jobs;
 mod browser_queue;
@@ -39,7 +40,7 @@ use velo_core::{AddOptions, Item, LinkCheck, Manager, NetStatus, Settings, Tick}
 use velo_bridge::{Reply, Request};
 use velo_engine::net::NetInterface;
 
-use archive_jobs::ArchiveJob;
+use archive_queue::Queue;
 use browser_jobs::{Existing, Wish};
 use folders::wanted_dir;
 use waiting::{adapters, blocking, net_guard};
@@ -484,7 +485,10 @@ async fn resume(app: tauri::AppHandle, s: State<'_, AppState>, id: i64) -> Res<(
 }
 
 #[tauri::command]
-async fn remove(app: tauri::AppHandle, s: State<'_, AppState>, id: i64, delete_file: bool) -> Res<()> {
+async fn remove(app: tauri::AppHandle, s: State<'_, AppState>, archives: State<'_, Queue>, id: i64, delete_file: bool) -> Res<()> {
+    if delete_file {
+        archives.not_reading(id)?;
+    }
     s.mgr.remove(id, delete_file).await.map_err(err)?;
     drop_unwanted(&app, &s, false).await
 }
@@ -497,8 +501,14 @@ async fn clear_list(app: tauri::AppHandle, s: State<'_, AppState>, all: bool, de
 }
 
 #[tauri::command]
-async fn remove_items(app: tauri::AppHandle, s: State<'_, AppState>, ids: Vec<i64>, files: velo_core::FileMode) -> Res<velo_core::Removed> {
-    let removed = s.mgr.remove_items(&ids, files).await.map_err(err)?;
+async fn remove_items(
+    app: tauri::AppHandle,
+    s: State<'_, AppState>,
+    archives: State<'_, Queue>,
+    ids: Vec<i64>,
+    files: velo_core::FileMode,
+) -> Res<velo_core::Removed> {
+    let removed = archives.remove_items(&s.mgr, &ids, files).await?;
     drop_unwanted(&app, &s, false).await?;
     Ok(removed)
 }
@@ -516,7 +526,8 @@ async fn drop_unwanted(app: &tauri::AppHandle, s: &AppState, paused: bool) -> Re
 }
 
 #[tauri::command]
-async fn redownload_items(s: State<'_, AppState>, ids: Vec<i64>) -> Res<()> {
+async fn redownload_items(s: State<'_, AppState>, archives: State<'_, Queue>, ids: Vec<i64>) -> Res<()> {
+    archives.none_reading(&ids)?;
     s.mgr.redownload_items(&ids).await.map_err(err)
 }
 
@@ -679,6 +690,9 @@ fn set_language(app: tauri::AppHandle, lang: String) -> Result<(), String> {
     tray.set_menu(Some(menu)).map_err(|e| e.to_string())
 }
 
+/// Laenger dauert „Beenden“ nie.
+const QUIT_LIMIT: Duration = Duration::from_secs(3);
+
 /// Tray-Symbol: Linksklick oeffnet, Menue mit Oeffnen/Beenden, Tooltip zeigt die Geschwindigkeit.
 fn build_tray(app: &tauri::App, mgr: Manager) -> tauri::Result<()> {
     let menu = tray_menu(app.handle())?;
@@ -690,11 +704,13 @@ fn build_tray(app: &tauri::App, mgr: Manager) -> tauri::Result<()> {
             "open" => show_main(app),
             "quit" => {
                 // Stand sichern, dann beenden. Beenden muss immer gehen.
-                let (m, app, archive) = (mgr.clone(), app.clone(), app.state::<ArchiveJob>().inner().clone());
+                let (m, app, archives) = (mgr.clone(), app.clone(), app.state::<Queue>().inner().clone());
+                // Ab hier faengt kein Archiv mehr an
+                std::mem::forget(archives.hold());
                 waiting::quit(
-                    Duration::from_secs(3),
+                    QUIT_LIMIT,
                     // 7-Zip liefe sonst allein weiter
-                    async move { tokio::join!(m.checkpoint_all(), archive.stop()); },
+                    async move { tokio::join!(m.checkpoint_all(), archives.halt(&m, QUIT_LIMIT)); },
                     move || app.exit(0),
                     || {
                         logbook::error("Ende", "Sichern dauerte zu lange");
@@ -781,7 +797,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updater::UpdateState::default())
         .manage(hoster_accounts::AccountChanges::default())
-        .manage(ArchiveJob::default())
+        .manage(Queue::default())
         .manage(trouble::Pending::default())
         .setup(move |app| {
             let data = app.path().app_data_dir()?;
@@ -803,7 +819,9 @@ pub fn run() {
             if !aside.is_empty() {
                 tauri::async_runtime::spawn_blocking(move || aside.iter().for_each(|p| keep::put_back(p)));
             }
-            leftovers::clean_up(&mgr);
+            let archives = app.state::<Queue>().inner().clone();
+            archives.load(&mgr);
+            archives.start(app.handle().clone(), mgr.clone(), leftovers::clean_up(&mgr));
             if let Err(e) = hoster_accounts::load(&mgr) {
                 logbook::error("Konten", e.to_string());
             }
@@ -848,7 +866,7 @@ pub fn run() {
                 browser.lock().unwrap().restore(&saved, Instant::now());
             }
             browser_queue::restore(&mgr, &browser);
-            activity::watch(app.handle().clone(), mgr.clone(), browser.clone(), app.state::<ArchiveJob>().inner().clone());
+            activity::watch(app.handle().clone(), mgr.clone(), browser.clone(), archives);
             moves::watch(app.handle().clone(), mgr.clone());
             let (h, m, b) = (app.handle().clone(), mgr.clone(), browser.clone());
             tauri::async_runtime::spawn(async move {
@@ -954,8 +972,11 @@ pub fn run() {
             moves::disk_space,
             archive_jobs::check_archive_parts,
             archive_jobs::test_archive,
-            archive_jobs::extract_archive,
             archive_jobs::cancel_archive,
+            archive_queue::archive_jobs,
+            archive_queue::start_archives,
+            archive_queue::extract_archive,
+            archive_queue::dismiss_archives,
             archive_passwords::archive_passwords,
             archive_passwords::remember_archive_password,
             archive_passwords::forget_archive_password,

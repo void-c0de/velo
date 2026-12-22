@@ -14,11 +14,13 @@ use velo_core::{Item, Manager};
 
 use crate::browser_jobs::{Job, Status, Wish, site};
 use crate::waiting::{blocking, net_guard};
+use crate::archive_queue::Queue;
 use crate::{AppState, Browser, Res, err, logbook, pump_browser};
 
 /// Wie viele davon erst der Browser holen muss.
 #[tauri::command]
-pub async fn reload_items(app: tauri::AppHandle, s: State<'_, AppState>, ids: Vec<i64>) -> Res<usize> {
+pub async fn reload_items(app: tauri::AppHandle, s: State<'_, AppState>, archives: State<'_, Queue>, ids: Vec<i64>) -> Res<usize> {
+    archives.none_reading(&ids)?;
     let m = s.mgr.clone();
     let (direct, pages) = blocking(move || split(&m, &ids)).await??;
     if !pages.is_empty() {

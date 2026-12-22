@@ -10,7 +10,7 @@ use std::time::Duration;
 /// Meldung nach „Abbrechen“. Die Oberflaeche zeigt sie nicht als Fehler.
 pub const CANCELLED: &str = "Abgebrochen";
 pub const PASSWORD: &str = "Archivpasswort fehlt oder ist falsch.";
-const DOUBT: &str = "Das Passwort ist falsch oder das Archiv ist beschädigt.";
+pub const DOUBT: &str = "Das Passwort ist falsch oder das Archiv ist beschädigt.";
 /// Mehr Fehlertext liest Velo nicht aus
 const MAX_STDERR: usize = 1024 * 1024;
 
@@ -346,7 +346,7 @@ fn usable(password: &str) -> bool {
     password.len() <= 4096 && !password.contains(['\n', '\r', '\0'])
 }
 
-fn format_of(archive: &Path, password: Option<&str>) -> Result<&'static str, String> {
+pub fn format_of(archive: &Path, password: Option<&str>) -> Result<&'static str, String> {
     if password.is_some_and(|p| !usable(p)) {
         return Err("Das Archivpasswort ist zu lang oder enthält einen Zeilenumbruch.".into());
     }
@@ -438,7 +438,6 @@ pub fn test(binary: &Path, archive: &Path, password: Option<&str>, watch: Watch)
 
 /// Welches der Passwoerter passt? `None`: Es ist keines noetig.
 /// Geprueft wird nur die geschuetzte Datei, die am schnellsten geht, nicht das ganze Archiv.
-#[cfg_attr(not(test), expect(dead_code))] // Die Warteschlange folgt
 pub fn unlock(binary: &Path, archive: &Path, passwords: &[String], watch: Watch) -> Result<Option<String>, String> {
     let watch = Watch { progress: &|_| {}, ..watch };
     let format = format_of(archive, None)?;
@@ -491,6 +490,15 @@ pub fn target(archive: &Path) -> Option<PathBuf> {
     Some(archive.with_file_name(name))
 }
 
+/// Der Zielordner, solange es ihn noch nicht gibt.
+pub fn vacant(archive: &Path) -> Result<PathBuf, String> {
+    let target = target(archive).ok_or("Der Archivname fehlt.")?;
+    if target.symlink_metadata().is_ok() {
+        return Err(format!("Der Zielordner existiert bereits: {}", target.display()));
+    }
+    Ok(target)
+}
+
 /// `room` erfaehrt vor dem ersten Schreiben die entpackte Groesse und kann ablehnen.
 /// `staged` erfaehrt den Zwischenordner, bevor etwas darin liegt. Er wird am Ende immer geloescht,
 /// ausser Velo endet vorher oder Windows sperrt eine Datei.
@@ -503,13 +511,7 @@ pub fn extract(
     staged: &dyn Fn(&Path),
 ) -> Result<PathBuf, String> {
     let format = format_of(archive, password)?;
-    let target = target(archive).ok_or("Der Archivname fehlt.")?;
-    if target.symlink_metadata().is_ok() {
-        return Err(format!(
-            "Der Zielordner existiert bereits: {}",
-            target.display()
-        ));
-    }
+    vacant(archive)?;
     let entries = contents(binary, archive, format, password, watch)?;
     room(entries.iter().fold(0, |sum, e| sum.saturating_add(e.size)))?;
 
@@ -536,12 +538,7 @@ pub fn extract(
         return Err(failure(&faults(&done.stderr, format, &entries), &done.stderr, password));
     }
     validate_tree(&contents).map_err(|e| e.to_string())?;
-    if target.symlink_metadata().is_ok() {
-        return Err(format!(
-            "Der Zielordner existiert bereits: {}",
-            target.display()
-        ));
-    }
+    let target = vacant(archive)?;
     fs::rename(&contents, &target)
         .map_err(|e| format!("Zielordner konnte nicht angelegt werden: {e}"))?;
     Ok(target)
