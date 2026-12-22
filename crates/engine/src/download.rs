@@ -273,9 +273,10 @@ impl Engine {
             // Nach einer Weiterleitung zaehlt der Server, der wirklich abgelehnt hat
             let host = self.host(resp.url());
             drop(resp);
+            // Machen sie schon fuer eine andere Anfrage Platz, reicht er vielleicht auch fuer diese
             let (own, can_give) = {
                 let h = host.lock().unwrap();
-                (h.accepted() > 0, h.can_give())
+                (h.accepted() > 0, h.can_give() || h.has_guests())
             };
             if !own && guest.is_none() {
                 return Err(Error::Throttled(refusal));
@@ -284,7 +285,7 @@ impl Engine {
             if fails > PROBE_RETRIES || long || !can_give && guest.is_none() {
                 return Err(Error::Crowded(refusal));
             }
-            let guest = guest.get_or_insert_with(|| Member::new(&host, 1));
+            let guest = guest.get_or_insert_with(|| Member::guest(&host));
             guest.refuse(fails >= TRANSIENT_THROTTLES, self.cfg.lock().unwrap().relearn);
             tokio::time::sleep(backoff(fails)).await;
         }

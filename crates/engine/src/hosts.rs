@@ -40,6 +40,18 @@ struct Entry {
     accepted: usize,
     /// Der Server hat diesem Download schon einmal geantwortet
     served: bool,
+    /// Nur eine Anfrage, siehe `Member::guest`
+    guest: bool,
+}
+
+/// Was vor den blossen Anfragen galt, die gerade laufen
+#[derive(Default)]
+struct Before {
+    total: Option<Limit>,
+    /// `total` hat erst eine Anfrage gelernt
+    learned: bool,
+    /// Inzwischen kam ein echter Download dazu: Dann sind die Plaetze wirklich knapp
+    joined: bool,
 }
 
 #[derive(Default)]
@@ -56,7 +68,8 @@ pub(crate) struct Host {
     peak_at: Option<Instant>,
     /// Zuletzt endete da ein Download
     left_at: Option<Instant>,
-    /// Laufende Downloads, aelteste zuerst
+    before: Option<Before>,
+    /// Laufende Downloads und Anfragen, aelteste zuerst
     downloads: Vec<Entry>,
     next_id: u64,
 }
@@ -80,6 +93,11 @@ impl Host {
     /// Hat ein laufender Download mehr als eine Verbindung, von denen er abgeben koennte?
     pub fn can_give(&self) -> bool {
         self.downloads.iter().any(|d| d.accepted > 1)
+    }
+
+    /// Machen die Downloads gerade fuer eine Anfrage Platz?
+    pub fn has_guests(&self) -> bool {
+        self.downloads.iter().any(|d| d.guest)
     }
 
     /// Verbindungen aller Downloads, die der Server gerade angenommen hat
@@ -139,7 +157,12 @@ impl Host {
             // sie welche ab, und bleibt es dabei, noch mehr: Velo zaehlt eine Verbindung auch
             // dann noch mit, wenn es nur noch aus dem Puffer liest.
             match &self.total {
-                None if all > 0 => self.total = Some(Limit::new(all, relearn)),
+                None if all > 0 => {
+                    self.total = Some(Limit::new(all, relearn));
+                    if let Some(b) = self.before.as_mut().filter(|b| b.total.is_none()) {
+                        *b = Before { total: Some(Limit::new(all, relearn)), learned: true, ..*b };
+                    }
+                }
                 Some(l) if firm => self.total = Some(Limit::new((l.n - 1).clamp(1, all.max(1)), relearn)),
                 _ => {}
             }
@@ -195,6 +218,18 @@ impl Host {
         }
         mine.max(1)
     }
+
+    /// Die letzte Anfrage ist vorbei. Was der Server ihretwegen ablehnte, gilt fuer die Downloads
+    /// nicht weiter: Sonst blieben sie bis zum Ende der Frist bei zu wenigen Verbindungen.
+    fn guests_left(&mut self) {
+        let Some(before) = self.before.take() else { return };
+        let Some(now) = self.total.take() else { return };
+        self.total = match before.total {
+            _ if before.learned && !before.joined => None,
+            Some(b) if b.n > now.n => Some(b),
+            _ => Some(now),
+        };
+    }
 }
 
 /// Meldet einen Download beim Server an, bis er endet.
@@ -205,10 +240,25 @@ pub(crate) struct Member {
 
 impl Member {
     pub fn new(host: &SharedHost, want: usize) -> Self {
+        Self::join(host, want, false)
+    }
+
+    /// Eine Anfrage, noch kein Download: Die anderen geben ihr einen Platz ab, solange sie da ist.
+    pub fn guest(host: &SharedHost) -> Self {
+        Self::join(host, 1, true)
+    }
+
+    fn join(host: &SharedHost, want: usize, guest: bool) -> Self {
         let mut h = host.lock().unwrap();
+        if !guest {
+            h.before.iter_mut().for_each(|b| b.joined = true);
+        } else if h.before.is_none() {
+            let total = h.total.as_ref().map(|l| Limit { ..*l });
+            h.before = Some(Before { total, ..Default::default() });
+        }
         let id = h.next_id;
         h.next_id += 1;
-        h.downloads.push(Entry { id, want, accepted: 0, served: false });
+        h.downloads.push(Entry { id, want, accepted: 0, served: false, guest });
         Self { host: host.clone(), id }
     }
 
@@ -224,11 +274,14 @@ impl Member {
 impl Drop for Member {
     fn drop(&mut self) {
         let mut h = self.host.lock().unwrap();
-        let served = h.served(self.id);
-        h.downloads.retain(|d| d.id != self.id);
+        let Some(i) = h.downloads.iter().position(|d| d.id == self.id) else { return };
+        let me = h.downloads.remove(i);
         h.left_at = Some(Instant::now());
+        if !h.has_guests() {
+            h.guests_left();
+        }
         // Kein Streit mehr. Oder der Download wurde nie bedient, dann lag es nicht an den Plaetzen.
-        if h.downloads.len() < 2 || !served {
+        if h.downloads.len() < 2 || !me.served && !me.guest {
             h.total = None;
         }
         // Plaetze sind frei geworden: nachsehen, ob doch mehr geht
@@ -253,7 +306,7 @@ mod tests {
     fn host(downloads: &[(usize, usize)]) -> Host {
         let mut h = Host::default();
         for (id, &(want, accepted)) in (0..).zip(downloads) {
-            h.downloads.push(Entry { id, want, accepted: 0, served: false });
+            h.downloads.push(Entry { id, want, accepted: 0, served: false, guest: false });
             (0..accepted).for_each(|_| h.accept(id, LONG));
         }
         h
@@ -371,6 +424,52 @@ mod tests {
         drop(h);
         drop(b);
         assert_eq!(shared.lock().unwrap().share(a.id), 2, "der Platz von B ist frei");
+    }
+
+    /// Zwei Downloads mit je zwei Verbindungen, `total` ist das gelernte Limit
+    fn pair(total: Option<usize>) -> (SharedHost, [Member; 2]) {
+        let shared = SharedHost::default();
+        let both = [Member::new(&shared, 2), Member::new(&shared, 2)];
+        let mut h = shared.lock().unwrap();
+        both.iter().for_each(|m| (0..2).for_each(|_| h.accept(m.id, LONG)));
+        h.total = total.map(|n| Limit::new(n, LONG));
+        drop(h);
+        (shared, both)
+    }
+
+    fn total(h: &SharedHost) -> Option<usize> {
+        h.lock().unwrap().total.as_ref().map(|l| l.n)
+    }
+
+    #[test]
+    fn anfragen_hinterlassen_das_limit_wie_es_war() {
+        for (known, bedient) in [(None, true), (None, false), (Some(4), true), (Some(4), false)] {
+            let (shared, _both) = pair(known);
+            let guests = [Member::guest(&shared), Member::guest(&shared)];
+            guests.iter().for_each(|g| [false, true, true].iter().for_each(|firm| g.refuse(*firm, LONG)));
+            assert_eq!(shares(&shared.lock().unwrap())[..2], [1, 1]);
+            let [a, b] = guests;
+            if bedient {
+                a.answered();
+            }
+            drop(a);
+            assert_eq!(shares(&shared.lock().unwrap())[..2], [1, 1], "die zweite wartet noch");
+            drop(b);
+            assert_eq!(total(&shared), known, "{known:?} {bedient}");
+            assert_eq!(shares(&shared.lock().unwrap()), [2, 2]);
+        }
+    }
+
+    #[test]
+    fn folgt_auf_die_anfrage_ein_download_teilen_sie_weiter() {
+        let (shared, _both) = pair(None);
+        let guest = Member::guest(&shared);
+        [false, true, true].iter().for_each(|firm| guest.refuse(*firm, LONG));
+        guest.answered();
+        let _c = Member::new(&shared, 2);
+        drop(guest);
+        assert_eq!(total(&shared), Some(4), "vier nahm der Server ja an");
+        assert_eq!(shares(&shared.lock().unwrap()), [2, 1, 1]);
     }
 
     #[test]

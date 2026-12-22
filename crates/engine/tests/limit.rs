@@ -347,3 +347,61 @@ async fn einziger_platz_belegt_nennt_velo_selbst_als_grund() {
     let e = eng.probe(&srv.url("/file?b"), &Default::default()).await.unwrap_err();
     assert!(e.is_throttle() && !e.is_crowded(), "{e:?}");
 }
+
+/// Zwei Downloads, die sich vier Plaetze teilen. Der Server gibt jeden erst nach `linger` frei.
+async fn two_downloads(eng: &Engine, dir: &Path, linger: u64) -> (TestServer, Download, Download) {
+    let mut cfg = limited(200 * MB, 4, MB);
+    cfg.release_delay = Some(Duration::from_millis(linger));
+    let srv = spawn(cfg).await;
+    let info = probe(eng, &srv).await;
+    let (a, b) = (start(eng, &info, &dir.join("a"), 2), start(eng, &info, &dir.join("b"), 2));
+    until("je zwei Verbindungen", || a.progress().connections == 2 && b.progress().connections == 2).await;
+    (srv, a, b)
+}
+
+/// Der LinkGrabber fragt nur an. Danach laden die Downloads wieder wie vorher, nicht erst, wenn
+/// das gelernte Limit nach zehn Minuten verfaellt.
+#[tokio::test(flavor = "multi_thread")]
+async fn blosse_anfrage_hinterlaesst_kein_niedrigeres_limit() {
+    let eng = engine(Duration::from_secs(600));
+    let dir = tempfile::tempdir().unwrap();
+    let (srv, a, b) = two_downloads(&eng, dir.path(), 1500).await;
+    let r = eng.probe(&srv.url("/file?c"), &Default::default()).await;
+    println!("Anfrage: {:?}, danach {} + {}", r.is_ok(), a.progress().connections, b.progress().connections);
+    // Der Platz bleibt nach der Anfrage noch fuenf Sekunden frei
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    until("beide wieder mit zwei", || a.progress().connections == 2 && b.progress().connections == 2).await;
+}
+
+/// Viele Links auf einmal pruefen: Haben die Downloads schon Platz gemacht, warten auch die
+/// naechsten Anfragen kurz, statt nach einer einzigen Ablehnung aufzugeben.
+#[tokio::test(flavor = "multi_thread")]
+async fn viele_anfragen_kommen_neben_laufenden_downloads_durch() {
+    let eng = std::sync::Arc::new(engine(Duration::from_secs(600)));
+    let dir = tempfile::tempdir().unwrap();
+    let (srv, a, b) = two_downloads(&eng, dir.path(), 300).await;
+    let next = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut tasks = vec![];
+    for _ in 0..8 {
+        let (eng, next, url) = (eng.clone(), next.clone(), srv.url("/file?"));
+        tasks.push(tokio::spawn(async move {
+            let mut ok = 0;
+            loop {
+                let n = next.fetch_add(1, Ordering::SeqCst);
+                if n >= 60 {
+                    return ok;
+                }
+                ok += usize::from(eng.probe(&format!("{url}{n}"), &Default::default()).await.is_ok());
+            }
+        }));
+    }
+    let t = Instant::now();
+    let mut ok = 0;
+    for t in tasks {
+        ok += t.await.unwrap();
+    }
+    println!("{ok} von 60 in {:?}", t.elapsed());
+    assert!(ok >= 35, "nur {ok} von 60 Links beantwortet");
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    until("beide wieder mit zwei", || a.progress().connections == 2 && b.progress().connections == 2).await;
+}
