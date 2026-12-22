@@ -1,6 +1,7 @@
 // Spiegelt die Rust-Typen aus velo-core / velo-store.
 
 import { type LangSetting } from "./i18n.svelte";
+import type { LookSettings } from "./themes/blocks";
 
 export type DlState = "queued" | "running" | "paused" | "done" | "failed";
 
@@ -125,6 +126,8 @@ export interface Settings {
   language?: LangSetting;
   /** Tempolimit für alles zusammen in Bytes/s, 0 = unbegrenzt */
   limit_bps: number;
+  /** Aussehen und Fenster-Effekte */
+  look?: LookSettings;
 }
 
 export interface NetStatus {

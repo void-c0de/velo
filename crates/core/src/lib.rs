@@ -298,6 +298,33 @@ pub struct Settings {
     /// Was nach fehlerfreiem Entpacken mit den Archivteilen geschieht.
     #[serde(default)]
     pub after_unpack: FileMode,
+    /// Aussehen der Oberflaeche und Fenster-Effekte.
+    #[serde(default)]
+    pub look: Look,
+}
+
+/// Das gewaehlte Theme und was der Nutzer daran getauscht hat. Welche Bausteine es gibt, weiss nur die
+/// Oberflaeche (`themes/blocks.ts`), hier wird nichts davon geprueft.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Look {
+    pub theme: String,
+    /// Baustein -> Wert, nur selbst getauschte
+    pub own: std::collections::BTreeMap<String, String>,
+    /// Bewegte Hintergruende: "full", "calm" oder "still"
+    pub motion: String,
+    /// Fenster wackelt beim Ziehen
+    pub wobble: bool,
+    /// Flaschengeist beim Minimieren
+    pub genie: bool,
+    /// Verbrennt beim Schliessen
+    pub burn: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self { theme: "standard".into(), own: Default::default(), motion: "full".into(), wobble: false, genie: false, burn: false }
+    }
 }
 
 fn auto_language() -> String {
@@ -314,7 +341,7 @@ fn default_effect() -> String {
 
 impl Settings {
     pub fn new(download_dir: PathBuf) -> Self {
-        Self { download_dir, max_parallel: 4, connections: 8, interface: None, window_effect: default_effect(), autostart: false, auto_parallel: true, language: auto_language(), limit_bps: 0, keep_awake: true, notify: true, unpack: Unpack::Ask, after_unpack: FileMode::Keep }
+        Self { download_dir, max_parallel: 4, connections: 8, interface: None, window_effect: default_effect(), autostart: false, auto_parallel: true, language: auto_language(), limit_bps: 0, keep_awake: true, notify: true, unpack: Unpack::Ask, after_unpack: FileMode::Keep, look: Look::default() }
     }
 }
 
@@ -2781,6 +2808,24 @@ mod tests {
             let v = serde_json::to_value(s).unwrap();
             assert_eq!((&v["unpack"], &v["after_unpack"]), (&unpack.into(), &after.into()));
         }
+    }
+
+    #[test]
+    fn alte_einstellungen_behalten_den_gewohnten_look_ohne_effekte() {
+        let mut v = serde_json::to_value(Settings::new("C:/dl".into())).unwrap();
+        v.as_object_mut().unwrap().remove("look");
+        let old = serde_json::from_value::<Settings>(v).unwrap();
+        assert_eq!(old, Settings::new("C:/dl".into()), "wie bei einer neuen Installation");
+        assert_eq!(serde_json::to_value(old.look).unwrap(), serde_json::json!({ "theme": "standard", "own": {}, "motion": "full", "wobble": false, "genie": false, "burn": false }));
+    }
+
+    #[test]
+    fn selbst_getauschte_bausteine_ueberleben_das_speichern_auch_unbekannte() {
+        let mut v = serde_json::to_value(Settings::new("C:/dl".into())).unwrap();
+        v["look"] = serde_json::json!({ "theme": "liquid", "own": { "buttons": "windows", "kommt_erst_noch": "x" }, "wobble": true });
+        let look = serde_json::from_value::<Settings>(v).unwrap().look;
+        assert_eq!((look.theme.as_str(), look.own["buttons"].as_str(), look.own["kommt_erst_noch"].as_str()), ("liquid", "windows", "x"));
+        assert_eq!((look.motion.as_str(), look.wobble, look.genie, look.burn), ("full", true, false, false));
     }
 
     #[test]
