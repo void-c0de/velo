@@ -594,6 +594,12 @@ impl Manager {
             return Err(e.into());
         }
         self.step("gespeichert");
+        if row.state == State::Done
+            && let Ok(f) = OpenOptions::new().write(true).open(&j.to)
+        {
+            // Bis 0.5.3 blieben fertige Dateien markiert
+            velo_engine::unmark_sparse(&f);
+        }
         self.finish_move(id, &j, row.state != State::Done);
         self.drop_empty_dir(&j.from);
         Ok(j.to)
@@ -662,6 +668,8 @@ impl Manager {
             let (drive, missing) = (drive(&j.to), gigabytes(need - room));
             return Err(fail(format!("Zu wenig Platz auf {drive}. Es fehlen {missing:.1} GB.")));
         }
+        // Vor dem Oeffnen, danach kommt niemand mehr an die Datei
+        let zone = velo_engine::zone::read(&src);
         let input = open_source(&src, job).map_err(explain)?;
         let before = input.metadata()?;
         if !j.is_original(&before) {
@@ -696,6 +704,9 @@ impl Manager {
                 let done = job.done.fetch_add(n as u64, SeqCst) + n as u64;
                 self.inner.busy.lock().unwrap().insert(id, Some((j.to.clone(), total - done)));
             }
+        }
+        if let Some(mark) = zone {
+            velo_engine::zone::write(&copy, &mark);
         }
         if let Ok(t) = before.modified() {
             let _ = out.set_modified(t);

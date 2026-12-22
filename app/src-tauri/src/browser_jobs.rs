@@ -147,6 +147,12 @@ fn new_token() -> Result<String, String> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
+/// Nennt der Browser eine andere Nummer, als der Auftrag erwartet? Unsichtbare Zeichen zaehlen nicht.
+fn other_file(j: &Job, name: Option<&str>) -> bool {
+    let clean = velo_engine::filename::sanitize;
+    matches!((j.wish.filename.as_deref(), name), (Some(w), Some(n)) if other_number(&clean(w), &clean(n)))
+}
+
 impl Jobs {
     /// Ein Auftrag je Seite. Nur mehrere Eintraege derselben Seite brauchen je einen eigenen.
     pub fn add_wish(&mut self, url: &str, wish: Wish, now: Instant) -> Result<String, String> {
@@ -298,7 +304,7 @@ impl Jobs {
     /// Der Auftrag bleibt dann offen und der Nutzer startet ihn selbst.
     pub fn mixed_up(&mut self, token: &str, name: Option<&str>, now: Instant) -> bool {
         let Some(j) = self.get(token) else { return false };
-        let wrong = matches!((j.wish.filename.as_deref(), name), (Some(a), Some(b)) if other_number(a, b));
+        let wrong = other_file(j, name);
         if wrong {
             j.status = Status::Manual;
             j.since = now;
@@ -325,7 +331,8 @@ impl Jobs {
 
     /// Auftrag, der genau diese Datei erwartet, auch aus der letzten Sitzung.
     fn finish_named(&mut self, referer: Option<&str>, name: Option<&str>) -> Option<Job> {
-        let same = |j: &Job| matches!((j.wish.filename.as_deref(), name), (Some(w), Some(n)) if w.eq_ignore_ascii_case(n));
+        let clean = velo_engine::filename::sanitize;
+        let same = |j: &Job| matches!((j.wish.filename.as_deref(), name), (Some(w), Some(n)) if clean(w).eq_ignore_ascii_case(&clean(n)));
         let i = self.open_on(referer, &[Status::Manual, Status::Paused]).find(|(_, j)| same(j))?.0;
         Some(self.list.remove(i))
     }
@@ -337,8 +344,7 @@ impl Jobs {
         let i = {
             let mut open = self.open_on(referer, &[Status::Manual]);
             let (i, j) = open.next()?;
-            let wrong = matches!((j.wish.filename.as_deref(), name), (Some(w), Some(n)) if other_number(w, n));
-            (open.next().is_none() && !wrong).then_some(i)?
+            (open.next().is_none() && !other_file(j, name)).then_some(i)?
         };
         Some(self.list.remove(i))
     }
@@ -580,6 +586,35 @@ mod tests {
         j.list[1].status = Status::Manual;
         assert_eq!(j.take(None, page, Some("film.part64.rar"), t).unwrap().url.path(), "/64");
         assert_eq!(j.take(None, page, Some("Film.part61.rar"), t).unwrap().token, token);
+    }
+
+    /// Velo erwartet den bereinigten Namen, der Browser nennt noch den des Servers.
+    #[test]
+    fn getarnter_name_findet_seinen_auftrag() {
+        for (wish, name) in [("Film.rar", "Film\u{200f}.rar"), ("Film\u{200f}.rar", "Film.rar")] {
+            let (mut j, t) = (Jobs::default(), Instant::now());
+            for (url, file) in [("https://a.example/1", wish), ("https://a.example/2", "Anders.rar")] {
+                j.add(url, Some(file.into()), None, t).unwrap();
+            }
+            j.0.iter_mut().for_each(|j| j.status = Status::Manual);
+            let found = j.take(None, Some("https://a.example/"), Some(name), t);
+            assert_eq!(found.map(|j| j.url.path().to_string()).as_deref(), Some("/1"));
+        }
+    }
+
+    /// Ein unsichtbares Zeichen im Namen des Servers verdeckt die falsche Nummer nicht.
+    #[test]
+    fn getarnter_name_verdeckt_keine_falsche_nummer() {
+        for (wish, name) in [("Folge 3.mkv", "Folge 4\u{200f}.mkv"), ("Film.part61.rar", "Film.part60\u{200f}.rar"), ("Folge 3\u{200f}.mkv", "Folge 4.mkv")] {
+            let (mut j, t) = (Jobs::default(), Instant::now());
+            j.add("https://a.example/1", Some(wish.into()), None, t).unwrap();
+            let token = token_of(&j.next_to_open(t, true).unwrap());
+            assert!(j.event(&token, "claim", t));
+            assert!(j.take(Some(&token), None, Some(name), t).is_none(), "{wish} / {name}");
+            // Jetzt wartet der Auftrag auf einen Klick des Nutzers
+            j.0[0].status = Status::Manual;
+            assert!(j.take(None, Some("https://a.example/"), Some(name), t).is_none(), "{wish} / {name}");
+        }
     }
 
     #[test]

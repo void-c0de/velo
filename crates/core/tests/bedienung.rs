@@ -388,6 +388,60 @@ async fn automatisch_laedt_umbenanntes_nicht_doppelt() {
     assert_eq!(m.list().unwrap().len(), 1);
 }
 
+/// Bis 0.5.3 blieben unsichtbare Zeichen im Namen. Solche Eintraege laden trotzdem nicht doppelt.
+#[tokio::test(flavor = "multi_thread")]
+async fn alte_eintraege_mit_getarntem_namen_werden_erkannt() {
+    let srv = spawn_pages(vec![Page::file("/a", "a.bin", b"neu"), Page::file("/b", "b.bin", b"neu")]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path(), 4);
+    let it = m.add(&srv.url("/a"), start("a.bin")).await.unwrap();
+    until(&m, it.id, |i| i.state == State::Done).await;
+    let alt = dir.path().join("a\u{200f}.bin");
+    std::fs::rename(&it.path, &alt).unwrap();
+    let st = velo_store::Store::open(&dir.path().join("velo.db")).unwrap();
+    let mut info = st.get(it.id).unwrap().info;
+    info.filename = "a\u{200f}.bin".into();
+    st.set_path_and_info(it.id, &alt, &info).unwrap();
+    let (same, how) = m.add_or_reuse(&srv.url("/b"), start("a\u{200f}.bin")).await.unwrap();
+    assert_eq!((same.id, how), (it.id, Added::Already));
+}
+
+/// Dasselbe ohne Eintrag in der Liste: Der Vermerk nennt noch den alten Namen.
+#[tokio::test(flavor = "multi_thread")]
+async fn entfernte_dateien_mit_getarntem_namen_werden_erkannt() {
+    let srv = spawn_pages(vec![Page::file("/a", "A.bin", b"neu")]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path(), 4);
+    let it = m.add(&srv.url("/a"), start("A.bin")).await.unwrap();
+    until(&m, it.id, |i| i.state == State::Done).await;
+    let alt = dir.path().join("A\u{200f}.bin");
+    std::fs::rename(&it.path, &alt).unwrap();
+    let st = Store::open(&dir.path().join("velo.db")).unwrap();
+    let info = st.get(it.id).unwrap().info;
+    st.set_path_and_info(it.id, &alt, &info).unwrap();
+    m.remove(it.id, false).await.unwrap();
+    assert!(alt.exists() && m.list().unwrap().is_empty());
+    let (same, how) = m.add_or_reuse(&srv.url("/a"), AddOptions { start: true, ..Default::default() }).await.unwrap();
+    assert_eq!((Path::new(&same.path), how), (alt.as_path(), Added::Already));
+}
+
+/// Der Nutzer ersetzt im Browser die Datei mit dem unsichtbaren Zeichen, nicht die gleich aussehende daneben.
+#[tokio::test(flavor = "multi_thread")]
+async fn ersetzen_trifft_die_gewaehlte_datei_auch_mit_getarntem_namen() {
+    let srv = spawn_pages(vec![Page::file("/a", "Film.rar", b"neu")]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path(), 4);
+    let (gewaehlt, fremd) = (dir.path().join("Film\u{200b}.rar"), dir.path().join("Film.rar"));
+    std::fs::write(&gewaehlt, "alt").unwrap();
+    std::fs::write(&fremd, "fremd").unwrap();
+    let opts = AddOptions { replace: true, exact_name: true, ..start("Film\u{200b}.rar") };
+    let (it, how) = m.add_or_reuse(&srv.url("/a"), opts).await.unwrap();
+    assert_eq!(how, Added::New);
+    until(&m, it.id, |i| i.state == State::Done).await;
+    assert_eq!(std::fs::read(&fremd).unwrap(), b"fremd");
+    assert_eq!(std::fs::read(&gewaehlt).unwrap(), b"neu");
+}
+
 /// „Ersetzen“ mit Starttermin: Fertiges am selben Ort laedt erst zum Termin neu.
 #[tokio::test(flavor = "multi_thread")]
 async fn ersetzen_haelt_den_starttermin_ein() {

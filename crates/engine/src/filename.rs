@@ -94,8 +94,19 @@ pub fn from_url(url: &str) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-/// Macht einen Namen fuer Windows gueltig.
+/// Kehrt die Leserichtung um oder ist unsichtbar: Damit sieht „Rechnung.exe“ aus wie ein PDF. Die
+/// Verbinder U+200C und U+200D fehlen hier, Emojis und manche Sprachen brauchen sie.
+fn is_disguise(c: char) -> bool {
+    matches!(c, '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
+/// Macht einen Namen fuer Windows gueltig und entfernt tarnende Zeichen.
 pub fn sanitize(name: &str) -> String {
+    windows_name(&name.replace(is_disguise, ""))
+}
+
+/// Macht einen Namen fuer Windows gueltig, tarnende Zeichen bleiben.
+pub fn windows_name(name: &str) -> String {
     // nur der letzte Pfadteil (Schutz gegen "../../evil.exe")
     let name = name.rsplit(['/', '\\']).next().unwrap_or("");
     let mut s: String = name
@@ -158,6 +169,24 @@ mod tests {
         assert_eq!(from_url("https://x.org/dl/Datei%20Eins.zip?token=1").as_deref(), Some("Datei Eins.zip"));
         assert_eq!(from_url("https://x.org/a/b/").as_deref(), Some("b"));
         assert_eq!(from_url("https://x.org/"), None);
+    }
+
+    /// „Rechnung\u{202e}fdp.exe“ sieht im Explorer aus wie „Rechnungexe.pdf“.
+    #[test]
+    fn tarnende_zeichen_verschwinden() {
+        assert_eq!(sanitize("Rechnung\u{202e}fdp.exe"), "Rechnungfdp.exe");
+        for c in "\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}\u{200e}\u{200f}\u{61c}\u{200b}\u{feff}".chars() {
+            assert_eq!(sanitize(&format!("{c}a{c}.pdf{c}")), "a.pdf", "{:x}", c as u32);
+            assert_eq!(sanitize(&format!("C{c}ON.txt")), "_CON.txt");
+            assert_eq!(sanitize(&format!("a.exe.{c} {c}")), "a.exe");
+            assert_eq!(sanitize(&c.to_string()), "");
+        }
+        assert_eq!(from_content_disposition("attachment; filename*=UTF-8''a%E2%80%AEgpj.exe").as_deref(), Some("agpj.exe"));
+        assert_eq!(from_url("https://x.org/a%E2%80%AEgpj.exe").as_deref(), Some("agpj.exe"));
+        // Emojis und manche Sprachen brauchen die Verbinder
+        for name in ["👨\u{200d}👩\u{200d}👧.jpg", "می\u{200c}خواهم.txt", "שלום.pdf"] {
+            assert_eq!(sanitize(name), name);
+        }
     }
 
     #[test]

@@ -57,7 +57,7 @@ fn validate_listing(listing: &str) -> Result<(), String> {
         let unsafe_entry = match field {
             "Path" => value
                 .split(['/', '\\'])
-                .any(|part| part.is_empty() || velo_engine::filename::sanitize(part) != part),
+                .any(|part| part.is_empty() || velo_engine::filename::windows_name(part) != part),
             "Symbolic Link" | "Hard Link" | "Copy Link" => !value.is_empty(),
             "Alternate Stream" => value == "+",
             "Attributes" => value
@@ -529,9 +529,38 @@ mod tests {
         }
     }
 
+    /// Sonst liefe ein Programm aus einem geladenen Archiv ohne Warnung von Windows.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    fn entpacktes_erbt_die_markierung_aus_dem_internet() {
+        let mark = "[ZoneTransfer]\r\nZoneId=3\r\n";
+        for (name, bytes) in [
+            ("b.zip", &include_bytes!("../tests/fixtures/beispiel.zip")[..]),
+            ("b.7z", include_bytes!("../tests/fixtures/beispiel.7z")),
+            ("b.rar", include_bytes!("../tests/fixtures/beispiel.rar")),
+        ] {
+            for marked in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let input = dir.path().join(name);
+                fs::write(&input, bytes).unwrap();
+                if marked {
+                    fs::write(dir.path().join(format!("{name}:Zone.Identifier")), mark).unwrap();
+                }
+                assert!(tested(&input, Some("Testkennwort")).unwrap().clean());
+                let out = unpack(&input, Some("Testkennwort")).unwrap();
+                assert_eq!(fs::read(out.join("beispiel.txt")).unwrap(), b"Velo Archivtest");
+                let zone = fs::read_to_string(out.join("beispiel.txt:Zone.Identifier")).ok();
+                assert_eq!(zone.as_deref(), marked.then_some(mark), "{name}");
+            }
+        }
+    }
+
     #[test]
     fn archivliste_lehnt_unsichere_pfade_und_links_ab() {
         assert!(validate_listing("Path = Ordner\\Datei.txt\nAttributes = A\n").is_ok());
+        // Harmlos im Archiv: Solche Namen gibt es in arabischen und hebraeischen Archiven
+        assert!(validate_listing("Path = Ordner\u{200f}\\Datei\u{202e}\u{200b}.txt\n").is_ok());
         assert!(validate_listing("Path = ..\\fremd.txt\n").is_err());
         assert!(validate_listing("Path = Datei.txt:Zone.Identifier\n").is_err());
         assert!(validate_listing("Path = Ordner\nSymbolic Link = Ziel\n").is_err());

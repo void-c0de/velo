@@ -664,3 +664,56 @@ async fn leerer_paketordner_verschwindet() {
     }
     assert!(dir.path().join("laden").exists());
 }
+
+/// Bis 0.5.3 blieben fertige Dateien „sparse“, Windows bindet solche ISO-Dateien nicht ein.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn fertige_dateien_sind_nach_dem_umzug_nicht_sparse() {
+    use std::os::windows::fs::MetadataExt;
+    let sparse = |p: &str| std::fs::metadata(p).unwrap().file_attributes() & 0x200 != 0;
+    for kopieren in [false, true] {
+        let srv = spawn(Config::new(MB)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let m = open(dir.path());
+        m.set_move_probe(kopieren, |_| {});
+        let it = m.add(&srv.url("/file"), start()).await.unwrap();
+        m.fill_slots().await;
+        let it = fertig(&m, it.id).await;
+        velo_engine::mark_sparse(&std::fs::OpenOptions::new().write(true).open(&it.path).unwrap());
+        assert!(sparse(&it.path));
+        let zeit = std::fs::metadata(&it.path).unwrap().modified().unwrap();
+        let r = einer(m.move_items(&[it.id], &ziel(dir.path())).await);
+        assert_eq!(r.error, None);
+        assert!(!sparse(&r.path), "kopieren: {kopieren}");
+        assert_eq!(std::fs::metadata(&r.path).unwrap().modified().unwrap(), zeit);
+        assert_eq!(sha256_file(Path::new(&r.path)), expected_sha256(MB));
+    }
+}
+
+/// Die Warnung vor Dateien aus dem Internet darf durch einen Umzug weder verschwinden noch entstehen.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn markierung_aus_dem_internet_zieht_mit_um() {
+    let zone = |p: &str| std::fs::read_to_string(format!("{p}:Zone.Identifier")).ok();
+    for kopieren in [false, true] {
+        let srv = spawn(Config::new(MB)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let m = open(dir.path());
+        m.set_move_probe(kopieren, |_| {});
+        let it = m.add(&srv.url("/file"), start()).await.unwrap();
+        m.fill_slots().await;
+        let it = fertig(&m, it.id).await;
+        let zeit = std::fs::metadata(&it.path).unwrap().modified().unwrap();
+        let markiert = Some("[ZoneTransfer]\r\nZoneId=3\r\n".to_string());
+        let r = einer(m.move_items(&[it.id], &ziel(dir.path())).await);
+        assert_eq!((r.error, zone(&r.path)), (None, markiert.clone()), "kopieren: {kopieren}");
+        assert_eq!(std::fs::metadata(&r.path).unwrap().modified().unwrap(), zeit);
+        let neu = m.rename_item(it.id, "anders.iso").await.unwrap();
+        assert_eq!(zone(&neu), markiert);
+
+        // Vom Nutzer zugelassen
+        std::fs::remove_file(format!("{neu}:Zone.Identifier")).unwrap();
+        let r = einer(m.move_items(&[it.id], &dir.path().join("laden")).await);
+        assert_eq!((r.error, zone(&r.path)), (None, None));
+    }
+}

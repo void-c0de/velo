@@ -238,6 +238,8 @@ pub struct AddOptions {
     /// Genau `dir`/`filename` ersetzen, auch wenn es die Datei woanders schon gibt.
     /// Die alte bleibt liegen, bis die neue vollstaendig ist.
     pub replace: bool,
+    /// Der Nutzer hat genau diesen Namen gewaehlt: Tarnende Zeichen bleiben, sonst waere es eine andere Datei.
+    pub exact_name: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -1134,11 +1136,12 @@ impl Manager {
         });
         let s = self.settings();
         let dir = opts.dir.clone().unwrap_or(s.download_dir);
+        let clean = if opts.exact_name { velo_engine::filename::windows_name } else { velo_engine::filename::sanitize };
         let name = opts
             .filename
             .clone()
             .or(hoster_name)
-            .map(|n| velo_engine::filename::sanitize(&n))
+            .map(|n| clean(&n))
             .filter(|n| !n.is_empty())
             .or_else(|| (!info.filename.is_empty()).then(|| info.filename.clone()))
             .or_else(|| velo_engine::filename::from_url(url))
@@ -1148,7 +1151,9 @@ impl Manager {
             let size = info.size.filter(|s| *s > 0);
             let same = |r: &DownloadRow| {
                 let version = same_version(&r.info.etag, &r.info.last_modified, &info);
-                let named = r.info.filename == name || r.path.file_name().and_then(|n| n.to_str()) == Some(&name);
+                // Bis 0.5.3 blieben tarnende Zeichen im Namen
+                let is_name = |n: &str| n == name || velo_engine::filename::sanitize(n) == name;
+                let named = is_name(&r.info.filename) || r.path.file_name().and_then(|n| n.to_str()).is_some_and(is_name);
                 // Ohne Groesse muss die Kennung uebereinstimmen
                 let known_url = r.url == url && r.state == State::Done && (info.size.is_some() || version == Some(true));
                 r.info.size == info.size && version != Some(false) && (known_url || named && size.is_some())
@@ -1157,13 +1162,15 @@ impl Manager {
                 return self.reuse(row, url, &opts);
             }
             // Frueher geladen und nur aus der Liste entfernt
-            let path = dir.join(&name);
-            let known = self.inner.store.lock().unwrap().get_kv(&finished_key(&path))?;
-            if let (Some(size), Some(known)) = (size, known)
-                && is_finished(&known, size, &info)
-                && file_len(&path) == Some(size)
-            {
-                done = Some((path, size));
+            if let Some(size) = size {
+                let is_it = |path: &Path, known: &str| is_finished(known, size, &info) && file_len(path) == Some(size);
+                let path = dir.join(&name);
+                let known = self.inner.store.lock().unwrap().get_kv(&finished_key(&path))?;
+                done = match known {
+                    Some(known) if is_it(&path, &known) => Some(path),
+                    _ => self.disguised(&dir, &name)?.into_iter().find(|(p, known)| is_it(p, known)).map(|(p, _)| p),
+                }
+                .map(|p| (p, size));
             }
             // Fertig, aber die Datei ist weg: denselben Eintrag neu laden statt eines zweiten am selben Ort
             if done.is_none() && opts.start && opts.scheduled_at.is_none() && retry_at.is_none() {
@@ -1273,6 +1280,21 @@ impl Manager {
             self.launch(unix_seconds());
         }
         Ok((self.get(id)?, Added::New))
+    }
+
+    /// Aus der Liste entfernte Dateien, die ohne ihre tarnenden Zeichen `name` hiessen, mit Vermerk.
+    /// Bis 0.5.3 blieben solche Zeichen im Namen.
+    fn disguised(&self, dir: &Path, name: &str) -> Result<Vec<(PathBuf, String)>> {
+        let prefix = finished_key(&dir.join(""));
+        let known = self.inner.store.lock().unwrap().kv_prefix(&prefix)?;
+        let name = name.to_lowercase();
+        let hits = known.into_iter().filter_map(|(key, value)| {
+            let old = &key[prefix.len()..];
+            let same = !old.contains(['/', '\\']) && old != name && velo_engine::filename::sanitize(old) == name;
+            // Der Vermerk ist klein geschrieben
+            same.then(|| (real_case(dir.join(old)), value))
+        });
+        Ok(hits.collect())
     }
 
     /// Belegt einen freien Namen mit einer leeren Datei. Das gelingt nur, wenn es sie noch nicht
@@ -2386,6 +2408,13 @@ fn place(order: &[i64], ids: &[i64], before: Option<i64>) -> Vec<i64> {
     };
     rest.splice(at..at, block);
     rest
+}
+
+/// Der Pfad mit der Schreibweise auf der Platte.
+fn real_case(path: PathBuf) -> PathBuf {
+    let key = path_key(&path);
+    let files = path.parent().and_then(|d| d.read_dir().ok()).into_iter().flatten().flatten();
+    files.map(|f| f.path()).find(|p| path_key(p) == key).unwrap_or(path)
 }
 
 fn finished_key(path: &Path) -> String {
