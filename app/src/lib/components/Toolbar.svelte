@@ -197,9 +197,9 @@
     padding: 0 14px 0 10px;
     border-radius: 8px;
     font-weight: 600;
-    color: #0e1020;
+    color: var(--on-accent);
     background: linear-gradient(120deg, var(--accent), var(--accent-2));
-    box-shadow: 0 4px 16px rgba(124, 140, 255, 0.35);
+    box-shadow: 0 4px 16px var(--accent-glow);
     transition: filter 150ms var(--ease), opacity 150ms var(--ease);
   }
   .go:hover {
@@ -214,7 +214,7 @@
     height: 14px;
     border-radius: 50%;
     border: 2px solid rgba(0, 0, 0, 0.25);
-    border-top-color: #0e1020;
+    border-top-color: var(--on-accent);
     animation: spin 700ms linear infinite;
   }
   @keyframes spin {

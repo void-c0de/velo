@@ -5,8 +5,6 @@
 
   let { segments, total, done }: { segments: SegView[]; total: number | null; done: boolean } = $props();
 
-  const COLORS = ["#7c9cff", "#b38cff", "#6fe3c1", "#ffcf6b", "#ff8fb0", "#7fd0ff", "#c3f07a", "#ff9f6b"];
-
   let canvas: HTMLCanvasElement;
   let w = $state(0);
   const H = 34;
@@ -32,6 +30,7 @@
       if (key === lastKey && !moving) return;
       lastKey = key;
       moving = false;
+      const colors = getComputedStyle(canvas).getPropertyValue("--lanes").split(",").map((c) => c.trim());
       if (canvas.width !== cw || canvas.height !== ch) {
         canvas.width = cw;
         canvas.height = ch;
@@ -54,7 +53,7 @@
         const sorted = [...segments].sort((a, b) => a.start - b.start);
         const x = (v: number) => (v / total) * cw;
         sorted.forEach((s, i) => {
-          const c = COLORS[i % COLORS.length];
+          const c = colors[i % colors.length];
           const target = s.committed;
           const cur = shown.get(s.start) ?? s.start;
           let next = cur + (target - cur) * Math.min(1, dt * 8);

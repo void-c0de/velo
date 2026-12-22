@@ -22,12 +22,15 @@
   import SettingsDialog from "$lib/components/SettingsDialog.svelte";
   import Toasts from "$lib/components/Toasts.svelte";
   import Toolbar from "$lib/components/Toolbar.svelte";
+  import ThemeStage from "$lib/components/ThemeStage.svelte";
   import { dl } from "$lib/downloads.svelte";
   import { extension } from "$lib/extension.svelte";
   import { dialogOpen, inField, isReload, isTyping, listFocus, nativeDialogOpen, onButton, rowOf } from "$lib/focus";
   import { keyAction, rowToFold } from "$lib/keys";
   import { grabber } from "$lib/linkgrabber.svelte";
   import { gsap } from "$lib/motion";
+  import type { ThemeId } from "$lib/themes/looks";
+  import { theme } from "$lib/themes/theme.svelte";
 
   let addInput = $state<HTMLInputElement>();
   let searchInput = $state<HTMLInputElement>();
@@ -35,6 +38,13 @@
 
   /** Fehler der Oberfläche, die sonst niemand sieht. Das Protokoll fasst Wiederholungen zusammen. */
   const onFault = (what: unknown) => void report(what);
+
+  // Vorschau: Themes von außen umschalten
+  const onTheme = (e: Event) => theme.set(...(e as CustomEvent<[ThemeId, boolean]>).detail);
+  $effect(() => {
+    addEventListener("velo-theme", onTheme);
+    return () => removeEventListener("velo-theme", onTheme);
+  });
 
   $effect(() => {
     extension.start().catch(onFault);
@@ -96,6 +106,7 @@
 
 <svelte:window onerror={(e: Event | string) => onFault(e instanceof ErrorEvent ? e.message : e)} onunhandledrejection={(e) => onFault(e.reason)} onpaste={onPaste} onkeydown={onKey} onkeydowncapture={(e) => import.meta.env.PROD && isReload(e) && e.preventDefault()} />
 
+{#if theme.look}<ThemeStage look={theme.look} />{/if}
 <div class="shell">
   <TitleBar />
   <div class="content" bind:this={content} inert={dl.settingsOpen || grabber.open}>

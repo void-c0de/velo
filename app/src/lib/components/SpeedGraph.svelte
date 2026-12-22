@@ -41,9 +41,11 @@
           const xm = (xa + xb) / 2;
           ctx.bezierCurveTo(xm, y(pts[i - 1]), xm, y(pts[i]), xb, y(pts[i]));
         }
+        const css = getComputedStyle(canvas);
+        const [a, b] = ["--accent", "--accent-2"].map((n) => css.getPropertyValue(n).trim());
         const grad = ctx.createLinearGradient(0, 0, cw, 0);
-        grad.addColorStop(0, "#7c9cff");
-        grad.addColorStop(1, "#b38cff");
+        grad.addColorStop(0, a);
+        grad.addColorStop(1, b);
         ctx.strokeStyle = grad;
         ctx.lineWidth = 1.8 * dpr;
         ctx.lineJoin = "round";
@@ -53,8 +55,8 @@
           ctx.lineTo(x0, ch);
           ctx.closePath();
           const g2 = ctx.createLinearGradient(0, 0, 0, ch);
-          g2.addColorStop(0, "rgba(140,150,255,0.28)");
-          g2.addColorStop(1, "rgba(140,150,255,0)");
+          g2.addColorStop(0, `color-mix(in srgb, ${a} 28%, transparent)`);
+          g2.addColorStop(1, `color-mix(in srgb, ${a} 0%, transparent)`);
           ctx.fillStyle = g2;
           ctx.fill();
         }

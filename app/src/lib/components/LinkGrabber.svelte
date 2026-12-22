@@ -370,7 +370,7 @@
     position: fixed;
     inset: 0;
     z-index: 40;
-    background: rgba(8, 10, 20, 0.55);
+    background: var(--scrim);
   }
   .card {
     position: fixed;
@@ -383,7 +383,7 @@
     display: flex;
     flex-direction: column;
     border-radius: 18px;
-    background: rgba(30, 31, 44, 0.98);
+    background: var(--pop-2);
     box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5), inset 0 0 0 1px var(--stroke-2);
     overflow: hidden;
   }

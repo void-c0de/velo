@@ -228,7 +228,7 @@
     border-radius: 9px;
     font-size: 11.5px;
     font-weight: 600;
-    color: #0e1020;
+    color: var(--on-accent);
     background: var(--accent);
   }
   .slot {

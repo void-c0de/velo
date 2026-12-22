@@ -52,7 +52,7 @@
     max-width: 420px;
     padding: 11px 14px;
     border-radius: 12px;
-    background: rgba(34, 36, 50, 0.96);
+    background: var(--pop);
     box-shadow: var(--shadow), inset 0 0 0 1px var(--stroke-2);
     font-size: 13px;
   }

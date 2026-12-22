@@ -3,6 +3,7 @@
   import { dl } from "$lib/downloads.svelte";
   import { KIND_LABEL } from "$lib/format";
   import { gsap } from "$lib/motion";
+  import { theme } from "$lib/themes/theme.svelte";
   import type { Filter, Kind } from "$lib/types";
   import Icon from "./Icon.svelte";
 
@@ -21,6 +22,7 @@
   // Die Markierung gleitet zum aktiven Eintrag
   $effect(() => {
     void dl.counts; // Kategorien darüber kommen und gehen
+    void theme.look; // jedes Theme hat eigene Abstände
     const el = nav?.querySelector<HTMLElement>(`[data-f="${dl.filter}"]`);
     if (!el || !pill) return;
     gsap.to(pill, { y: el.offsetTop, height: el.offsetHeight, duration: 0.45, ease: "power3.out" });

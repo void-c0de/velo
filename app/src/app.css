@@ -16,6 +16,16 @@
   --stroke: rgba(255, 255, 255, 0.075);
   --stroke-2: rgba(255, 255, 255, 0.13);
   --shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
+  /* Schrift auf der Akzentfarbe */
+  --on-accent: #0e1020;
+  --accent-glow: rgba(124, 140, 255, 0.35);
+  /* Undurchsichtige Flächen: Menüs, Hinweise, Dialoge */
+  --pop: rgba(32, 32, 40, 0.97);
+  --pop-2: rgba(30, 31, 44, 0.98);
+  --scrim: rgba(8, 10, 20, 0.55);
+  --big: linear-gradient(120deg, #fff, #c8d2ff);
+  /* Verbindungen im Segment-Band, der Reihe nach */
+  --lanes: #7c9cff, #b38cff, #6fe3c1, #ffcf6b, #ff8fb0, #7fd0ff, #c3f07a, #ff9f6b;
   --radius: 10px;
   --radius-lg: 14px;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -135,7 +145,7 @@ input {
 }
 .btn.primary,
 .btn.primary:hover:not(:disabled) {
-  color: #0e1020;
+  color: var(--on-accent);
   font-weight: 600;
   background: linear-gradient(120deg, var(--accent), var(--accent-2));
   box-shadow: none;
@@ -155,7 +165,7 @@ input {
   min-width: 150px;
   padding: 5px;
   border-radius: 11px;
-  background: rgba(32, 32, 40, 0.97);
+  background: var(--pop);
   box-shadow: var(--shadow), inset 0 0 0 1px var(--stroke-2);
   display: flex;
   flex-direction: column;

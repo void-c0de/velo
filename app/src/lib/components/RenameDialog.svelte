@@ -52,12 +52,12 @@
     width: min(460px, calc(100vw - 32px));
     padding: 24px;
     color: var(--text);
-    background: #1e1f2c;
+    background: var(--pop-2);
     border: 1px solid var(--stroke-2);
     border-radius: var(--radius-lg);
   }
   dialog::backdrop {
-    background: rgb(0 0 0 / 55%);
+    background: var(--scrim);
   }
   form {
     display: grid;

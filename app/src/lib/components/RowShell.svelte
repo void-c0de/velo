@@ -258,7 +258,7 @@
       min-width: 0;
       padding: 2px;
       border-radius: 10px;
-      background: rgba(44, 46, 62, 0.97);
+      background: var(--pop);
     }
     .row.solo:not(:hover, :focus-within) .actions {
       opacity: 0;

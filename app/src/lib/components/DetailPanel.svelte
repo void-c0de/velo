@@ -349,7 +349,7 @@
     font-size: 40px;
     font-weight: 700;
     letter-spacing: -0.02em;
-    background: linear-gradient(120deg, #fff, #c8d2ff);
+    background: var(--big);
     -webkit-background-clip: text;
     background-clip: text;
     color: transparent;
