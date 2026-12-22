@@ -1011,3 +1011,20 @@ async fn single_attempt(sh: &Arc<Shared>) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::Refusal;
+
+    #[test]
+    fn genannte_wartezeit_kurz_abwarten_lang_abgeben() {
+        let e = |retry_after| Error::Throttled(Refusal { status: 429, retry_after });
+        // Beim Segmentwechsel sind zwei Absagen normal
+        assert!(pause(1, &e(Some(3600))).unwrap() < Duration::from_secs(1));
+        assert!(pause(TRANSIENT_THROTTLES, &e(Some(10))).unwrap() >= Duration::from_secs(10));
+        assert_eq!(pause(TRANSIENT_THROTTLES, &e(Some(3600))), None);
+        assert!(pause(MAX_RETRIES, &e(None)).is_some());
+        assert_eq!(pause(MAX_RETRIES + 1, &e(None)), None);
+    }
+}
