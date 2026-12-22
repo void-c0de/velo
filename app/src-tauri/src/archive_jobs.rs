@@ -254,7 +254,7 @@ pub async fn extract_archive(
             leftovers::remember(&mgr, dir);
             let _ = staging.set(dir.to_path_buf());
         };
-        let done = archive::extract(&tool, &path, password.as_deref(), watch, &staged);
+        let done = archive::extract(&tool, &path, password.as_deref(), watch, &|_| Ok(()), &staged);
         if let Some(dir) = staging.get().filter(|dir| !leftovers::remove(&mgr, dir)) {
             let text = format!("Der Zwischenordner „{}“ ließ sich nicht löschen. Velo versucht es beim nächsten Start noch einmal.", dir.display());
             let _ = app.emit("velo://notice", serde_json::json!({ "kind": "error", "text": text }));
