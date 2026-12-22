@@ -32,7 +32,7 @@ Alles liegt im Projektordner. Nicht im Git: `target/` (Build), `dist/` (Erweiter
 ## Aufbau
 | Pfad | Inhalt |
 |---|---|
-| `crates/engine` | HTTP-Engine: Probe, dynamische Segmente, Resume/Checkpoints, GCRA-Limiter, pro Host gelerntes Verbindungslimit (`peak_accepted`), Schnittstellen-Bindung (`set_bind`) |
+| `crates/engine` | HTTP-Engine: Probe, dynamische Segmente, Resume/Checkpoints, GCRA-Limiter, pro Host gelerntes Verbindungslimit auf Zeit, geteilt nur bei Streit um Plätze (`hosts.rs`), Schnittstellen-Bindung (`set_bind`) |
 | `crates/core` | `Manager`: Warteschlange/Slots, SQLite über store, Kill-Switch (`net_guard`), `check_link` (LinkGrabber), Hoster-Auflösung (`direct`) |
 | `crates/store` | SQLite: downloads, segments, kv (Settings), Migration `headers`-Spalte |
 | `crates/links` | Link-Erkennung aus Text/HTML: `grab`, `grab_html`, `normalize` (Weiterleitungen, Tracking), `classify` (Direct/Video/Torrent/Magnet/Hoster/Page), `packages` (part1/2.rar) |
