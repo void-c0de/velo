@@ -483,6 +483,17 @@ pub fn unlock(binary: &Path, archive: &Path, passwords: &[String], watch: Watch)
     Err(PASSWORD.into())
 }
 
+/// Besteht das Archiv laut 7-Zip aus genau so vielen Teilen? Der Name allein beweist es nicht: Neben
+/// einer vollstaendigen x.zip kann eine fremde x.z01 liegen, die 7-Zip nie liest.
+pub fn has_volumes(binary: &Path, archive: &Path, password: Option<&str>, count: usize, watch: Watch) -> Result<bool, String> {
+    let format = format_of(archive, password)?;
+    let done = run(binary, archive, format, "l", &["-slt".into()], password, watch)?;
+    let text = String::from_utf8_lossy(&done.stdout);
+    let head = text.lines().take_while(|l| !l.starts_with("----------"));
+    let mut named = head.filter_map(|l| l.strip_prefix("Volumes = ")).map(|n| n.trim().parse() == Ok(count)).peekable();
+    Ok(done.ok && named.peek().is_some() && named.all(|same| same))
+}
+
 /// Hierhin entpackt Velo dieses Archiv.
 pub fn target(archive: &Path) -> Option<PathBuf> {
     let mut name = archive.file_name()?.to_os_string();
@@ -629,6 +640,22 @@ mod tests {
         fs::remove_file(temp.path().join("x.z01")).unwrap();
         assert!(unpack(&zip, None).is_err());
         assert_eq!(names(temp.path()), ["x.zip"]);
+    }
+
+    #[test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    fn zaehlt_die_teile_die_wirklich_dazugehoeren() {
+        let watch = Watch { cancelled: &IDLE, progress: &|_| {} };
+        let count = |archive: &Path, n| has_volumes(&tool(), archive, Some("Richtig"), n, watch).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let zip = split_zip(temp.path(), b"erste Haelfte, zweite Haelfte");
+        assert!(count(&zip, 2) && !count(&zip, 3));
+        let rar = film(temp.path(), &crate::rar5::sample::film());
+        let n = crate::rar5::sample::film().len();
+        assert!(count(&rar, n) && !count(&rar, n + 1));
+        // Allein nennt 7-Zip keine Anzahl
+        let alone = pack(temp.path(), "y.7z", &["-mhe=on"], &[("b.txt", b"b")]);
+        assert!(!count(&alone, 2));
     }
 
     #[test]

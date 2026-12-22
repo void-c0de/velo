@@ -3,6 +3,7 @@
 
 mod activity;
 mod archive;
+mod archive_cleanup;
 mod archive_jobs;
 mod archive_parts;
 mod archive_passwords;

@@ -51,8 +51,13 @@ pub struct Part {
 }
 
 impl Part {
+    /// Eintrag in der Liste
+    pub fn id(&self) -> Option<i64> {
+        self.item.map(|(id, ..)| id)
+    }
+
     pub fn problem(&self, kind: Kind, detail: Option<String>) -> Problem {
-        Problem { id: self.item.map(|(id, ..)| id), name: self.name.clone(), kind, detail }
+        Problem { id: self.id(), name: self.name.clone(), kind, detail }
     }
 }
 
@@ -90,8 +95,13 @@ fn is_zip(name: &str) -> bool {
     name.to_lowercase().ends_with(".zip")
 }
 
+/// Gleich fuer jede Schreibweise desselben Pfads
+pub fn path_key(p: &Path) -> String {
+    p.to_string_lossy().replace('/', "\\").to_lowercase()
+}
+
 fn folder_key(p: &Path) -> String {
-    p.parent().unwrap_or(p).to_string_lossy().replace('/', "\\").to_lowercase()
+    path_key(p.parent().unwrap_or(p))
 }
 
 /// So hiesse Teil `n`, wenn ein anderer Teil `like` heisst.
@@ -192,6 +202,14 @@ pub fn lead(item: &Item, items: &[Item]) -> Option<Item> {
 pub fn offer(item: &Item, items: &[Item]) -> Option<Item> {
     let done = item.state == State::Done && row(item, items).iter().all(|(_, i)| i.state == State::Done);
     done.then(|| lead(item, items))?
+}
+
+/// Heissen alle Teile so, wie 7-Zip sie ausgehend von Teil 1 sucht? Neben film.part2.rar koennte auch
+/// film.part02.rar liegen, gelesen hat es dann nur eine davon.
+pub fn in_step(all: &[Part]) -> bool {
+    let numbered = |p: &&Part| part_of(&p.name).is_some_and(|(set, _)| set.ends_with(".part.rar"));
+    let Some(first) = all.first().filter(|p| all.len() > 1 && numbered(p)) else { return true };
+    all.iter().all(|p| p.name.eq_ignore_ascii_case(&name_like(&first.name, p.number)))
 }
 
 /// Diese Datei oeffnet 7-Zip: Teil 1, bei x.z01 … x.zip die .zip.

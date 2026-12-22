@@ -14,6 +14,7 @@ use tauri::{Emitter as _, State};
 use velo_core::{FileMode, Item, Manager, NotRemoved, Removed, State as Stand, Unpack};
 
 use crate::archive::{self, Watch};
+use crate::archive_cleanup::{self as cleanup, Before, Trash};
 use crate::archive_jobs::{self, ArchiveJob, READING};
 use crate::waiting::blocking;
 use crate::{AppState, Res, archive_parts as parts, archive_passwords, err, leftovers, logbook};
@@ -136,6 +137,8 @@ pub struct Task {
 #[derive(Debug, PartialEq)]
 pub enum End {
     Done(PathBuf),
+    /// Entpackt, aufgeraeumt wird noch
+    Clean(PathBuf, Before),
     Password,
     Problem(Option<String>),
     /// Abgebrochen oder angehalten
@@ -148,6 +151,8 @@ pub trait Worker: Clone + Send + Sync + 'static {
     /// `false`: Einer der Eintraege zieht gerade um.
     fn free(&self, ids: &[i64]) -> bool;
     fn work(&self, task: &Task, watch: Watch) -> End;
+    /// Raeumt die Archivteile weg, waehrend schon das naechste Archiv laeuft.
+    fn clean(&self, folder: PathBuf, before: Before) -> impl Future<Output = Res<Option<String>>> + Send;
 }
 
 /// Stand und Ende eines Eintrags beim letzten Blick auf die Liste
@@ -475,15 +480,28 @@ impl Queue {
         }
     }
 
-    fn finish(&self, key: u64, end: End) {
+    /// Liefert, was noch aufzuraeumen ist. So lange bleiben die Teile gesperrt.
+    fn finish(&self, key: u64, end: End) -> Option<(PathBuf, Before)> {
         let mut inner = self.inner.lock().unwrap();
-        let Some(j) = inner.job(key) else { return };
+        let j = inner.job(key)?;
+        let end = match end {
+            End::Clean(folder, mut before) => {
+                if j.cancelled.load(Ordering::Relaxed) {
+                    before.doubt = Some("kurz vor dem Ende abgebrochen");
+                }
+                j.password = None;
+                j.status = Status::Cleaning;
+                return Some((folder, before));
+            }
+            other => other,
+        };
         j.ids.clear();
         j.status = match end {
             End::Done(folder) => {
                 j.password = None;
                 Status::Done { folder, note: None }
             }
+            End::Clean(..) => unreachable!("steht oben"),
             End::Password => Status::Password(j.password.take().map(|_| archive::DOUBT.into())),
             End::Problem(e) => Status::Problem(e),
             // Angehalten: Das Passwort bleibt fuer den naechsten Versuch im Speicher
@@ -492,6 +510,26 @@ impl Queue {
         if j.dropped && j.status == Status::Waiting {
             inner.jobs.retain(|j| j.key != key);
         }
+        None
+    }
+
+    /// Blockiert die Warteschlange nicht: Windows kann beim Papierkorb nachfragen.
+    fn tidy(&self, worker: &impl Worker, key: u64, folder: PathBuf, before: Before) {
+        let (q, w) = (self.clone(), worker.clone());
+        tokio::spawn(async move {
+            let (dir, b) = (folder.clone(), before.clone());
+            let end = tokio::spawn(async move { w.clean(dir, b).await }).await.unwrap_or_else(|e| {
+                logbook::error("Entpacken", format!("Aufraeumen abgestuerzt: {e}"));
+                Ok(before.note())
+            });
+            if let Some(j) = q.inner.lock().unwrap().job(key) {
+                j.ids.clear();
+                j.status = match end {
+                    Ok(note) => Status::Done { folder, note },
+                    Err(e) => Status::Problem(Some(e)),
+                };
+            }
+        });
     }
 
     /// Entpackt das naechste Archiv. `false`: Gerade gibt es nichts zu tun.
@@ -504,7 +542,9 @@ impl Queue {
             logbook::error("Entpacken", format!("Abgestuerzt: {e}"));
             End::Problem(Some("Das Archiv konnte nicht entpackt werden.".into()))
         });
-        self.finish(key, end);
+        if let Some((folder, before)) = self.finish(key, end) {
+            self.tidy(worker, key, folder, before);
+        }
         true
     }
 
@@ -586,6 +626,7 @@ struct SevenZip {
     known: fn() -> Res<Vec<String>>,
     keep: fn(&str) -> Res<()>,
     notice: Arc<dyn Fn(String) + Send + Sync>,
+    trash: Trash,
 }
 
 impl SevenZip {
@@ -597,10 +638,12 @@ impl SevenZip {
             known: archive_passwords::known,
             keep: archive_passwords::keep,
             notice: Arc::new(move |text| drop(b.emit("velo://notice", serde_json::json!({ "kind": "error", "text": text })))),
+            trash: Arc::new(velo_engine::disk::trash),
         }
     }
 
-    fn unpack(&self, task: &Task, archive: &Path, watch: Watch) -> Res<PathBuf> {
+    /// Zielordner und das Passwort, das gepasst hat
+    fn unpack(&self, task: &Task, archive: &Path, watch: Watch) -> Res<(PathBuf, Option<String>)> {
         let tool = (self.tool)()?;
         let known = (self.known)().unwrap_or_else(|e| {
             logbook::error("Entpacken", format!("Gemerkte Passwoerter nicht lesbar: {e}"));
@@ -628,12 +671,19 @@ impl SevenZip {
         }
         let done = done?;
         // Erst nach Erfolg, damit keine falschen Passwoerter in der Liste landen
-        if let Some(p) = password.filter(|p| task.remember || known.contains(p))
-            && let Err(e) = (self.keep)(&p)
+        if let Some(p) = password.as_ref().filter(|p| task.remember || known.contains(p))
+            && let Err(e) = (self.keep)(p)
         {
             logbook::error("Entpacken", format!("Passwort nicht gemerkt: {e}"));
         }
-        Ok(done)
+        Ok((done, password))
+    }
+
+    /// Hat 7-Zip wirklich alle diese Teile gelesen?
+    fn read_all(&self, archive: &Path, password: Option<&str>, count: usize, watch: Watch) -> bool {
+        let watch = Watch { progress: &|_| {}, ..watch };
+        let ask = |tool: PathBuf| archive::has_volumes(&tool, archive, password, count, watch);
+        count == 1 || (self.tool)().and_then(ask).unwrap_or(false)
     }
 }
 
@@ -648,11 +698,24 @@ impl Worker for SevenZip {
 
     fn work(&self, task: &Task, watch: Watch) -> End {
         let all = parts::parts(&task.item, &task.items);
-        if task.item.state != Stand::Done || !(task.force || parts::check(&all).is_empty()) {
+        // Vor der Pruefung: Was sich ab jetzt aendert, faellt beim Aufraeumen auf
+        let mut before = Before::look(&all, &task.items);
+        let clean = parts::check(&all).is_empty();
+        if task.item.state != Stand::Done || !(task.force || clean) {
             return End::Problem(None);
         }
-        match self.unpack(task, &parts::first(&all, &task.item), watch) {
-            Ok(folder) => End::Done(folder),
+        if !clean {
+            before.doubt = Some("trotz Problemen entpackt");
+        }
+        let archive = parts::first(&all, &task.item);
+        match self.unpack(task, &archive, watch) {
+            Ok((folder, _)) if self.mgr.settings().after_unpack == FileMode::Keep => End::Done(folder),
+            Ok((folder, password)) => {
+                if !self.read_all(&archive, password.as_deref(), all.len(), watch) {
+                    before.doubt = before.doubt.or(Some("7-Zip hat nicht alle Teile gelesen"));
+                }
+                End::Clean(folder, before)
+            }
             Err(e) if e == archive::CANCELLED => End::Stopped,
             Err(e) if e == archive::PASSWORD => End::Password,
             Err(e) => {
@@ -661,6 +724,10 @@ impl Worker for SevenZip {
                 End::Problem(Some(e))
             }
         }
+    }
+
+    fn clean(&self, folder: PathBuf, before: Before) -> impl Future<Output = Res<Option<String>>> + Send {
+        cleanup::clean(self.mgr.clone(), self.trash.clone(), folder, before)
     }
 }
 
@@ -711,7 +778,7 @@ impl Queue {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::archive_parts::tests::entry;
     use std::sync::atomic::AtomicUsize;
@@ -732,6 +799,8 @@ mod tests {
         shown: Arc<Mutex<Vec<View>>>,
         queue: Queue,
         work: Arc<Work>,
+        /// Fuer das echte Aufraeumen
+        cleaner: Option<(Manager, Trash)>,
     }
 
     impl Fake {
@@ -743,6 +812,7 @@ mod tests {
                 shown: Arc::default(),
                 queue: q.clone(),
                 work: Arc::new(work),
+                cleaner: None,
             }
         }
     }
@@ -758,6 +828,10 @@ mod tests {
         fn work(&self, task: &Task, watch: Watch) -> End {
             self.log.lock().unwrap().push(task.item.filename.clone());
             (self.work)(task, watch)
+        }
+        fn clean(&self, folder: PathBuf, before: Before) -> impl Future<Output = Res<Option<String>>> + Send {
+            let (mgr, trash) = self.cleaner.clone().expect("raeumt nicht auf");
+            cleanup::clean(mgr, trash, folder, before)
         }
     }
 
@@ -799,7 +873,7 @@ mod tests {
         q.observe(items, unpack);
     }
 
-    fn manager(items: &[(&Path, Stand)]) -> Manager {
+    pub fn manager(items: &[(&Path, Stand)]) -> Manager {
         let store = Store::open_in_memory().unwrap();
         for (path, state) in items {
             let info = velo_engine::ProbeInfo {
@@ -948,6 +1022,9 @@ mod tests {
         }
         fn work(&self, _: &Task, _: Watch) -> End {
             panic!("faengt trotzdem an")
+        }
+        async fn clean(&self, _: PathBuf, _: Before) -> Res<Option<String>> {
+            panic!("raeumt trotzdem auf")
         }
     }
 
@@ -1222,9 +1299,97 @@ mod tests {
         assert!(q.request(&m, 1, None, false, false).unwrap_err().contains("existiert bereits"));
     }
 
+    /// Zwei Archive, je ein fertiger Eintrag. Entpackt wird nur zum Schein.
+    async fn two(mode: FileMode, trash: Trash) -> (tempfile::TempDir, Manager, Queue, Fake) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["1.zip", "2.zip"].map(|n| dir.path().join(n));
+        paths.iter().for_each(|p| std::fs::write(p, "PK").unwrap());
+        let m = manager(&paths.each_ref().map(|p| (p.as_path(), Stand::Done)));
+        m.set_settings(Settings { after_unpack: mode, ..m.settings() }).await.unwrap();
+        let mut items = m.list().unwrap();
+        items.sort_by_key(|i| i.id);
+        let q = Queue::default();
+        items.iter().for_each(|i| q.order(i, None, false, false).unwrap());
+        let mut w = Fake::new(&q, &items, |t, _| {
+            let folder = archive::target(Path::new(&t.item.path)).unwrap();
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("a.txt"), "a").unwrap();
+            End::Clean(folder, Before::look(&parts::parts(&t.item, &t.items), &t.items))
+        });
+        w.cleaner = Some((m.clone(), trash));
+        (dir, m, q, w)
+    }
+
+    #[tokio::test]
+    async fn haengender_papierkorb_haelt_weder_die_schlange_noch_downloads_auf() {
+        let (release, stuck) = std::sync::mpsc::channel::<()>();
+        let stuck = Mutex::new(stuck);
+        let trash: Trash = Arc::new(move |all| {
+            if all[0].ends_with("1.zip") {
+                let _ = stuck.lock().unwrap().recv_timeout(Duration::from_secs(20));
+            }
+            all.iter().map(|p| std::fs::remove_file(p).map_err(|e| e.to_string())).collect()
+        });
+        let (dir, m, q, w) = two(FileMode::Trash, trash).await;
+        assert!(q.turn(&w).await && q.turn(&w).await);
+        until(|| kinds(&q) == [(1, Kind::Cleaning), (2, Kind::Done)]).await;
+        assert!(q.not_reading(1).is_err() && q.not_reading(2).is_ok());
+        assert!(q.save().is_none(), "Aufraeumen faengt nach einem Neustart nicht von vorn an");
+        tokio::time::timeout(Duration::from_secs(5), m.pause_items(&[2])).await.expect("haengt").unwrap();
+        assert!(dir.path().join("1.zip").exists() && !dir.path().join("2.zip").exists());
+        let start = Instant::now();
+        let hold = q.halt(&m, Duration::from_millis(300)).await;
+        assert!(start.elapsed() < Duration::from_secs(10), "Beenden wartet nicht ewig");
+        drop(hold);
+        release.send(()).unwrap();
+        until(|| kinds(&q) == [(1, Kind::Done), (2, Kind::Done)]).await;
+        assert!(m.list().unwrap().is_empty() && !dir.path().join("1.zip").exists());
+        assert!(q.not_reading(1).is_ok());
+        assert!(q.views().iter().all(|v| v.note.is_none() && v.folder.as_ref().unwrap().is_dir()));
+    }
+
+    #[tokio::test]
+    async fn absturz_beim_aufraeumen_gibt_die_teile_frei() {
+        let (dir, m, q, w) = two(FileMode::Trash, Arc::new(|_| panic!("kaputt"))).await;
+        assert!(q.turn(&w).await);
+        until(|| kinds(&q)[0].1 == Kind::Done).await;
+        assert_eq!(q.views()[0].note.as_deref(), Some("1 Archivteil blieb liegen."));
+        assert!(q.not_reading(1).is_ok() && m.get(1).is_ok() && dir.path().join("1.zip").exists());
+    }
+
+    #[tokio::test]
+    async fn spaeter_abbruch_raeumt_nicht_auf() {
+        let (dir, m, q, mut w) = two(FileMode::Delete, Arc::new(|_| panic!("kein Papierkorb"))).await;
+        let (work, q1) = (w.work.clone(), q.clone());
+        w.work = Arc::new(move |t, watch| {
+            let end = work(t, watch);
+            q1.dismiss(Some(&[t.key]));
+            end
+        });
+        assert!(q.turn(&w).await);
+        until(|| kinds(&q)[0].1 == Kind::Done).await;
+        assert_eq!(q.views()[0].note.as_deref(), Some("1 Archivteil blieb liegen."));
+        assert!(m.get(1).is_ok() && dir.path().join("1.zip").exists());
+    }
+
+    #[tokio::test]
+    async fn verschwundener_zielordner_ist_ein_problem() {
+        let (dir, m, q, mut w) = two(FileMode::Delete, Arc::new(|_| panic!("kein Papierkorb"))).await;
+        let work = w.work.clone();
+        w.work = Arc::new(move |t, watch| {
+            let end = work(t, watch);
+            std::fs::remove_dir_all(archive::target(Path::new(&t.item.path)).unwrap()).unwrap();
+            end
+        });
+        assert!(q.turn(&w).await);
+        until(|| kinds(&q)[0].1 == Kind::Problem).await;
+        assert!(q.views()[0].error.as_ref().unwrap().starts_with("Der Zielordner ist verschwunden"));
+        assert!(q.not_reading(1).is_ok() && m.get(1).is_ok() && dir.path().join("1.zip").exists());
+    }
+
     fn seven_zip(mgr: &Manager, known: fn() -> Res<Vec<String>>, keep: fn(&str) -> Res<()>) -> SevenZip {
         let tool = PathBuf::from(std::env::var_os("VELO_7ZIP").expect("VELO_7ZIP setzen"));
-        SevenZip { mgr: mgr.clone(), tool: Arc::new(move || Ok(tool.clone())), known, keep, notice: Arc::new(|t| panic!("{t}")) }
+        SevenZip { mgr: mgr.clone(), tool: Arc::new(move || Ok(tool.clone())), known, keep, notice: Arc::new(|t| panic!("{t}")), trash: Arc::new(|_| panic!("kein Papierkorb")) }
     }
 
     /// Ordner mit dem Beispielarchiv (Passwort „Testkennwort“) und ein Manager, der es kennt
@@ -1316,5 +1481,120 @@ mod tests {
         let error = q.views()[0].error.clone().unwrap();
         assert!(error.starts_with("Ein Teil des Archivs fehlt: "), "{error}");
         assert_eq!(names(&dir).len(), 3, "keine Reste");
+    }
+
+    async fn after(m: &Manager, mode: FileMode) {
+        m.set_settings(Settings { after_unpack: mode, ..m.settings() }).await.unwrap();
+    }
+
+    fn film(dir: &tempfile::TempDir) -> (Vec<PathBuf>, Manager) {
+        let film = crate::rar5::sample::film();
+        let paths: Vec<PathBuf> = (1..=film.len()).map(|n| dir.path().join(format!("Film.part{n}.rar"))).collect();
+        paths.iter().zip(&film).for_each(|(p, data)| std::fs::write(p, data).unwrap());
+        let m = manager(&paths.iter().map(|p| (p.as_path(), Stand::Done)).collect::<Vec<_>>());
+        (paths, m)
+    }
+
+    #[tokio::test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    async fn raeumt_nach_dem_entpacken_alle_teile_weg() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, m) = film(&dir);
+        after(&m, FileMode::Delete).await;
+        let (q, w) = (Queue::default(), seven_zip(&m, || Ok(Vec::new()), |_| Ok(())));
+        q.request(&m, 1, None, false, true).unwrap();
+        assert!(q.turn(&w).await);
+        until(|| kinds(&q)[0].1 != Kind::Cleaning).await;
+        let v = q.views().remove(0);
+        assert_eq!((v.status, v.note, v.error), (Kind::Done, None, None));
+        assert!(m.list().unwrap().is_empty());
+        assert_eq!(names(&dir), ["Film.part1.rar.entpackt"]);
+        assert!(v.folder.unwrap().read_dir().unwrap().count() > 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    async fn trotz_problemen_entpacktes_behaelt_alle_teile() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, _) = film(&dir);
+        // Heisst wie ein Teil, gehoert aber nicht dazu
+        let extra = dir.path().join("Film.part9.rar");
+        std::fs::write(&extra, "fremd").unwrap();
+        let all: Vec<_> = paths.iter().chain([&extra]).map(|p| (p.as_path(), Stand::Done)).collect();
+        let m = manager(&all);
+        after(&m, FileMode::Delete).await;
+        let (q, w) = (Queue::default(), seven_zip(&m, || Ok(Vec::new()), |_| Ok(())));
+        q.request(&m, 1, None, false, true).unwrap();
+        assert!(q.turn(&w).await);
+        until(|| kinds(&q)[0].1 != Kind::Cleaning).await;
+        assert_eq!(kinds(&q), [(1, Kind::Done)]);
+        assert_eq!(q.views()[0].note, Some(format!("{} Archivteile blieben liegen.", all.len())));
+        assert!(all.iter().all(|(p, _)| p.exists()) && m.list().unwrap().len() == all.len());
+    }
+
+    #[tokio::test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    async fn auch_ein_einzelnes_archiv_mit_problem_bleibt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("beispiel.7z");
+        // Die Liste erwartet eine andere Groesse
+        std::fs::write(&path, "kurz").unwrap();
+        let m = manager(&[(&path, Stand::Done)]);
+        std::fs::write(&path, include_bytes!("../tests/fixtures/beispiel.7z")).unwrap();
+        after(&m, FileMode::Delete).await;
+        let (q, w) = (Queue::default(), seven_zip(&m, || Ok(vec!["Testkennwort".into()]), |_| Ok(())));
+        q.request(&m, 1, None, false, true).unwrap();
+        assert!(q.turn(&w).await);
+        until(|| kinds(&q)[0].1 != Kind::Cleaning).await;
+        assert_eq!((kinds(&q), q.views()[0].note.as_deref()), (vec![(1, Kind::Done)], Some("1 Archivteil blieb liegen.")));
+        assert!(path.exists() && m.get(1).is_ok());
+    }
+
+    /// Ein vollstaendiges ZIP neben einem fremden Rest: Der Name passt, gelesen hat es 7-Zip nie.
+    #[tokio::test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    async fn nie_gelesene_teile_bleiben() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["a.txt", "x.z01", "x.zip"].map(|n| dir.path().join(n));
+        paths[..2].iter().for_each(|p| std::fs::write(p, "nur ein Test").unwrap());
+        let tool = std::env::var_os("VELO_7ZIP").expect("VELO_7ZIP setzen");
+        let mut pack = std::process::Command::new(tool);
+        pack.current_dir(dir.path()).args(["a", "x.zip", "a.txt"]).stdout(std::process::Stdio::null());
+        assert!(pack.status().unwrap().success());
+        let m = manager(&[(&paths[1], Stand::Done), (&paths[2], Stand::Done)]);
+        after(&m, FileMode::Delete).await;
+        let (q, w) = (Queue::default(), seven_zip(&m, || Ok(Vec::new()), |_| Ok(())));
+        q.request(&m, 2, None, false, false).unwrap();
+        assert!(q.turn(&w).await);
+        until(|| kinds(&q)[0].1 != Kind::Cleaning).await;
+        assert_eq!(kinds(&q), [(2, Kind::Done)]);
+        assert_eq!(q.views()[0].note.as_deref(), Some("2 Archivteile blieben liegen."));
+        assert!(paths.iter().all(|p| p.exists()) && m.list().unwrap().len() == 2);
+    }
+
+    #[tokio::test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    async fn gescheitertes_entpacken_loescht_nichts() {
+        let (dir, m, q) = example();
+        after(&m, FileMode::Delete).await;
+        let w = seven_zip(&m, || Ok(Vec::new()), |_| Ok(()));
+        // Falsches Passwort, dann zu wenig Platz, dann Schaden
+        q.request(&m, 1, Some("falsch".into()), false, true).unwrap();
+        assert!(q.turn(&w).await);
+        assert_eq!(kinds(&q), [(1, Kind::Password)]);
+        m.set_free_space(|_| Some(velo_core::RESERVE));
+        q.request(&m, 1, Some("Testkennwort".into()), false, true).unwrap();
+        assert!(q.turn(&w).await);
+        assert_eq!(kinds(&q), [(1, Kind::Problem)]);
+        m.set_free_space(|_| Some(u64::MAX));
+        let path = dir.path().join("beispiel.7z");
+        let mut data = std::fs::read(&path).unwrap();
+        data[40] ^= 0xff;
+        std::fs::write(&path, data).unwrap();
+        q.request(&m, 1, Some("Testkennwort".into()), false, true).unwrap();
+        assert!(q.turn(&w).await);
+        assert!(matches!(kinds(&q)[0].1, Kind::Problem | Kind::Password));
+        assert_eq!(names(&dir), ["beispiel.7z"]);
+        assert_eq!(m.list().unwrap().len(), 1);
     }
 }
