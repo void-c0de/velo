@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering::SeqCst;
 use std::time::Duration;
 
-use velo_core::{AddOptions, Item, Manager, Settings};
+use velo_core::{AddOptions, Added, Item, Manager, Settings};
 use velo_store::State;
 use velo_testserver::{Config, TestServer, expected_sha256, expected_sha256_of, sha256_file, spawn};
 
@@ -211,7 +211,8 @@ async fn selbst_angeklickter_download_wartet_auf_den_naechsten_klick() {
     let (srv, _dir, m, it) = abgelaufen(vom_klick).await;
     assert!(it.error.unwrap().contains("klickst du den Download noch einmal an"));
     assert_eq!(m.take_stale(), [], "Velo klickt dort nie selbst");
-    assert_eq!(m.page_to_click(it.id).unwrap().as_deref(), Some("https://forum.example/liste"));
+    let seiten = m.to_click().unwrap();
+    assert_eq!(seiten.iter().map(|(i, p)| (i.id, p.as_str())).collect::<Vec<_>>(), [(it.id, "https://forum.example/liste")]);
 
     // Andere Dateien derselben Seite
     let fremd = |c: Config| async move {
@@ -231,6 +232,26 @@ async fn selbst_angeklickter_download_wartet_auf_den_naechsten_klick() {
     assert_eq!(ende(&m, it.id).await.state, State::Done);
     assert_eq!(sha256_file(Path::new(&it.path)), expected_sha256(SIZE));
     assert!(gesendet(&srv) < SIZE + SLACK, "von vorn geladen");
+}
+
+/// Gleicher Name und gleiche Groesse, aber anderer Inhalt: ein eigener Download, der alte wartet weiter.
+#[tokio::test(flavor = "multi_thread")]
+async fn andere_datei_mit_gleichem_namen_wird_ein_neuer_download() {
+    let (srv, _dir, m, it) = abgelaufen(vom_klick).await;
+    let andere = spawn(namenlos(7)).await;
+    let (neu, how) = m.add_or_reuse(&andere.url("/file?link=9"), start()).await.unwrap();
+    assert_eq!(how, Added::New);
+    assert_eq!(ende(&m, neu.id).await.state, State::Done);
+    assert_eq!(sha256_file(Path::new(&neu.path)), expected_sha256_of(SIZE, 7));
+    let row = m.get(it.id).unwrap();
+    assert_eq!((row.state, row.done, &row.url, &row.error), (State::Paused, it.done, &it.url, &it.error));
+
+    m.remove(neu.id, true).await.unwrap();
+    // Dieselbe Datei setzt dagegen fort
+    let (same, how) = m.add_or_reuse(&srv.url("/file?link=2"), start()).await.unwrap();
+    assert_eq!((same.id, how), (it.id, Added::Resumed));
+    assert_eq!(ende(&m, it.id).await.state, State::Done);
+    assert_eq!(sha256_file(Path::new(&it.path)), expected_sha256(SIZE));
 }
 
 /// Nach einem Neustart geht fuer das, was von selbst weiterlaeuft, kein Tab auf.
@@ -253,10 +274,12 @@ async fn nach_dem_neustart_fragt_velo_erst_nach() {
     assert_eq!(m.take_stale(), [(id, true)]);
 
     // Kommt nichts mehr aus dem Browser, sagt der Eintrag, wie es weitergeht
-    m.browser_gave_up(&[id]).unwrap();
+    assert!(!m.browser_works_on(&[id]).unwrap());
     assert_eq!(m.get(id).unwrap().error, it.error);
-    m.browser_gave_up(&[]).unwrap();
+    assert!(m.browser_works_on(&[]).unwrap());
     assert!(m.get(id).unwrap().error.unwrap().contains("Fortsetzen"));
+    assert!(m.browser_works_on(&[id]).unwrap(), "wieder angestellt");
+    assert_eq!(m.get(id).unwrap().error, it.error);
 
     m.resume(id).await.unwrap();
     assert_eq!(ende(&m, id).await.state, State::Paused);

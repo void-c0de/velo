@@ -1078,6 +1078,7 @@ impl Manager {
         // Hoster: echte Adresse holen; gespeichert wird die Hoster-Seite (Direktlinks laufen ab)
         let mut retry_at = opts.retry_at.filter(|at| *at > unix_seconds() && velo_hosters::supports(url));
         let mut hoster_name = None;
+        let mut headers = None;
         let mut info = None;
         if retry_at.is_none() && opts.scheduled_at.is_none() {
             let look = || async {
@@ -1087,6 +1088,7 @@ impl Manager {
             match self.on_any_line(look).await {
                 Ok(l) => {
                     hoster_name = l.filename;
+                    headers = Some(l.headers);
                     info = Some(l.info);
                 }
                 Err(Error::HosterWait(seconds)) => retry_at = Some(retry_deadline(seconds)),
@@ -1131,7 +1133,14 @@ impl Manager {
                 r.info.size == info.size && version != Some(false) && (known_url || named && size.is_some())
             };
             if let Some(row) = self.find_known(same)? {
-                return self.reuse(row, url, &opts);
+                // Wartet der Eintrag auf einen frischen Link, muss auch der Inhalt passen. Sonst
+                // wird es ein eigener Download, und der alte Stand bleibt.
+                let l = Located { headers: headers.unwrap_or_default(), filename: None, info: info.clone() };
+                match if refresh::needs_link(&row) { self.fits(&row, &l).await } else { Ok(()) } {
+                    Ok(()) => return self.reuse(row, url, &opts),
+                    Err(e) if e.is_other_file() => {}
+                    Err(e) => return Err(e),
+                }
             }
             // Frueher geladen und nur aus der Liste entfernt
             let path = dir.join(&name);

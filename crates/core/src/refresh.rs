@@ -49,6 +49,10 @@ impl Refresh {
         self.strict.contains(&id)
     }
 
+    fn is_stale(&self, id: i64) -> bool {
+        self.stale.iter().any(|(n, _)| *n == id)
+    }
+
     pub fn forget(&mut self, gone: impl Fn(i64) -> bool) {
         self.tries.retain(|&id, _| !gone(id));
         self.strict.retain(|&id| !gone(id));
@@ -67,13 +71,25 @@ impl Refresh {
     }
 }
 
+/// Haelt an, bis ein frischer Link kommt?
+pub(crate) fn needs_link(row: &DownloadRow) -> bool {
+    matches!(row.error.as_deref(), Some(WAITS | GAVE_UP | CLICK))
+}
+
+impl Error {
+    /// Der Link gehoert nicht oder nicht sicher zu dem, was schon geladen ist.
+    pub fn is_other_file(&self) -> bool {
+        matches!(self, Error::OtherSize { .. } | Error::OtherPart { .. } | Error::NotSame)
+    }
+}
+
 impl Manager {
     /// Der Nutzer will, dass es weitergeht: Die Versuche zaehlen neu.
     pub(crate) fn wake(&self, row: &DownloadRow) {
         let mut r = self.inner.refresh.lock().unwrap();
         r.tries.remove(&row.id);
         r.carried.remove(&row.id);
-        if row.error.as_deref().is_some_and(|e| [WAITS, GAVE_UP, CLICK].contains(&e)) {
+        if needs_link(row) {
             r.strict.insert(row.id);
         }
     }
@@ -135,25 +151,37 @@ impl Manager {
         !self.inner.refresh.lock().unwrap().stale.is_empty()
     }
 
-    /// Fuer diese Eintraege kommt aus dem Browser nichts mehr (`asked`: hier laeuft noch etwas).
-    pub fn browser_gave_up(&self, asked: &[i64]) -> Result<()> {
+    /// Passt die Meldungen an den Browser an: Nur fuer `asked` ist er noch unterwegs, bei den
+    /// anderen geht es erst mit „Fortsetzen“ weiter. `true`, wenn sich etwas geaendert hat.
+    pub fn browser_works_on(&self, asked: &[i64]) -> Result<bool> {
         let st = self.inner.store.lock().unwrap();
-        for row in st.list()? {
-            let waits = row.state == State::Paused && row.error.as_deref() == Some(WAITS) && !asked.contains(&row.id);
-            // Erst jetzt nachsehen: Der Vermerk entsteht vor dem Zustand
-            if waits && !self.inner.refresh.lock().unwrap().stale.iter().any(|(id, _)| *id == row.id) {
-                st.set_state(row.id, State::Paused, Some(GAVE_UP))?;
-            }
+        let mut changed = false;
+        for row in st.list()?.iter().filter(|r| r.state == State::Paused) {
+            let text = match row.error.as_deref() {
+                Some(GAVE_UP) if asked.contains(&row.id) => WAITS,
+                // Erst jetzt nachsehen: Der Vermerk entsteht vor dem Zustand
+                Some(WAITS) if !asked.contains(&row.id) && !self.inner.refresh.lock().unwrap().is_stale(row.id) => GAVE_UP,
+                _ => continue,
+            };
+            st.set_state(row.id, State::Paused, Some(text))?;
+            changed = true;
         }
-        Ok(())
+        Ok(changed)
     }
 
-    /// Seite, auf der der Nutzer den Download noch einmal anklicken muss, damit es weitergeht.
-    pub fn page_to_click(&self, id: i64) -> Result<Option<String>> {
+    /// Eintraege, die der Nutzer auf ihrer Seite noch einmal anklicken muss, damit es weitergeht.
+    pub fn to_click(&self) -> Result<Vec<(Item, String)>> {
         let st = self.inner.store.lock().unwrap();
-        let row = st.get(id)?;
-        let waits = row.state == State::Paused && row.error.as_deref() == Some(CLICK);
-        Ok(if waits { st.click_page(id)? } else { None })
+        let mut found = Vec::new();
+        for row in st.list()? {
+            if row.state == State::Paused
+                && row.error.as_deref() == Some(CLICK)
+                && let Some(page) = st.click_page(row.id)?
+            {
+                found.push((Item::from(&row), page));
+            }
+        }
+        Ok(found)
     }
 
     /// Frische Adresse aus dem Browser: weiter an derselben Stelle. Passt sie nicht, haelt der
@@ -168,7 +196,7 @@ impl Manager {
         match fits {
             Ok(()) => self.adopt(&row, url, headers).await,
             Err(e) => {
-                if matches!(e, Error::OtherSize { .. } | Error::OtherPart { .. } | Error::NotSame) {
+                if e.is_other_file() {
                     let st = self.inner.store.lock().unwrap();
                     if st.get(id)?.state == State::Paused {
                         st.set_state(id, State::Failed, Some(&e.to_string()))?;
@@ -193,13 +221,13 @@ impl Manager {
         let Some(row) = pick(&rows, &names.into_iter().flatten().collect::<Vec<_>>(), l.info.size) else { return Ok(None) };
         match self.fits(row, &l).await {
             Ok(()) => self.adopt(row, url, headers).await.map(Some),
-            Err(Error::OtherSize { .. } | Error::OtherPart { .. } | Error::NotSame) => Ok(None),
+            Err(e) if e.is_other_file() => Ok(None),
             Err(e) => Err(e),
         }
     }
 
     /// Fehler, wenn der Link nicht sicher zum Geladenen gehoert.
-    async fn fits(&self, row: &DownloadRow, l: &Located) -> Result<()> {
+    pub(crate) async fn fits(&self, row: &DownloadRow, l: &Located) -> Result<()> {
         let cp = self.inner.store.lock().unwrap().load_checkpoint(row.id)?;
         let cp = cp.filter(|_| row.done_bytes > 0 && has_data(&row.path, row.info.size));
         swapped(row, &l.info, l.filename.as_deref(), cp.is_some())?;
