@@ -69,9 +69,6 @@ export function planDrop(order: number[], visible: number[], wanted: number[], s
   return look(applyMove(order, ids, before)) === look(order) ? null : { ids, before };
 }
 
-export const possibleMoves = (order: number[], visible: number[], ids: number[]): Move[] =>
-  MOVES.filter((to) => planMove(order, visible, ids, to));
-
 const KEYS: Record<string, Move> = { ArrowUp: "up", ArrowDown: "down", Home: "top", End: "bottom" };
 
 /** Alt+Pfeil, Alt+Pos1, Alt+Ende */

@@ -39,6 +39,13 @@ function nearest(before: number[], from: number | null, marked: ReadonlySet<numb
   return next ?? left.values().next().value ?? marked.values().next().value ?? null;
 }
 
+/** Ist von einem Paket nur noch ein Teil markiert, gilt dieser Teil statt der Paketzeile. */
+function lone(row: number | null, marked: ReadonlySet<number>, parts: Parts): number | null {
+  const ids = row === null ? [] : parts(row);
+  const hit = ids.filter((id) => marked.has(id));
+  return ids.length > 1 && hit.length === 1 ? hit[0] : row;
+}
+
 function toggle(s: Selection, row: number, order: number[], parts: Parts): Selection {
   const ids = parts(row);
   if (markState(s.marked, ids) !== "all") return { current: row, anchor: row, marked: new Set([...s.marked, ...ids]) };
@@ -46,16 +53,25 @@ function toggle(s: Selection, row: number, order: number[], parts: Parts): Selec
   for (const id of ids) marked.delete(id);
   if (!marked.size) return NONE;
   const stays = s.current !== null && markState(marked, parts(s.current)) !== "none";
-  const current = stays ? s.current : nearest(order, row, marked, order, parts);
+  const current = lone(stays ? s.current : nearest(order, row, marked, order, parts), marked, parts);
   return { current, anchor: current, marked };
 }
 
-/** Bereich vom Anfang bis `row`. `add`: die bisher markierten bleiben dabei. */
+/**
+ * Bereich vom Anfang bis `row`. `add`: die bisher markierten bleiben dabei. Liegt der Kopf eines
+ * offenen Pakets nur dazwischen, zählen seine Teile einzeln: Der Bereich kann vor dem letzten enden.
+ */
 function range(s: Selection, row: number, order: number[], parts: Parts, add = false): Selection {
   const from = [s.anchor, s.current].find((x) => x !== null && order.includes(x)) ?? row;
   const a = order.indexOf(from), b = order.indexOf(row);
   const rows = order.slice(Math.min(a, b), Math.max(a, b) + 1);
-  return { current: row, anchor: from, marked: new Set([...(add ? s.marked : []), ...rows.flatMap(parts)]) };
+  const seen = new Set(order);
+  const ids = rows.flatMap((r) => {
+    const own = parts(r);
+    const open = own[0] !== r && seen.has(own[0]);
+    return open && r !== row && r !== from ? [] : own;
+  });
+  return { current: row, anchor: from, marked: new Set([...(add ? s.marked : []), ...ids]) };
 }
 
 /** Klick: nur dieser. Strg: dazu oder weg. Umschalt: Bereich. Beides: Bereich dazu. */
@@ -105,7 +121,8 @@ export function trim(s: Selection, before: number[], order: number[], parts = it
   const home = (row: number | null) => (row === null || rows.has(row) ? row : (inside.get(row) ?? null));
   let current = home(s.current);
   if (current === null || markState(marked, parts(current)) === "none") current = nearest(before, s.current, marked, order, parts);
-  const anchor = home(s.anchor) ?? current;
+  current = lone(current, marked, parts);
+  const anchor = lone(home(s.anchor), marked, parts) ?? current;
   const same = marked.size === s.marked.size && [...marked].every((id) => s.marked.has(id)) && current === s.current && anchor === s.anchor;
   return same ? s : { current, anchor, marked };
 }

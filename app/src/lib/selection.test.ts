@@ -194,6 +194,35 @@ describe("Pakete", () => {
     expect(show(trim(sel(-1, [10, 21, 22, 23, 41, 42]), shut, [10, 30, -2, 50], parts))).toEqual([-2, [10, 41, 42]]);
   });
 
+  it("bleibt vom Paket nur ein Teil markiert, ist er die aktuelle Zeile", () => {
+    const pair = (row: number) => (row === -1 ? [21, 22] : [row]);
+    const rows = [10, -1, 21, 22, 30];
+    const s = byClick(pick(-1, pair), 21, rows, ctrl, pair);
+    expect([show(s), s.anchor]).toEqual([[22, [22]], 22]);
+    // auch neben anderen markierten Zeilen, und wenn die Auswahl erst dorthin wandert
+    expect(show(byClick(sel(-1, [21, 22, 30]), 21, rows, ctrl, pair))).toEqual([22, [22, 30]]);
+    expect(show(byClick(sel(10, [10, 22]), 10, rows, ctrl, pair))).toEqual([22, [22]]);
+    // Filter „Fertig“: im offenen Paket taucht ein zweiter Teil auf
+    const t = trim(sel(-1, [21]), [-1, 21], [-1, 21, 22], pair);
+    expect([show(t), t.anchor]).toEqual([[21, [21]], 21]);
+    expect(show(trim(sel(30, [22, 30]), rows, [10, -1, 21, 22], pair))).toEqual([22, [22]]);
+  });
+
+  it("ist nur ein Teil zu sehen, bleibt der Kopf die aktuelle Zeile", () => {
+    const one = (row: number) => (row === -1 ? [22] : [row]);
+    const s = pick(-1, one);
+    expect(trim(s, [-1, 22], [-1, 22], one)).toBe(s);
+  });
+
+  it("Umschalt über den Kopf eines offenen Pakets nimmt nur die Teile im Bereich", () => {
+    expect(show(byClick(pick(10), 21, open, shift, parts))).toEqual([21, [10, 21]]);
+    expect(show(byClick(pick(22), 10, open, shift, parts))).toEqual([10, [10, 21, 22]]);
+    expect(show(byClick(pick(10), 30, open, shift, parts))).toEqual([30, [10, 21, 22, 23, 30]]);
+    // Beginnt oder endet der Bereich auf dem Kopf, gehört das ganze Paket dazu
+    expect(show(byClick(pick(10), -1, open, shift, parts))).toEqual([-1, [10, 21, 22, 23]]);
+    expect(show(byClick(pick(-1, parts), 10, open, shift, parts))).toEqual([10, [10, 21, 22, 23]]);
+  });
+
   it("markState: alle, einige, keine", () => {
     const marked = new Set([21, 22]);
     expect([[21, 22], [22, 23], [23], []].map((ids) => markState(marked, ids))).toEqual(["all", "some", "none", "none"]);

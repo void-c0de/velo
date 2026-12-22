@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyMove, moveKey, planDrop, planMove, possibleMoves, queueOrder, type Move } from "./order";
+import { applyMove, moveKey, planDrop, planMove, queueOrder, type Move } from "./order";
 import type { DlState } from "./types";
 
 const all = [1, 2, 3, 4, 5];
@@ -49,12 +49,6 @@ describe("Reihenfolge der Warteschlange", () => {
     expect(plan([3], "up", [3, 5])).toBeNull();
     expect(plan([3], "top", [3, 5])).toEqual({ ids: [3], before: 1 });
     expect(plan([3, 5], "down", [3, 5])).toBeNull();
-  });
-
-  it("possibleMoves nennt nur, was etwas ändert", () => {
-    expect(possibleMoves(all, all, [1])).toEqual(["down", "bottom"]);
-    expect(possibleMoves(all, all, [3])).toEqual(["top", "up", "down", "bottom"]);
-    expect(possibleMoves([1], [1], [1])).toEqual([]);
   });
 
   it("applyMove: fehlt das Ziel, kommt der Block nach vorn", () => {

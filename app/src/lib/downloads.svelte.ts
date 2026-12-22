@@ -12,13 +12,14 @@ import { copyText } from "./clipboard";
 import { Files } from "./files.svelte";
 import { updates } from "./updates.svelte";
 import { grabber } from "./linkgrabber.svelte";
+import { rowToPick } from "./keys";
 import { LatestWriter } from "./latest";
-import { archiveParts, archivePick, archiveToOffer, isArchive, survivor, tally } from "./listactions";
+import { archiveKey, archiveParts, archivePick, archiveToOffer, isArchive, survivor, tally } from "./listactions";
 import { matchesWords, nextSort, parseSort, queuePlaces, searchWords, type Sort, type SortKey } from "./listview";
 import { emptyMenu, menuFor, type Entry } from "./menu";
 import { capToasts, describeAdded, describeFailed, describeFinished, describeNotRemoved, type Notice } from "./notices";
-import { applyMove, MOVES, queueOrder, type Move, type Plan } from "./order";
-import { arrange, indexPacks, parsePacks, planRowDrop, planRows, toRows, type Pack, type PackIndex } from "./packs";
+import { applyMove, queueOrder, type Move, type Plan } from "./order";
+import { arrange, indexPacks, loadingParts, parsePacks, planRowDrop, planRows, possibleMoves, toRows, type Pack, type PackIndex } from "./packs";
 import { needsConfirm } from "./removal";
 import { byClick, byKey, markOnly, markState, NONE, pick, trim, type Mods, type Selection } from "./selection";
 import type { Added, BrowserJob, Duplicate, FileMode, Filter, GrabLink, GrabPackage, Item, NetStatus, PartProblem, Pending, Removed, SegView, Settings, Tick, ToastAction } from "./types";
@@ -147,6 +148,12 @@ class Downloads {
   /** Hängt nur an Namen und Ordnern, nicht an Bytes oder Zuständen */
   packIndex: PackIndex = $derived(this.grouping ? indexPacks(this.items, (key) => this.#packId(key)) : new Map());
 
+  /** Pakete, in denen noch etwas fehlt. Zählt alle Teile, auch ausgeblendete. */
+  unfinishedPacks: ReadonlySet<number> = $derived.by(() => {
+    const index = this.packIndex;
+    return new Set(this.items.flatMap((i) => (i.state === "done" ? [] : (index.get(i.id)?.id ?? []))));
+  });
+
   /** Alle Einträge, die Filter und Suche durchlassen, auch Teile zugeklappter Pakete */
   visible = $derived.by(() => {
     const fixed = this.menu?.order ?? this.drag?.order;
@@ -155,7 +162,8 @@ class Downloads {
       return fixed.map((id) => byId.get(id)).filter((i) => !!i);
     }
     const words = searchWords(this.query);
-    return arrange(this.items.filter((it) => matches(it, this.filter) && matchesWords(it, words)), this.sort, this.packIndex);
+    const index = this.packIndex;
+    return arrange(this.items.filter((it) => matches(it, this.filter) && matchesWords(it, words, index.get(it.id)?.name)), this.sort, index);
   });
 
   /** Was die Liste untereinander zeigt: Einträge und Pakete */
@@ -288,9 +296,11 @@ class Downloads {
     // Wird gerade umgeordnet, kennt diese Liste die neuen Plätze vielleicht noch nicht
     const moved = this.#moving || rev !== this.#moveRev;
     // vorhandene Objekte wiederverwenden, damit Animationen/Zustand der Zeilen erhalten bleiben
+    const packs = new Set([...this.packIndex.values()].map((p) => p.key));
     const next: Item[] = list.map((fresh) => {
       const old = this.#byId.get(fresh.id);
       if (old) {
+        if (old.path !== fresh.path || old.filename !== fresh.filename) this.#followPack(old, fresh, packs);
         // Während des Ladens ist die Datenbank älter als der letzte Tick, ohne Range steht dort 0
         const live = old.state === "running" && fresh.state === "running";
         Object.assign(old, fresh, moved && { position: old.position }, live && { done: old.done, size: old.size ?? fresh.size });
@@ -635,6 +645,17 @@ class Downloads {
     this.#keepPacks();
   }
 
+  /**
+   * Ein Teil ist in einen anderen Ordner umgezogen: War sein Paket aufgeklappt, ist es das neue
+   * auch. `known`: Pakete, die es schon gab. Sie behalten ihren Zustand.
+   */
+  #followPack(old: Item, fresh: Item, known: ReadonlySet<string>) {
+    const from = archiveKey(old)?.key, to = archiveKey(fresh)?.key;
+    if (!from || !to || from === to || !this.#open.has(from) || this.#open.has(to) || known.has(to)) return;
+    this.#open = new Set([...this.#open, to]);
+    this.#savePacks();
+  }
+
   /** Pfeil rechts und links. Auf einem Teil klappt „close“ sein Paket zu. Liefert, ob sich etwas ändert. */
   fold(to: "open" | "close", row: number | null = this.selected): boolean {
     const at = this.rows.find((r) => r.id === row);
@@ -657,8 +678,12 @@ class Downloads {
     this.#keepPacks();
   }
 
-  #keepPacks() {
+  #savePacks() {
     remember(PACKS_KEY, { on: this.grouping, open: [...this.#open] });
+  }
+
+  #keepPacks() {
+    this.#savePacks();
     this.trimSelection();
   }
 
@@ -858,6 +883,11 @@ class Downloads {
     if (next.marked !== this.marked) this.#select(next);
   }
 
+  /** Zeile im Fokus, auf die eine Taste statt auf die Auswahl wirkt (siehe `rowToPick`) */
+  rowForKey(focus: { id: number; self: boolean } | null, framed: number | null): number | null {
+    return rowToPick(focus, framed, { has: (id) => this.markState(id) === "all", size: this.marked.size });
+  }
+
   selectAll() {
     this.#select(markOnly(this.#selection, this.#rowIds, this.#parts));
   }
@@ -879,7 +909,7 @@ class Downloads {
     const entries = !items.length
       ? emptyMenu(order.length)
       : menuFor(items, {
-          moves: MOVES.filter((to) => planRows(queue, order, ids, to, this.#packParts())),
+          moves: possibleMoves(queue, order, ids, this.#packParts(), this.#loadingParts()),
           archive: one && archivePick(archiveParts(one, this.visible).length, archiveParts(one, this.items).length),
           busy: one ? !!this.pending[one.id] : this.bulk !== null,
           starting: !!one && !!this.starting[one.id],
@@ -893,10 +923,12 @@ class Downloads {
   /** Sichtbare Teile je Paket */
   #packParts = (): number[][] => [...this.#packs.keys()].map((row) => [...this.#parts(row)]);
 
+  #loadingParts = () => loadingParts([...this.#packs.values()].map((p) => p.parts));
+
   /** Einträge in der Warteschlange verschieben, mehrere als Block. Laufendes bleibt, wo es ist. */
   async move(ids: number[], to: Move) {
     const order = queueOrder(this.items);
-    const plan = planRows(order, this.visible.map((i) => i.id), ids, to, this.#packParts());
+    const plan = planRows(order, this.visible.map((i) => i.id), ids, to, this.#packParts(), this.#loadingParts());
     if (!plan) return;
     this.#toQueue();
     if (this.#current !== null && this.#parts(this.#current).some((id) => plan.ids.includes(id))) this.reveal = { id: this.#current };

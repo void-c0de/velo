@@ -57,16 +57,18 @@ it("Pakete: neue Bytes rechnen die Liste nicht neu", async () => {
   if (!dl.grouping) dl.toggleGrouping();
   const visible = await watch(() => dl.visible);
   const rows = await watch(() => dl.rows);
+  const unfinished = await watch(() => dl.unfinishedPacks);
   expect(dl.rows).toHaveLength(100);
   const bytes = () => dl.items.slice(0, 200).forEach((i) => (i.done += 10));
-  expect([rows.after(bytes), visible.after(bytes)]).toEqual([0, 0]);
+  expect([rows.after(bytes), visible.after(bytes), unfinished.after(bytes)]).toEqual([0, 0, 0]);
   expect(rows.after(() => (dl.items[0].size = 7))).toBe(0);
   const first = dl.rows[0].id;
-  const v = visible.after(() => {});
   expect(rows.after(() => dl.toggleFold(first))).toBe(1);
-  expect([v, visible.after(() => {})]).toEqual([0, 0]);
   expect(dl.rows).toHaveLength(150);
+  // Auf- und Zuklappen sortiert die Einträge nicht neu
+  expect(visible.after(() => dl.toggleFold(first))).toBe(0);
+  expect(dl.rows).toHaveLength(100);
   expect(rows.after(() => (dl.items[0].state = "done"))).toBe(1);
-  for (const w of [visible, rows]) w.stop();
+  for (const w of [visible, rows, unfinished]) w.stop();
   dl.toggleGrouping();
 });

@@ -37,6 +37,7 @@
   name={pack.name}
   kind="archive"
   state={now}
+  complete={!dl.unfinishedPacks.has(pack.id)}
   pct={size.pct}
   {spd}
   {sub}

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { dropIndex, dropZone } from "./drag";
 import { sortItems, SORTS, type Sort } from "./listview";
 import { applyMove, type Move } from "./order";
-import { arrange, dropRows, firstWaiting, indexPacks, packBytes, packCounts, packState, packText, packStats, parsePacks, planRowDrop, planRows, snapSlot, toRows, type PackIndex } from "./packs";
+import { arrange, dropRows, firstWaiting, indexPacks, packBytes, packCounts, packState, packSpeed, packText, parsePacks, planRowDrop, planRows, possibleMoves, snapSlot, toRows, type PackIndex } from "./packs";
 import type { DlState, Item } from "./types";
 
 const it_ = (id: number, filename: string, p: Partial<Item> = {}): Item => ({
@@ -106,6 +106,8 @@ describe("toRows", () => {
 describe("Stand eines Pakets", () => {
   const part = (id: number, state: DlState, done: number, size: number | null = 100) => ({ id, state, done, size });
   const never = () => false;
+  const packStats = (parts: ReturnType<typeof part>[], live: Parameters<typeof packSpeed>[1], isMissing: (i: { id: number }) => boolean) =>
+    ({ ...packCounts(parts, isMissing), ...packBytes(parts), speed: packSpeed(parts, live) });
   it("Zustand: läuft vor wartet vor Fehler vor pausiert vor fertig", () => {
     const order: DlState[] = ["running", "queued", "failed", "paused", "done"];
     order.forEach((state, i) => expect(packState(order.slice(i).reverse().map((s) => ({ state: s })))).toBe(state));
@@ -159,6 +161,32 @@ describe("planRows", () => {
     expect(after(list, [4], "down")).toBeNull();
     expect(after(list, [2, 3], "down")).toEqual([1, 4, 2, 3, 5]);
   });
+  it("ein ladendes Paket steht oben: Schritte gehen an seinen wartenden Teilen vorbei", () => {
+    // Teil 1 lädt. Warteschlange: x, a2, y. Die Liste zeigt Paket, x, y.
+    const step = (wanted: number[], to: Move, order = [1, 3, 4]) => {
+      const plan = planRows(order, [2, 3, 1, 4], wanted, to, [[2, 3]], new Set([3]));
+      return plan && applyMove(order, plan.ids, plan.before);
+    };
+    expect(step([4], "up")).toEqual([4, 1, 3]);
+    expect(step([1], "up")).toBeNull();
+    expect(step([1], "down")).toEqual([3, 4, 1]);
+    expect(step([4], "down", [1, 4, 3])).toBeNull();
+    // Ganz nach oben heißt weiter: startet als Nächstes
+    expect(step([1], "top", [3, 1, 4])).toEqual([1, 3, 4]);
+    // Seine eigenen wartenden Teile lassen sich verschieben
+    expect(step([3], "up")).toEqual([3, 1, 4]);
+  });
+  it("in einem ladenden Paket lassen sich die wartenden Teile ordnen", () => {
+    expect(planRows([2, 3, 4], [1, 2, 3, 4], [4], "up", [[1, 2, 3, 4]], new Set([2, 3, 4]))).toEqual({ ids: [4], before: 3 });
+  });
+  it("possibleMoves nennt nur, was etwas ändert", () => {
+    const all = [1, 2, 3, 4, 5];
+    expect(possibleMoves(all, all, [1], [])).toEqual(["down", "bottom"]);
+    expect(possibleMoves(all, all, [3], [])).toEqual(["top", "up", "down", "bottom"]);
+    expect(possibleMoves([1], [1], [1], [])).toEqual([]);
+    expect(possibleMoves(all, all, [2, 3], [[2, 3], [4, 5]])).toEqual(["top", "up", "down", "bottom"]);
+    expect(possibleMoves(all, all, [2], [[2, 3], [4, 5]])).toEqual(["down", "bottom"]);
+  });
   it("nichts davon in der Warteschlange: nichts zu tun", () => {
     expect(planRows([1, 2], [1, 2], [9], "up", [[1, 2]])).toBeNull();
   });
@@ -202,6 +230,23 @@ describe("Ziehen über Pakete", () => {
     expect(drop(list, [4], 0, ["a"])).toEqual([1, 4, 2, 3, 5]);
     expect(drop(list, [2], 4, ["a"])).toEqual([1, 3, 2, 4, 5]);
     expect(drop(list, [2], 1)).toBe("keine Lücke");
+  });
+  it("ein ladendes Paket ist kein Ziel, auch aufgeklappt nicht", () => {
+    const [x, a1, a2, y] = make("x", "a1", "a2", "y");
+    a1.state = "running";
+    const list = [x, a1, a2, y], map = index(list), order = [1, 3, 4];
+    for (const open of [new Set<string>(), new Set([map.get(2)!.key])]) {
+      const rows = toRows([a1, a2, x, y], map, open);
+      const { anchors, list: queue } = dropRows(rows, order, [4]);
+      const first = rows.length - 2;
+      expect(dropZone(anchors, new Set(queue))).toEqual([first, first + 2]);
+      for (const slot of [0, first]) {
+        const plan = planRowDrop(rows, order, [4], slot)!;
+        expect(applyMove(order, plan.ids, plan.before)).toEqual([4, 1, 3]);
+      }
+      // seine wartenden Teile selbst schon
+      expect(planRowDrop(rows, order, [3], rows.length)).toEqual({ ids: [3], before: null });
+    }
   });
   it("snapSlot nimmt die nähere Kante", () => {
     const anchors = [1, 2, 2, 2, 2, 5];

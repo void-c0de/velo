@@ -51,10 +51,14 @@ export function keyAction(e: Key, { dialog, field, button, row, marked }: Place)
 
 /**
  * Zeile, die vor der Aktion ausgewählt wird. Steht der sichtbare Rahmen (`framed`) auf einer
- * nicht markierten Zeile, wirkt die Taste auf sie. Ein Mausklick auf einen Knopf zeigt keinen
+ * nicht (ganz) markierten Zeile, wirkt die Taste auf sie. Ein Mausklick auf einen Knopf zeigt keinen
  * Rahmen, dann gilt weiter die Auswahl. `self`: Fokus auf der Zeile selbst, nicht auf einem Knopf.
  */
 export function rowToPick(focus: { id: number; self: boolean } | null, framed: number | null, marked: { has(id: number): boolean; size: number }): number | null {
   if (!focus || marked.has(focus.id)) return null;
   return focus.id === framed || (focus.self && !marked.size) ? focus.id : null;
 }
+
+/** Zeile, die Pfeil rechts und links meinen: die im Fokus, auch wenn sie schon markiert ist. Sonst die ausgewählte. */
+export const rowToFold = (focus: { id: number; self: boolean } | null, framed: number | null, selected: number | null): number | null =>
+  focus && (focus.self || focus.id === framed) ? focus.id : selected;

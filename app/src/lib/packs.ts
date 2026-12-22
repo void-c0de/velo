@@ -5,7 +5,7 @@ import { bytes, eta, percent } from "./format";
 import { tr, trn } from "./i18n.svelte";
 import { archiveKey } from "./listactions";
 import { finishedText, sortItems, type Sort, type Sortable } from "./listview";
-import { planDrop, planMove, type Move, type Plan } from "./order";
+import { MOVES, planDrop, planMove, type Move, type Plan } from "./order";
 import type { DlState, Item } from "./types";
 
 export interface PackInfo {
@@ -196,12 +196,6 @@ export function packBytes(parts: Pick<Item, "state" | "size" | "done">[]) {
 export const packSpeed = (parts: Pick<Item, "id" | "state">[], live: Record<number, { speed: number } | undefined>): number =>
   parts.reduce((sum, i) => sum + (i.state === "running" ? (live[i.id]?.speed ?? 0) : 0), 0);
 
-export type PackStats = ReturnType<typeof packCounts> & ReturnType<typeof packBytes> & { speed: number };
-
-export const packStats = <T extends Pick<Item, "id" | "state" | "size" | "done">>(
-  parts: T[], live: Record<number, { speed: number } | undefined>, isMissing: (item: T) => boolean,
-): PackStats => ({ ...packCounts(parts, isMissing), ...packBytes(parts), speed: packSpeed(parts, live) });
-
 /** Wartender Teil, der als Nächstes startet, sonst der erste, der auf etwas anderes wartet */
 export function firstWaiting(parts: Item[], places: ReadonlyMap<number, number>): Item | null {
   const place = (i: Item) => places.get(i.id) ?? Infinity;
@@ -278,27 +272,41 @@ function whole(plan: Plan | null, order: number[], wanted: number[], end: number
   return plan && { ids: order.filter((id) => block.has(id)), before: plan.before ?? end };
 }
 
-/** Wie `planMove`, aber Pakete bleiben zusammen. `packs`: sichtbare Teile je Paket */
-export function planRows(order: number[], visible: Iterable<number>, wanted: number[], to: Move, packs: number[][]): Plan | null {
-  const { list, end } = reduce(order, wanted, packs);
-  return whole(planMove(list, visible, wanted, to), order, wanted, end);
+/**
+ * Wartende Teile ladender Pakete. Das Paket steht oben, egal welchen Platz sie haben: Für andere
+ * Zeilen sind sie deshalb kein Nachbar.
+ */
+export const loadingParts = (packs: Pick<Item, "id" | "state">[][]): Set<number> =>
+  new Set(packs.filter((p) => packState(p) === "running").flatMap((p) => p.map((i) => i.id)));
+
+/** Wie `planMove`, aber Pakete bleiben zusammen. `packs`: sichtbare Teile je Paket, `loading`: siehe `loadingParts` */
+export function planRows(order: number[], visible: Iterable<number>, wanted: number[], to: Move, packs: number[][], loading: ReadonlySet<number> = new Set()): Plan | null {
+  const { list, end, within } = reduce(order, wanted, packs);
+  const shown = within ? visible : [...visible].filter((id) => !loading.has(id));
+  return whole(planMove(list, shown, wanted, to), order, wanted, end);
 }
+
+/** Schritte, die etwas ändern */
+export const possibleMoves = (order: number[], visible: number[], wanted: number[], packs: number[][], loading?: ReadonlySet<number>): Move[] =>
+  MOVES.filter((to) => planRows(order, visible, wanted, to, packs, loading));
 
 /**
  * Ziehen: Woran sich jede Zeile beim Loslassen orientiert (`anchors`), für `dropZone` mit der
  * Warteschlange `list` und für `snapSlot`. Alle Zeilen eines Pakets haben denselben Anker, mitten
- * hinein geht es nur mit seinen eigenen Teilen. Kommt nichts mehr dahinter, gilt `end`.
+ * hinein geht es nur mit seinen eigenen Teilen. Kommt nichts mehr dahinter, gilt `end`. Ein
+ * ladendes Paket ist wie jede ladende Zeile kein Ziel.
  */
 export function dropRows(rows: Row[], order: number[], wanted: number[]): { anchors: number[]; list: number[]; end: number | null } {
-  const packs = rows.flatMap((r) => (r.pack ? [{ id: r.id, parts: r.pack.parts.map((i) => i.id) }] : []));
+  const packs = rows.flatMap((r) => (r.pack ? [{ id: r.id, parts: r.pack.parts.map((i) => i.id), loading: packState(r.pack.parts) === "running" }] : []));
   const { list, end, within } = reduce(order, wanted, packs.map((p) => p.parts));
   if (within) return { anchors: rows.map((r) => r.id), list, end };
   const block = new Set(wanted);
   const place = new Map(list.map((id, i) => [id, i]));
   const anchor = new Map<number, number>();
-  for (const { id, parts } of packs) {
+  for (const { id, parts, loading } of packs) {
     const queued = parts.filter((p) => place.has(p)).sort((a, b) => place.get(a)! - place.get(b)!);
-    const at = queued.find((p) => !block.has(p)) ?? queued[0] ?? id;
+    const stays = queued.find((p) => !block.has(p));
+    const at = (loading && stays !== undefined ? id : stays ?? queued[0]) ?? id;
     for (const row of [id, ...parts]) anchor.set(row, at);
   }
   return { anchors: rows.map((r) => anchor.get(r.id) ?? r.id), list, end };

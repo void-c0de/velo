@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { keyAction, rowToPick, type Place } from "./keys";
+import { keyAction, rowToFold, rowToPick, type Place } from "./keys";
 
 const key = (k: string, mods = {}) => ({ key: k, ctrlKey: false, shiftKey: false, altKey: false, ...mods });
 const place = (p: Partial<Place> = {}): Place => ({ dialog: false, field: false, button: false, row: null, marked: 1, ...p });
@@ -96,5 +96,17 @@ describe("rowToPick", () => {
   it("Markiertes bleibt, wie es ist", () => {
     expect(rowToPick({ id: 3, self: true }, 3, marked)).toBeNull();
     expect(rowToPick(null, 4, marked)).toBeNull();
+  });
+});
+
+describe("rowToFold", () => {
+  it("die Zeile im Fokus geht vor, auch wenn sie markiert ist", () => {
+    expect(rowToFold({ id: -1, self: true }, -1, 5)).toBe(-1);
+    expect(rowToFold({ id: -1, self: true }, null, 5)).toBe(-1);
+    expect(rowToFold({ id: -1, self: false }, -1, 5)).toBe(-1);
+  });
+  it("nach einem Mausklick auf einen Knopf und ohne Fokus gilt die Auswahl", () => {
+    expect(rowToFold({ id: -1, self: false }, null, 5)).toBe(5);
+    expect(rowToFold(null, null, 5)).toBe(5);
   });
 });

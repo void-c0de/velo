@@ -45,6 +45,7 @@ const MOVE_ENTRY: Record<Move, Entry> = {
 export function menuFor(items: Item[], { moves, archive, busy, starting, moving, missing, pack = null }: MenuContext): Entry[][] {
   // Ein Paket bleibt ein Paket, auch wenn gerade nur ein Teil zu sehen ist
   const one = items.length === 1 && !pack ? items[0] : null;
+  const single = items.length === 1;
   const t = tally(items);
   const move = (m: Move): Entry => ({ id: m, label: tr(MOVE_ENTRY[m].label), keys: tr(MOVE_ENTRY[m].keys!) });
   const failedOnly = items.every((i) => i.state === "done" || i.state === "failed");
@@ -71,9 +72,9 @@ export function menuFor(items: Item[], { moves, archive, busy, starting, moving,
         ],
     [...moves.map(move), archive !== null && { id: "archive", label: archive }],
     [
-      { id: "copy", label: one ? tr("Link kopieren") : tr("{n} Links kopieren", { n: items.length }), keys: tr("Strg+C") },
+      { id: "copy", label: single ? tr("Link kopieren") : tr("{n} Links kopieren", { n: items.length }), keys: tr("Strg+C") },
       { id: "remove", label: tr("Aus Liste entfernen"), keys: tr("Entf") },
-      items.some((i) => i.state === "done" || i.done > 0) && { id: "delete", label: tr(one ? "Datei löschen …" : "Dateien löschen …"), keys: tr("Umschalt+Entf") },
+      items.some((i) => i.state === "done" || i.done > 0) && { id: "delete", label: tr(single ? "Datei löschen …" : "Dateien löschen …"), keys: tr("Umschalt+Entf") },
     ],
   ];
   return groups.map((g) => g.filter((e) => !!e)).filter((g) => g.length);

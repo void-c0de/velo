@@ -1543,4 +1543,85 @@ describe("Archive zusammenfassen", () => {
     dl.openMenu({ x: 1, y: 2 }, -1);
     expect(dl.menu!.ids).toEqual([2, 3, 4]);
   });
+
+  it("bleibt nur ein Teil markiert, gilt er als ausgewählt", async () => {
+    const dl = await grouped(list("queued", "done", "done", "done"));
+    dl.toggleFold(-1);
+    dl.click(-1);
+    dl.click(2, { ctrlKey: true });
+    dl.click(3, { ctrlKey: true });
+    expect([dl.selectedItem?.id, dl.markedPack]).toEqual([4, null]);
+    await dl.activate();
+    expect(sent("open_file")).toEqual([{ id: 4 }]);
+  });
+
+  it("Suche nach dem Namen, den die Paketzeile zeigt", async () => {
+    const dl = await grouped(list());
+    dl.query = "a.rar";
+    expect([shown(dl), dl.visible.length]).toEqual([[-1], 3]);
+    dl.query = "a.rar part2";
+    expect(dl.visible.map((i) => i.id)).toEqual([3]);
+    // Einzeln steht dieser Name nirgends
+    dl.query = "a.rar";
+    dl.toggleGrouping();
+    expect(dl.visible).toEqual([]);
+  });
+
+  it("ein aufgeklapptes Paket bleibt es nach dem Umzug in einen anderen Ordner", async () => {
+    const dl = await grouped(list());
+    dl.toggleFold(-1);
+    const moveTo = async (...ids: number[]) => {
+      rows = rows.map((r) => (ids.includes(r.id) ? { ...r, path: `D:/B/${r.filename}` } : r));
+      await dl.reload();
+    };
+    const packs = () => dl.rows.flatMap((r) => (r.pack ? [[r.pack.parts.length, r.open]] : []));
+    await moveTo(2);
+    expect(packs()).toEqual([[2, true]]);
+    await moveTo(3);
+    expect(packs()).toEqual([[2, true]]);
+    // Zugeklappt ist zugeklappt, auch wenn noch ein Teil nachkommt
+    dl.toggleFold(dl.rows.find((r) => r.pack)!.id);
+    await moveTo(4);
+    expect(packs()).toEqual([[3, false]]);
+  });
+
+  it("ein zugeklapptes Paket bleibt beim Umzug zu", async () => {
+    const dl = await grouped(list());
+    rows = rows.map((r) => ({ ...r, path: `D:/B/${r.filename}` }));
+    await dl.reload();
+    expect(shown(dl)).toHaveLength(3);
+  });
+
+  it("Ladendes Paket: andere Zeilen gehen sichtbar aneinander vorbei", async () => {
+    const dl = await grouped(list("queued", "running"));
+    api.handlers.reorder = core;
+    expect(shown(dl)).toEqual([-1, 1, 5]);
+    await dl.move([5], "up");
+    expect(shown(dl)).toEqual([-1, 5, 1]);
+    dl.startDrag(1);
+    await dl.endDrag(0);
+    expect(shown(dl)).toEqual([-1, 1, 5]);
+  });
+
+  it("Tastaturrahmen auf dem Kopf eines halb markierten Pakets: die Taste gilt dem Paket", async () => {
+    const dl = await grouped(list());
+    dl.toggleFold(-1);
+    dl.click(3);
+    expect(dl.rowForKey({ id: -1, self: true }, -1)).toBe(-1);
+    // ohne Rahmen gilt die Auswahl
+    expect(dl.rowForKey({ id: -1, self: true }, null)).toBeNull();
+    dl.click(-1);
+    expect(dl.rowForKey({ id: -1, self: true }, -1)).toBeNull();
+  });
+
+  it("unfinishedPacks kennt alle Teile, egal was Filter und Suche zeigen", async () => {
+    const dl = await grouped(list("queued", "done", "done", "running"));
+    expect([...dl.unfinishedPacks]).toEqual([-1]);
+    dl.filter = "done";
+    expect([...dl.unfinishedPacks]).toEqual([-1]);
+    dl.items[3].state = "done";
+    expect(dl.unfinishedPacks.size).toBe(0);
+    dl.query = "part2";
+    expect(dl.unfinishedPacks.size).toBe(0);
+  });
 });

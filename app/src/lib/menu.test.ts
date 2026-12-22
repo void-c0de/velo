@@ -96,6 +96,10 @@ describe("menuFor: Paket", () => {
   it("auch mit nur einem sichtbaren Teil weder Öffnen noch Umbenennen", () => {
     expect(ids([part("done")], { pack: { open: false, ready: false } })).toEqual([["fold", "folder"], ["reload"], ["relocate"], ["copy", "remove", "delete"]]);
   });
+  it("ein sichtbarer Teil: Einzahl", () => {
+    const labels = menuFor([part("done")], ctx({ pack: { open: false, ready: false } })).at(-1)!.map((e) => e.label);
+    expect(labels).toEqual(["Link kopieren", "Aus Liste entfernen", "Datei löschen …"]);
+  });
 });
 
 describe("emptyMenu", () => {

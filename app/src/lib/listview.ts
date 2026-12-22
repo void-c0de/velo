@@ -10,10 +10,10 @@ const fold = (s: string) => s.normalize("NFC").toLowerCase();
 
 export const searchWords = (query: string): string[] => fold(query).split(/\s+/).filter(Boolean);
 
-/** Jedes Wort muss in Name, Adresse oder Ordner vorkommen, die Reihenfolge ist egal. */
-export function matchesWords(item: Pick<Item, "filename" | "url" | "path">, words: string[]): boolean {
+/** Jedes Wort muss in Name, Adresse, Ordner oder Paketname vorkommen, die Reihenfolge ist egal. */
+export function matchesWords(item: Pick<Item, "filename" | "url" | "path">, words: string[], pack = ""): boolean {
   if (!words.length) return true;
-  const text = fold(`${item.filename}\n${item.url}\n${item.path}`);
+  const text = fold(`${item.filename}\n${item.url}\n${item.path}\n${pack}`);
   return words.every((w) => text.includes(w));
 }
 

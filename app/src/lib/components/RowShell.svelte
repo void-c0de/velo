@@ -21,6 +21,8 @@
     name: string;
     kind: Kind;
     state: DlState;
+    /** Wirklich alles fertig? Bei Paketen zeigt `state` nur die sichtbaren Teile. */
+    complete?: boolean;
     pct: number;
     /** Bytes pro Sekunde */
     spd: number;
@@ -41,16 +43,17 @@
     fold?: Snippet;
     actions: Snippet;
   }
-  let { id, name, kind, state: now, pct, spd, sub, subTitle, note, noteTitle, missing, mark, solo, expanded, ondouble, fold, actions }: Props = $props();
+  let { id, name, kind, state: now, complete, pct, spd, sub, subTitle, note, noteTitle, missing, mark, solo, expanded, ondouble, fold, actions }: Props = $props();
 
   let checkEl = $state<HTMLElement>();
   let shineEl = $state<HTMLElement>();
-  let prev: string | null = null;
+  const ready = $derived(complete ?? now === "done");
+  let prev: boolean | null = null;
 
   // Animation nur beim Wechsel auf "fertig", nicht beim ersten Anzeigen
   $effect(() => {
-    const s = now;
-    if (prev !== null && s === "done" && prev !== "done") {
+    const s = ready;
+    if (prev === false && s) {
       tick().then(() => {
         pop(checkEl ?? null);
         shine(shineEl ?? null);

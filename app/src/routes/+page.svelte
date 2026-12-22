@@ -24,7 +24,7 @@
   import { dl } from "$lib/downloads.svelte";
   import { extension } from "$lib/extension.svelte";
   import { dialogOpen, inField, isReload, isTyping, listFocus, nativeDialogOpen, onButton, rowOf } from "$lib/focus";
-  import { keyAction, rowToPick } from "$lib/keys";
+  import { keyAction, rowToFold } from "$lib/keys";
   import { grabber } from "$lib/linkgrabber.svelte";
   import { gsap } from "$lib/motion";
 
@@ -53,7 +53,8 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    const row = rowToPick(rowOf(e.target), listFocus.framed, { has: (id) => dl.markState(id) !== "none", size: dl.marked.size });
+    const focus = rowOf(e.target);
+    const row = dl.rowForKey(focus, listFocus.framed);
     const action = keyAction(e, { dialog: dialogOpen(), field: inField(e), button: onButton(e), row, marked: dl.markedItems.length });
     if (!action) return;
     if (action === "select") {
@@ -62,7 +63,7 @@
     }
     // Wählt nichts aus: Ohne Paket soll die Taste gar nichts tun
     if (typeof action === "object" && "fold" in action) {
-      if (dl.fold(action.fold, row ?? dl.selected)) e.preventDefault();
+      if (dl.fold(action.fold, rowToFold(focus, listFocus.framed, dl.selected))) e.preventDefault();
       return;
     }
     // Markierter Text wird ganz normal kopiert
