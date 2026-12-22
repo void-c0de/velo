@@ -604,6 +604,38 @@ async fn falsch_zugeordneter_klick_wird_doch_ein_eigener_download() {
     }
 }
 
+/// Zwei Dateien mit gleichem Namen, beide vor der Pruefung angeklickt: Die zweite verdraengt die
+/// erste nicht, sonst waere die nirgends mehr.
+#[tokio::test(flavor = "multi_thread")]
+async fn zweiter_klick_verdraengt_den_ungeprueften_ersten_nicht() {
+    let (srv, _dir, m, it, _a) = abgelaufen_und_belegt().await;
+    let (eins, zwei) = (srv.url("/file?link=2"), srv.url("/file?link=3"));
+    m.refresh_any(&[it.id], &eins, &[], Some("file")).await.unwrap().expect("zugeordnet");
+    assert!(m.refresh_any(&[it.id], &zwei, &[], Some("file")).await.is_err(), "wird ein eigener Download");
+    assert_eq!(m.get(it.id).unwrap().url, eins);
+    // Derselbe Klick noch einmal gehoert weiter dazu
+    assert_eq!(m.refresh_any(&[it.id], &eins, &[], Some("file")).await.unwrap().unwrap().id, it.id);
+}
+
+/// Viele Seiten nutzen fuer alle Dateien dieselbe Adresse, und Chromium nennt keinen Namen. Ist
+/// auch die Groesse unbekannt, waere jede Datei recht: Dann wird bei vollem Server nichts zugeordnet.
+#[tokio::test(flavor = "multi_thread")]
+async fn eintrag_ohne_bekannte_groesse_schluckt_keine_andere_datei() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = spawn(Config { max_conns: Some(1), throttle_bps: Some(MB / 4), ..Config::new(SIZE) }).await;
+    let m = open(dir.path());
+    let opts = AddOptions { filename: Some("a.bin".into()), connections: Some(1), ..start() };
+    let a = m.add(&srv.url("/file?a"), opts).await.unwrap().id;
+    bis(|| m.get(a).unwrap().state == State::Running && srv.stats.active.load(SeqCst) == 1).await;
+    let eins = m.add(&srv.url("/file?id=1"), start()).await.unwrap();
+    assert_eq!((eins.state, eins.size), (State::Queued, None));
+    let zwei = srv.url("/file?id=2");
+    assert!(m.refresh_any(&[eins.id], &zwei, &[], None).await.is_err());
+    assert_eq!(m.get(eins.id).unwrap().url, eins.url);
+    // Nennt der Browser den Namen, zaehlt der
+    assert!(m.refresh_any(&[eins.id], &zwei, &[], Some("file")).await.unwrap().is_some());
+}
+
 /// Die angeklickte Datei geht auch dann nicht verloren, wenn der Server gleich nach der Pruefung
 /// wieder ablehnt: Der Browser hat sie da laengst an Velo abgegeben.
 #[tokio::test(flavor = "multi_thread")]

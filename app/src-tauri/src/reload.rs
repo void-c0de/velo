@@ -245,6 +245,8 @@ pub fn waiting_entry(mgr: &Manager, job: &Job) -> Option<i64> {
 pub fn remember_page(mgr: &Manager, id: i64, job: Option<&Job>, page: Option<&str>) -> velo_core::Result<()> {
     match (job, page.and_then(clean_page)) {
         (Some(job), _) => mgr.set_page(id, job.url.as_str()),
+        // Derselbe Klick noch einmal, waehrend offen ist, ob er zum Eintrag gehoert
+        (None, Some(page)) if mgr.is_unsure(id) => mgr.note_click(id, "", &page),
         (None, Some(page)) => mgr.set_click_page(id, &page),
         (None, None) => Ok(()),
     }
@@ -607,6 +609,11 @@ mod tests {
         let url = srv.url("/file?link=zwei");
         let got = go_on_with(&mgr, &url, &[], Some("b.zip"), Some(two), None).await.unwrap().unwrap();
         assert_eq!((got.id, got.state), (it.id, State::Queued));
+        // Noch einmal geklickt, weil nichts passiert
+        let opts = AddOptions { start: true, filename: Some("b.zip".into()), ..Default::default() };
+        let (again, _) = mgr.add_or_reuse(&url, opts).await.unwrap();
+        assert_eq!(again.id, it.id);
+        remember_page(&mgr, again.id, None, Some(two)).unwrap();
 
         srv.set(Config::new(MB));
         mgr.pause(long).await.unwrap();
