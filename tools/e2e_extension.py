@@ -316,13 +316,18 @@ def main() -> None:
         out.close()  # sonst laesst sich der Ordner am Ende nicht loeschen
         if EDGE:
             # Unsichtbar nimmt Edge beim Start nur eine Adresse an: die uebrigen Tabs einzeln oeffnen
-            active = tmp / "profil" / "DevToolsActivePort"
+            active, control = tmp / "profil" / "DevToolsActivePort", []
             for _ in range(300):
-                if active.exists() and active.read_text().strip():
+                try:
+                    control = active.read_text().split()
+                except OSError:
+                    pass  # noch nicht da, oder Edge schreibt sie gerade
+                if control:
                     break
                 time.sleep(0.1)
+            assert control, "Edge ist nicht gestartet"
             time.sleep(3)  # bis die Erweiterung laeuft
-            debug = f"http://127.0.0.1:{active.read_text().split()[0]}/json"
+            debug = f"http://127.0.0.1:{control[0]}/json"
             print("Info: Erweiterung geladen:", any(ext_id in t["url"] for t in json.load(urllib.request.urlopen(f"{debug}/list"))), flush=True)
             for u in urls:
                 urllib.request.urlopen(urllib.request.Request(f"{debug}/new?{quote(u, safe='')}", method="PUT")).close()
