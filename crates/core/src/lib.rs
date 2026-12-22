@@ -343,6 +343,9 @@ struct Inner {
     /// Dateien gerade in Arbeit (Start oeffnet sie, Halt sichert den Stand): so lange weder
     /// starten noch loeschen. Wert: fuer einen Start vorgemerkter Platz. Nach `running` sperren.
     busy: Mutex<HashMap<i64, Option<(PathBuf, u64)>>>,
+    /// Aus `running` genommen, aber Abbruch oder Sichern dauert noch: So lange ist der Platz
+    /// belegt. Darin nichts anderes sperren.
+    halting: Mutex<HashSet<i64>>,
     /// Beim Anhalten fertig geworden, der naechste `tick` meldet es
     ended: Mutex<Vec<Tick>>,
     /// Von der Datenbank noch nicht angenommen. Nach `store` sperren.
@@ -397,6 +400,7 @@ struct Busy {
 
 impl Drop for Busy {
     fn drop(&mut self) {
+        self.inner.halting.lock().unwrap().remove(&self.id);
         self.inner.busy.lock().unwrap().remove(&self.id);
     }
 }
@@ -583,6 +587,7 @@ impl Manager {
                 store: Mutex::new(store),
                 running: Default::default(),
                 starting: Default::default(),
+                halting: Default::default(),
                 serial: Default::default(),
                 retries: Default::default(),
                 prefer: Default::default(),
@@ -796,11 +801,15 @@ impl Manager {
                 if let Some((_, h)) = starting.remove(&id) {
                     h.abort();
                 }
-                runs.extend(running.remove(&id).map(|r| (r, self.busy(id))));
+                runs.extend(self.take_off(&mut running, id));
             }
             runs
         };
         self.requeue(runs, None).await;
+        // Auch was anderswo gerade anhaelt, belegt noch seinen Platz
+        while !self.inner.halting.lock().unwrap().is_empty() && self.active().len() > limit {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     /// Bindet die Engine an die gewaehlte Schnittstelle. Liefert den neuen Status und ob
@@ -845,7 +854,11 @@ impl Manager {
             for (_, (_, h)) in self.inner.starting.lock().unwrap().drain() {
                 h.abort();
             }
-            let runs = self.inner.running.lock().unwrap().drain().map(|(id, r)| (r, self.busy(id))).collect();
+            let runs = {
+                let mut running = self.inner.running.lock().unwrap();
+                let ids: Vec<i64> = running.keys().copied().collect();
+                ids.into_iter().filter_map(|id| self.take_off(&mut running, id)).collect()
+            };
             self.requeue(runs, msg.as_deref()).await;
         }
         self.launch(unix_seconds());
@@ -883,9 +896,34 @@ impl Manager {
         Busy { inner: self.inner.clone(), id }
     }
 
+    /// Nimmt einen laufenden Download heraus. Sein Platz wird erst nach `settle` frei.
+    fn take_off(&self, running: &mut HashMap<i64, Running>, id: i64) -> Option<(Running, Busy)> {
+        let run = running.remove(&id)?;
+        self.inner.halting.lock().unwrap().insert(id);
+        Some((run, self.busy(id)))
+    }
+
+    /// Was gerade startet, laedt oder noch anhaelt: So viele Plaetze sind belegt.
+    fn active(&self) -> HashSet<i64> {
+        self.active_with(&self.inner.starting.lock().unwrap())
+    }
+
+    fn active_with(&self, starting: &HashMap<i64, (u64, tokio::task::AbortHandle)>) -> HashSet<i64> {
+        let running = self.inner.running.lock().unwrap();
+        let halting = self.inner.halting.lock().unwrap();
+        starting.keys().chain(running.keys()).chain(halting.iter()).copied().collect()
+    }
+
     /// Haelt einen Download an und sichert seinen Stand. Wird er dabei noch fertig, ist er
     /// fertig, sonst geht es mit `next` weiter (`None`: Zustand bleibt, wie er ist).
+    /// Danach ist sein Platz frei.
     async fn settle(&self, id: i64, dl: Download, next: Option<State>, msg: Option<&str>) -> Result<()> {
+        let saved = self.halt_and_save(id, dl, next, msg).await;
+        self.inner.halting.lock().unwrap().remove(&id);
+        saved
+    }
+
+    async fn halt_and_save(&self, id: i64, dl: Download, next: Option<State>, msg: Option<&str>) -> Result<()> {
         let (dl, result) = halt(dl).await;
         let p = dl.progress_with(false);
         if result.is_ok() {
@@ -1444,8 +1482,8 @@ impl Manager {
                     h.abort();
                 }
                 let mut running = self.inner.running.lock().unwrap();
-                if let Some(run) = running.remove(&id) {
-                    return Ok(Some((run, self.busy(id))));
+                if let Some(taken) = self.take_off(&mut running, id) {
+                    return Ok(Some(taken));
                 }
                 let free = !self.inner.busy.lock().unwrap().contains_key(&id);
                 let mut st = self.inner.store.lock().unwrap();
@@ -1961,12 +1999,12 @@ impl Manager {
         }
         let max = self.parallel_limit();
         let mut starting = self.inner.starting.lock().unwrap();
-        let running: Vec<i64> = self.inner.running.lock().unwrap().keys().copied().collect();
-        let free = max.saturating_sub(starting.len() + running.len());
+        let active = self.active_with(&starting);
+        let free = max.saturating_sub(active.len());
         if free == 0 {
             return;
         }
-        let Ok(rows) = self.ready_rows(now, |id| running.contains(&id) || starting.contains_key(&id)) else { return };
+        let Ok(rows) = self.ready_rows(now, |id| active.contains(&id)) else { return };
         for row in rows.into_iter().take(free) {
             let serial = self.inner.serial.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let (me, id) = (self.clone(), row.id);
@@ -2058,12 +2096,10 @@ impl Manager {
         if s.auto_parallel { self.inner.auto.lock().unwrap().limit(s.max_parallel) } else { s.max_parallel.max(1) }
     }
 
-    /// Freie Plaetze und was gerade startet oder laedt.
+    /// Freie Plaetze und was gerade startet, laedt oder noch anhaelt.
     pub fn slots(&self) -> (usize, HashSet<i64>) {
         let limit = self.parallel_limit();
-        let starting = self.inner.starting.lock().unwrap();
-        let mut active: HashSet<i64> = starting.keys().copied().collect();
-        active.extend(self.inner.running.lock().unwrap().keys());
+        let active = self.active();
         (limit.saturating_sub(active.len()), active)
     }
 

@@ -111,6 +111,18 @@ async fn wilde_bedienung(entries: usize, secs: u64) {
     m.resume_all().await.unwrap();
     let _loop = m.spawn_loop(|_| {});
     let end = Instant::now() + Duration::from_secs(secs);
+    // Zaehlt staendig mit: Zwischen zwei Handlungen fiele ein kurzes Zuviel sonst selten auf
+    let watch = std::thread::spawn({
+        let m = m.clone();
+        move || {
+            let mut most = 0;
+            while Instant::now() < end {
+                most = most.max(m.list().unwrap().iter().filter(|i| i.state == State::Running).count());
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            most
+        }
+    });
     let neu = Arc::new(AtomicUsize::new(entries));
     // Mehrere Handlungen gleichzeitig, wie aus Fenster, Tray und Browser
     let hands: Vec<_> = (0..3)
@@ -141,8 +153,10 @@ async fn wilde_bedienung(entries: usize, secs: u64) {
     for h in hands {
         n += h.await.unwrap();
     }
+    let most = watch.join().unwrap();
+    assert!(most <= 20, "Startwert {seed}: {most} gleichzeitig");
     let left = m.list().unwrap().len();
-    println!("{n} Handlungen, noch {left} Eintraege");
+    println!("{n} Handlungen, hoechstens {most} gleichzeitig, noch {left} Eintraege");
     assert!(left >= 300, "Startwert {seed}: nur noch {left} Eintraege");
 
     // Jetzt in Ruhe zu Ende
@@ -188,6 +202,69 @@ async fn fuenfhundert_downloads_unter_wilder_bedienung() {
 #[ignore = "langer Lauf, Aufruf siehe oben"]
 async fn fuenfhundert_downloads_lang() {
     wilde_bedienung(500, std::env::var("VELO_SEKUNDEN").ok().and_then(|s| s.parse().ok()).unwrap_or(180)).await;
+}
+
+/// Ein angehaltener Download belegt seinen Platz, bis sein Stand gesichert ist. Vorher rueckt
+/// niemand nach, sonst laufen kurz mehr als erlaubt.
+#[tokio::test(flavor = "multi_thread")]
+async fn platz_wird_erst_nach_dem_anhalten_frei() {
+    let srv = spawn(Config { throttle_bps: Some(200 * KB), ..Config::new(20 * MB) }).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path(), 2);
+    let mut ids = Vec::new();
+    for n in 0..3 {
+        ids.push(m.add(&srv.url(&format!("/file?{n}")), named(format!("p{n}.bin"))).await.unwrap().id);
+    }
+    for &id in &ids[..2] {
+        until(&m, id, |i| i.state == State::Running).await;
+    }
+    until_loaded(&m, ids[0]).await;
+    // Das Sichern beim Anhalten haengt, bis der Test es freigibt
+    let (hold, asked) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
+    let (h, a) = (hold.clone(), asked.clone());
+    m.engine().set_fault(move |s| {
+        if s == Step::Sync {
+            // Ohne `block_in_place` staende mit diesem Thread auch die Uhr von tokio still
+            tokio::task::block_in_place(|| {
+                while h.load(Ordering::SeqCst) {
+                    a.store(true, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            });
+        }
+        Ok(())
+    });
+    let (other, id) = (m.clone(), ids[0]);
+    let pause = tokio::spawn(async move { other.pause(id).await });
+    let t = Instant::now();
+    while !asked.load(Ordering::SeqCst) {
+        assert!(t.elapsed() < Duration::from_secs(20), "Anhalten sichert nichts");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    // Wie die Schleife der App: sucht jede Sekunde nach freien Plaetzen
+    let mut most = 0;
+    let mut free = 0;
+    for _ in 0..50 {
+        m.check_network().await;
+        most = most.max(m.list().unwrap().iter().filter(|i| i.state == State::Running).count());
+        free = free.max(m.slots().0);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    hold.store(false, Ordering::SeqCst);
+    pause.await.unwrap().unwrap();
+    assert_eq!((most, free), (2, 0), "gleichzeitig, freie Plaetze");
+    // Danach rueckt der Naechste nach
+    until(&m, ids[2], |i| i.state == State::Running).await;
+    assert_eq!(m.get(ids[0]).unwrap().state, State::Paused);
+}
+
+/// Wartet, bis der Download Daten hat.
+async fn until_loaded(m: &Manager, id: i64) {
+    let t = Instant::now();
+    while !m.tick(false).iter().any(|t| t.id == id && t.done > 0) {
+        assert!(t.elapsed() < Duration::from_secs(20), "laedt nichts");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 // ---- VPN ----
