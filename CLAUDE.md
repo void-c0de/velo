@@ -102,7 +102,7 @@ Bei „weiter“ hier nachsehen, Erledigtes abhaken. Veröffentlicht wird nur au
 - [ ] **Etappe 1, Zuverlässigkeit:** abgelaufene Links auffrischen und weiterladen, Herkunftsseite merken, bei Limit und überlastetem Server warten, nicht bei einer Verbindung pro Server hängen bleiben, `sparse` nach dem Laden zurücknehmen (ISO), Captcha-Seiten erst bei freiem Platz, festes dunkles Fenster bei hellem Windows, Markierung „aus dem Internet“, getarnte Dateinamen
 - [ ] **Etappe 2, Archive ohne Handarbeit:** Entpacken im Hintergrund mit Warteschlange, automatisch wenn alle Teile da sind, gemerkte Passwörter durchprobieren, danach aufräumen und Ordner öffnen
 - [x] **Etappe 3:** mehrteilige Archive als eine aufklappbare Zeile
-- [ ] **Etappe 4:** MCP-Zugang für KI-Assistenten (nur lesen, ab Werk aus)
+- **Etappe 4 gestrichen** (Nutzer, 2026-12-22): kein MCP-Zugang, nicht wieder vorschlagen
 
 Danach offen: Update-Reste von Velo im Temp-Ordner (`Velo-*-updater-*`) nach dem Update löschen, gesammelte Links im LinkGrabber behalten, weitere Premium-Accounts und DLC-Import, weitere Scheduler-Aktionen (etwa Shutdown), Queue-Regeln, Video-Grabber yt-dlp, Torrent librqbit, Site-Grabber, Clipboard-Monitor. Alle 165 gesammelten Ideen stehen lokal in `dist/Velo-Ideen.md`.
 
