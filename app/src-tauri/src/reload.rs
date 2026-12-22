@@ -134,7 +134,8 @@ async fn resume_with(mgr: &Manager, ids: &[i64], now: bool, open: impl Fn(&str) 
     }))
 }
 
-/// Verwirft Auftraege abgelaufener Downloads, die es nicht mehr gibt, mit `paused` auch die der
+/// Verwirft Auftraege abgelaufener Downloads, die es nicht mehr gibt oder die auf anderem Weg
+/// weiterladen, mit `paused` auch die der
 /// angehaltenen. Ist der Tab schon offen, bleibt der Auftrag: Was von dort kommt, gehoert dazu.
 /// „Neu laden“ hat der Nutzer selbst verlangt. `true`, wenn sich etwas geaendert hat.
 pub fn drop_unwanted(mgr: &Manager, jobs: &Browser, paused: bool) -> Res<bool> {
@@ -143,11 +144,12 @@ pub fn drop_unwanted(mgr: &Manager, jobs: &Browser, paused: bool) -> Res<bool> {
         return Ok(false);
     }
     let items = mgr.list().map_err(err)?;
+    let served = mgr.need_no_link().map_err(err)?;
     let mut changed = false;
     for job in idle {
         let halted = |i: &Item| i.state == velo_core::State::Paused && i.error.is_none();
         let gone = match items.iter().find(|i| Some(i.id) == job.wish.entry) {
-            Some(i) if paused && halted(i) => true,
+            Some(i) if paused && halted(i) || served.contains(&i.id) => true,
             Some(_) => waiting_entry(mgr, &job).is_none(),
             None => true,
         };
@@ -486,6 +488,41 @@ mod tests {
         assert!(!drop_unwanted(&mgr, &jobs, false).unwrap());
         assert!(drop_unwanted(&mgr, &jobs, true).unwrap());
         assert_eq!(count(&jobs), 1);
+    }
+
+    /// Laedt der Eintrag auf anderem Weg weiter, braucht niemand mehr seine Seite.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn wer_wieder_laedt_oder_fertig_ist_braucht_den_browser_nicht_mehr() {
+        let srv = spawn(config(5 * MB)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let page = "https://hoster.example/datei";
+        let (mgr, items) = expired(&srv, dir.path(), &["a.bin"], |m, id| m.set_page(id, page).unwrap()).await;
+        let id = items[0].id;
+        let jobs = Browser::default();
+        ask_browser(&mgr, &jobs).unwrap();
+        assert_eq!(count(&jobs), 1);
+
+        srv.set(Config { throttle_bps: Some(MB / 4), ..Config::new(8 * MB) });
+        let opts = AddOptions { start: true, filename: Some("a.bin".into()), ..Default::default() };
+        let (it, _) = mgr.add_or_reuse(&srv.url("/file?link=neu"), opts).await.unwrap();
+        assert_eq!(it.id, id);
+        until(|| mgr.get(id).unwrap().state == State::Running).await;
+        assert!(ask_browser(&mgr, &jobs).unwrap());
+        assert_eq!(count(&jobs), 0, "laedt schon");
+
+        // Laeuft auch dieser Link ab, wird wieder gefragt
+        mgr.pause_all().await.unwrap();
+        srv.set(config(0));
+        mgr.resume(id).await.unwrap();
+        until(|| mgr.has_stale()).await;
+        ask_browser(&mgr, &jobs).unwrap();
+        assert_eq!(count(&jobs), 1);
+
+        srv.set(Config::new(8 * MB));
+        mgr.resume(id).await.unwrap();
+        finished(&mgr, id).await;
+        ask_browser(&mgr, &jobs).unwrap();
+        assert_eq!(count(&jobs), 0, "schon fertig");
     }
 
     /// Ein Klick ohne Kennung kann eine ganz andere Datei derselben Seite meinen.

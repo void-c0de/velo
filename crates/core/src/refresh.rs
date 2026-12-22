@@ -201,6 +201,15 @@ impl Manager {
         self.inner.anew.lock().unwrap().contains(&id)
     }
 
+    /// Eintraege, die laden oder fertig sind. Sie brauchen keinen frischen Link.
+    pub fn need_no_link(&self) -> Result<HashSet<i64>> {
+        // Unter dieser Sperre passen Zustand und Vermerk eines gerade abgelaufenen Links zusammen
+        let _running = self.inner.running.lock().unwrap();
+        let st = self.inner.store.lock().unwrap();
+        let rows = self.true_rows(&st)?;
+        Ok(rows.iter().filter(|r| matches!(r.state, State::Running | State::Done)).map(|r| r.id).collect())
+    }
+
     /// Eintraege, deren Seite der Browser noch einmal oeffnen soll. `true`: erst auf Nachfrage,
     /// nach einem Neustart gehen von selbst keine Tabs auf.
     pub fn take_stale(&self) -> Vec<(i64, bool)> {
