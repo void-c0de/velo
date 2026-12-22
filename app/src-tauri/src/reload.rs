@@ -469,9 +469,12 @@ mod tests {
         assert_eq!(count(&jobs), 4);
 
         // Der Tab ist schon offen: Sein Download gehoert noch zum Auftrag
+        // Welcher Link zuerst ablief, ist Zufall
+        let first = jobs.lock().unwrap().entries()[0];
         let token = claim(&jobs);
-        for it in &items[..2] {
-            mgr.remove(it.id, true).await.unwrap();
+        let other = items.iter().find(|i| i.id != first).unwrap().id;
+        for id in [first, other] {
+            mgr.remove(id, true).await.unwrap();
         }
         assert!(drop_unwanted(&mgr, &jobs, false).unwrap());
         assert_eq!(count(&jobs), 3);
