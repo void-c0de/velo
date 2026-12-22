@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { dropIndex, dropZone } from "./drag";
 import { sortItems, SORTS, type Sort } from "./listview";
 import { applyMove, type Move } from "./order";
-import { arrange, dropRows, indexPacks, packState, packStats, parsePacks, planRowDrop, planRows, snapSlot, toRows, type PackIndex } from "./packs";
+import { arrange, dropRows, firstWaiting, indexPacks, packBytes, packCounts, packState, packText, packStats, parsePacks, planRowDrop, planRows, snapSlot, toRows, type PackIndex } from "./packs";
 import type { DlState, Item } from "./types";
 
 const it_ = (id: number, filename: string, p: Partial<Item> = {}): Item => ({
@@ -214,5 +214,35 @@ describe("parsePacks", () => {
     expect(parsePacks('{"on":false,"open":["d:/a/x"]}')).toEqual({ on: false, open: ["d:/a/x"] });
     for (const raw of [null, "", "{", "null", "[]", "7", '{"on":"nein","open":"x"}']) expect(parsePacks(raw)).toEqual({ on: true, open: [] });
     expect(parsePacks('{"open":["a",3,null]}')).toEqual({ on: true, open: ["a"] });
+  });
+});
+
+describe("Text der Paketzeile", () => {
+  const GB = 1024 ** 3;
+  const part = (id: number, state: Item["state"], x: Partial<Item> = {}): Item => ({
+    id, url: "", filename: `f.part${id}.rar`, path: "", size: GB, done: state === "done" ? GB : 0, state,
+    error: null, resumable: true, category: null, created_at: 0, position: id, ...x,
+  });
+  const text = (parts: Item[], { total = parts.length, speed = 0, waiting = "", gone = 0 } = {}) =>
+    packText(packState(parts), packCounts(parts, (i) => i.id <= gone), packBytes(parts), { total, speed, waiting, finished: parts.map((i) => i.finished_at), clock: 0 });
+
+  it("nennt je Zustand, was zählt", () => {
+    expect(text([part(1, "done"), part(2, "running", { done: GB / 2 })], { speed: GB / 120 })).toBe("1 von 2 fertig · 1,50 GB von 2,00 GB · noch 1 min");
+    expect(text([part(1, "done"), part(2, "queued")], { waiting: "Wartet · Platz 3" })).toBe("1 von 2 fertig · Wartet · Platz 3");
+    expect(text([part(1, "done"), part(2, "paused")])).toBe("Pausiert · 1 von 2 fertig · 1,00 GB von 2,00 GB");
+    expect(text([part(1, "done"), part(2, "failed")])).toBe("1 von 2 fertig · 1,00 GB von 2,00 GB");
+    expect(text([part(1, "done"), part(2, "done")])).toBe("2 Teile · 2,00 GB");
+    expect(text([part(1, "done"), part(2, "done")], { gone: 1 })).toBe("1 Datei nicht mehr da");
+  });
+  it("sagt, dass Teile ausgeblendet oder Größen unbekannt sind", () => {
+    expect(text([part(1, "done")], { total: 40 })).toBe("1 von 40 Teilen sichtbar · 1,00 GB");
+    expect(text([part(1, "paused"), part(2, "paused", { size: null })])).toBe("Pausiert · 0 von 2 fertig · 0 B von mind. 1,00 GB");
+    expect(text([part(1, "running", { size: null })], { speed: 9 })).toBe("0 von 1 fertig · 0 B von –");
+  });
+  it("wartet: der Teil mit dem vordersten Platz", () => {
+    const parts = [part(1, "done"), part(2, "queued"), part(3, "queued"), part(4, "queued")];
+    expect(firstWaiting(parts, new Map([[3, 7], [4, 2]]))?.id).toBe(4);
+    expect(firstWaiting(parts, new Map())?.id).toBe(2);
+    expect(firstWaiting([part(1, "done")], new Map())).toBeNull();
   });
 });

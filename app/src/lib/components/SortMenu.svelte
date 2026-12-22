@@ -39,6 +39,17 @@
           }}>{tr(s.label)}{#if on && s.key !== "queue"}<span class="turn" aria-hidden="true">{dl.sort.reverse ? "↑" : "↓"}</span>{/if}</button
         >
       {/each}
+      <hr />
+      <button
+        class="group"
+        role="menuitemcheckbox"
+        aria-checked={dl.grouping}
+        title={tr("Zeigt alle Teile eines Archivs als eine Zeile, die sich aufklappen lässt")}
+        onclick={() => {
+          dl.toggleGrouping();
+          open = false;
+        }}>{tr("Archive zusammenfassen")}<span class="tick" class:off={!dl.grouping}><Icon name="check" size={14} /></span></button
+      >
     </div>
   {/if}
 </div>
@@ -75,6 +86,20 @@
   }
   .turn {
     float: right;
+  }
+  .group {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    white-space: nowrap;
+  }
+  .tick {
+    display: grid;
+    margin-left: auto;
+    color: var(--accent);
+  }
+  .tick.off {
+    visibility: hidden;
   }
   @container main (max-width: 720px) {
     .label {

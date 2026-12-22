@@ -1,9 +1,10 @@
 // Mehrteilige Archive als eine Zeile. Eine Paketzeile ist nur eine Ansicht: Markiert und
 // verschoben werden immer die einzelnen Einträge. Einträge haben positive Nummern, Pakete negative.
 
-import { percent } from "./format";
+import { bytes, eta, percent } from "./format";
+import { tr, trn } from "./i18n.svelte";
 import { archiveKey } from "./listactions";
-import { sortItems, type Sort, type Sortable } from "./listview";
+import { finishedText, sortItems, type Sort, type Sortable } from "./listview";
 import { planDrop, planMove, type Move, type Plan } from "./order";
 import type { DlState, Item } from "./types";
 
@@ -201,6 +202,48 @@ export const packStats = <T extends Pick<Item, "id" | "state" | "size" | "done">
   parts: T[], live: Record<number, { speed: number } | undefined>, isMissing: (item: T) => boolean,
 ): PackStats => ({ ...packCounts(parts, isMissing), ...packBytes(parts), speed: packSpeed(parts, live) });
 
+/** Wartender Teil, der als Nächstes startet, sonst der erste, der auf etwas anderes wartet */
+export function firstWaiting(parts: Item[], places: ReadonlyMap<number, number>): Item | null {
+  const place = (i: Item) => places.get(i.id) ?? Infinity;
+  const queued = parts.filter((i) => i.state === "queued");
+  return queued.length ? queued.reduce((a, b) => (place(b) < place(a) ? b : a)) : null;
+}
+
+type Bytes = ReturnType<typeof packBytes>;
+
+/** „1 GB von 20 GB“, mit unbekannten Größen „1 GB von mind. 5 GB“ */
+export function loadedText({ loaded, size, unknown }: Pick<Bytes, "loaded" | "size" | "unknown">): string {
+  return tr("{done} von {size}", { done: bytes(loaded), size: !unknown ? bytes(size) : size ? tr("mind. {size}", { size: bytes(size) }) : "–" });
+}
+
+/** Zweite Zeile eines Pakets. Alle Zahlen gelten für die sichtbaren Teile, `total` sind alle. */
+export function packText(
+  state: DlState,
+  { count, done, missing }: Pick<ReturnType<typeof packCounts>, "count" | "done" | "missing">,
+  size: Bytes,
+  { total, speed, waiting, finished, clock }: { total: number; speed: number; waiting: string; finished: (number | null | undefined)[]; clock: number },
+): string {
+  const hidden = count < total;
+  const ready = tr("{done} von {n} fertig", { done, n: count });
+  const text = (): string[] => {
+    switch (state) {
+      case "running": {
+        const rest = size.rest ? eta(size.rest, speed) : "";
+        return [ready, loadedText(size), rest && tr("noch {rest}", { rest })];
+      }
+      case "queued": return [ready, waiting];
+      case "paused": return [tr("Pausiert"), ready, loadedText(size)];
+      case "failed": return [ready, loadedText(size)];
+      case "done": {
+        if (missing) return [trn(missing, "{n} Datei nicht mehr da", "{n} Dateien nicht mehr da")];
+        const at = finished.reduce<number>((a, b) => Math.max(a, b ?? 0), 0);
+        return [hidden ? "" : trn(count, "{n} Teil", "{n} Teile"), bytes(size.size), at ? finishedText(at, clock) : ""];
+      }
+    }
+  };
+  return [hidden ? tr("{shown} von {n} Teilen sichtbar", { shown: count, n: total }) : "", ...text()].filter(Boolean).join(" · ");
+}
+
 // ---- Warteschlange ----
 
 /**
@@ -278,15 +321,15 @@ export function planRowDrop(rows: Row[], order: number[], wanted: number[], slot
 
 // ---- Gespeicherte Wahl ----
 
-/** `on`: Archive zusammenfassen, `open`: Schlüssel der aufgeklappten. `standard` gilt ohne gespeicherte Wahl. */
-export function parsePacks(raw: string | null, standard = true): { on: boolean; open: string[] } {
+/** `on`: Archive zusammenfassen, ohne gespeicherte Wahl an. `open`: Schlüssel der aufgeklappten. */
+export function parsePacks(raw: string | null): { on: boolean; open: string[] } {
   try {
     const { on, open } = JSON.parse(raw ?? "") as { on?: unknown; open?: unknown };
     return {
-      on: typeof on === "boolean" ? on : standard,
+      on: typeof on === "boolean" ? on : true,
       open: Array.isArray(open) ? open.filter((k) => typeof k === "string") : [],
     };
   } catch {
-    return { on: standard, open: [] };
+    return { on: true, open: [] };
   }
 }

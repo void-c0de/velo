@@ -6,8 +6,10 @@
   import { keepsFocus, listFocus, onButton, rowOf } from "$lib/focus";
   import { trn } from "$lib/i18n.svelte";
   import { queueOrder } from "$lib/order";
+  import { dropRows, snapSlot, type Row } from "$lib/packs";
   import DownloadRow from "./DownloadRow.svelte";
   import EmptyState from "./EmptyState.svelte";
+  import PackRow from "./PackRow.svelte";
 
   const ROW = 72; // Zeile 68 px + 4 px Abstand
   const OVERSCAN = 6;
@@ -16,14 +18,17 @@
   let scrollTop = $state(0);
   let viewH = $state(600);
 
-  const items = $derived(dl.visible);
+  const rows = $derived(dl.rows);
   const first = $derived(Math.max(0, Math.floor(scrollTop / ROW) - OVERSCAN));
-  const last = $derived(Math.min(items.length, Math.ceil((scrollTop + viewH) / ROW) + OVERSCAN));
-  const slice = $derived(items.slice(first, last));
+  const last = $derived(Math.min(rows.length, Math.ceil((scrollTop + viewH) / ROW) + OVERSCAN));
+  const slice = $derived(rows.slice(first, last));
+
+  /** Einträge einer Zeile */
+  const within = (row: Row) => (row.pack ? row.pack.parts : [row.item]);
 
   // Filter, Suche oder neue Liste: Ausgeblendetes fällt aus der Auswahl
   $effect(() => {
-    void items;
+    void rows;
     untrack(() => dl.trimSelection());
   });
 
@@ -46,7 +51,7 @@
   // Ordnet sich die Liste um, startet oder endet ein Download oder rollt die Zeile hinaus, geht
   // ihr Element oder ihr Knopf verloren. Der Fokus soll trotzdem in der Liste bleiben.
   $effect(() => {
-    for (const { id, state } of slice) void [state, dl.pending[id], dl.starting[id]];
+    for (const { id, state } of slice.flatMap(within)) void [state, dl.pending[id], dl.starting[id]];
     if (held !== null && document.activeElement === document.body) focusRow(held, untrack(() => dl.selected));
   });
 
@@ -54,7 +59,7 @@
   $effect(() => {
     const id = dl.reveal?.id ?? null;
     const still = dl.reveal?.still;
-    const i = untrack(() => items.findIndex((it) => it.id === id));
+    const i = untrack(() => rows.findIndex((row) => row.id === id));
     if (i < 0) return;
     if (still) return focusRow(id);
     const top = i * ROW;
@@ -77,8 +82,18 @@
   let pointerY = $state(0);
   let frame = 0;
 
-  const zone = $derived(dl.drag ? dropZone(items.map((i) => i.id), new Set(queueOrder(dl.items))) : null);
-  const slot = $derived(zone && dropIndex(pointerY + scrollTop, ROW, zone));
+  // Ein Paket zählt als Ganzes: Mitten hinein geht es nur mit seinen eigenen Teilen
+  const queue = $derived(dl.drag ? queueOrder(dl.items) : []);
+  const drop = $derived(dl.drag ? dropRows(rows, queue, [...dl.drag.ids]) : null);
+  const zone = $derived(drop && dropZone(drop.anchors, new Set(drop.list)));
+  const slot = $derived(drop && zone && snapSlot(dropIndex(pointerY + scrollTop, ROW, zone), drop.anchors));
+
+  /** Wandert die Zeile mit? Bei einem Paket alles, was davon noch wartet. */
+  const movable = $derived(new Set(queue));
+  function lifted(row: Row): boolean {
+    const ids = dl.drag && within(row).map((i) => i.id).filter((id) => movable.has(id));
+    return !!ids?.length && ids.every((id) => dl.drag!.ids.has(id));
+  }
 
   function onPointerDown(e: PointerEvent) {
     swallow = false;
@@ -149,13 +164,17 @@
   onclickcapture={(e) => swallow && e.detail > 0 && (e.stopPropagation(), (swallow = false))}
   onclick={(e) => e.target === scroller && (dl.selected = null)}
 >
-  {#if items.length === 0}
+  {#if rows.length === 0}
     <EmptyState />
   {:else}
-    <div class="spacer" style:height="{items.length * ROW}px">
-      {#each slice as item, i (item.id)}
-        <div class="slot" class:lifted={dl.drag?.ids.has(item.id)} style:transform="translateY({(first + i) * ROW}px)">
-          <DownloadRow {item} />
+    <div class="spacer" style:height="{rows.length * ROW}px">
+      {#each slice as row, i (row.id)}
+        <div class="slot" class:child={!row.pack && row.child} class:lifted={lifted(row)} style:transform="translateY({(first + i) * ROW}px)">
+          {#if row.pack}
+            <PackRow pack={row.pack} open={row.open} />
+          {:else}
+            <DownloadRow item={row.item} />
+          {/if}
         </div>
       {/each}
       {#if dl.drag && slot !== null}
@@ -218,5 +237,18 @@
     right: 0;
     top: 0;
     transition: transform 380ms var(--ease);
+  }
+  /* Teil eines Pakets: eingerückt, eine feine Linie verbindet ihn mit den anderen */
+  .child {
+    padding-left: 34px;
+  }
+  .child::before {
+    content: "";
+    position: absolute;
+    left: 32px;
+    top: -4px;
+    bottom: 0;
+    width: 1px;
+    background: var(--stroke-2);
   }
 </style>

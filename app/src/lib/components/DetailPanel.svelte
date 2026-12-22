@@ -3,8 +3,9 @@
   import { num, tr, trn } from "$lib/i18n.svelte";
   import { dl } from "$lib/downloads.svelte";
   import { bytes, eta, kindOf, percent, speed, STATE_LABEL } from "$lib/format";
-  import { archiveParts, archivePick, canStartNow } from "$lib/listactions";
+  import { archiveParts, archivePick, archiveToOffer, canStartNow } from "$lib/listactions";
   import { gsap } from "$lib/motion";
+  import { loadedText, packBytes, packCounts, packSpeed, packState } from "$lib/packs";
   import { formatLocalTime, parseFutureLocalTime } from "$lib/schedule";
   import { selectedText, summarize } from "$lib/selection";
   import ChecksumCheck from "./ChecksumCheck.svelte";
@@ -13,9 +14,16 @@
   import SegmentBar from "./SegmentBar.svelte";
   import SpeedGraph from "./SpeedGraph.svelte";
 
-  const it = $derived(dl.multi ? null : dl.selectedItem);
-  const sum = $derived(dl.multi ? summarize(dl.markedItems) : null);
-  const shown = $derived(!!it || !!sum);
+  const pack = $derived(dl.markedPack);
+  const it = $derived(dl.multi || pack ? null : dl.selectedItem);
+  const sum = $derived(dl.multi && !pack ? summarize(dl.markedItems) : null);
+  const shown = $derived(!!it || !!sum || !!pack);
+  /** Teil 1, sobald sich das Paket entpacken lässt */
+  const ready = $derived.by(() => {
+    const first = pack && archiveToOffer(pack.parts[0], dl.items);
+    return first && !dl.files.isMissing(first) ? first : null;
+  });
+  const MAX_ERRORS = 5;
   const wholeArchive = $derived(it ? archivePick(archiveParts(it, dl.visible).length, archiveParts(it, dl.items).length) : null);
   const live = $derived(it ? dl.live[it.id] : undefined);
   const reaction = $derived(it ? dl.reaction(it.id) : null);
@@ -55,7 +63,7 @@
 
   let lastId: number | "multi" | null = null;
   $effect(() => {
-    const id = it?.id ?? (shown ? "multi" : null);
+    const id = pack?.id ?? it?.id ?? (shown ? "multi" : null);
     if (id !== null && lastId !== null && id !== lastId) {
       gsap.fromTo(body, { opacity: 0.2, y: 6 }, { opacity: 1, y: 0, duration: 0.35, ease: "power2.out" });
     }
@@ -86,9 +94,78 @@
   </form>
 {/snippet}
 
+{#snippet forAll()}
+  <button class="btn" disabled={dl.bulk !== null} title={tr("Alle ausgewählten von vorn laden")} onclick={() => dl.requestReload(dl.markedItems.map((i) => i.id))}><Icon name="retry" />{tr("Neu laden")}</button>
+  {#if marked.some((id) => dl.files.isMoving(id))}
+    <button class="btn" onclick={() => dl.files.cancel(marked)}>{tr("Verschieben abbrechen")}</button>
+  {:else if !dl.markedItems.every((i) => dl.files.isMissing(i))}
+    <button class="btn" title={tr("Dateien aller ausgewählten in einen anderen Ordner verschieben")} onclick={() => dl.files.askMove(marked)}><Icon name="folder" />{tr("Verschieben nach …")}</button>
+  {/if}
+{/snippet}
+
 <aside bind:this={panel} class:hidden={!shown} aria-hidden={!shown}>
   <div class="body" bind:this={body}>
-    {#if sum}
+    {#if pack}
+      {@const parts = pack.parts}
+      {@const now = packState(parts)}
+      {@const counts = packCounts(parts, (i) => dl.files.isMissing(i))}
+      {@const size = packBytes(parts)}
+      {@const total = packSpeed(parts, dl.live)}
+      {@const failed = parts.filter((i) => i.state === "failed")}
+      {@const busy = dl.bulk !== null}
+      <div class="head">
+        <FileIcon kind="archive" size={46} />
+        <div class="title">
+          <div class="name">{pack.name}</div>
+          <div class="state {now}" aria-live="polite">{tr(STATE_LABEL[now])}</div>
+        </div>
+        <button class="icon-btn" aria-label={tr("Schließen")} onclick={() => (dl.selected = null)}><Icon name="close" /></button>
+      </div>
+
+      <div class="big num">
+        <span class="pct">{num(size.pct, 1)}<small>%</small></span>
+        <span class="spd">{speed(total)}</span>
+      </div>
+
+      <dl class="facts num">
+        <dt>{tr("Teile")}</dt><dd>{parts.length < pack.total ? tr("{shown} von {n} Teilen sichtbar", { shown: parts.length, n: pack.total }) : pack.total}</dd>
+        {#each summarize(parts).states as [state, n] (state)}
+          <dt>{tr(STATE_LABEL[state])}</dt><dd class:err={state === "failed"}>{n}</dd>
+        {/each}
+        <dt>{tr("Geladen")}</dt><dd>{loadedText(size)}</dd>
+        {#if now === "running"}<dt>{tr("Restzeit")}</dt><dd>{(size.rest && eta(size.rest, total)) || "–"}</dd>{/if}
+        {#if counts.missing}<dt>{tr("Dateien")}</dt><dd class="err">{trn(counts.missing, "{n} Datei nicht mehr da", "{n} Dateien nicht mehr da")}</dd>{/if}
+        <dt>{tr("Ziel")}</dt>{@render copyable(parts[0].path.replace(/[\\/][^\\/]*$/, ""), tr("Pfad kopieren"), tr("Pfad kopiert"))}
+      </dl>
+
+      {#if failed.length}
+        <section>
+          <div class="label">{trn(failed.length, "Fehler bei {n} Teil", "Fehler bei {n} Teilen")}</div>
+          <ul class="failed">
+            {#each failed.slice(0, MAX_ERRORS) as part (part.id)}
+              <li><span class="part">{part.filename}</span><span class="err">{part.error ? explain(part.error) : tr("Fehler")}</span></li>
+            {/each}
+            {#if failed.length > MAX_ERRORS}<li>{tr("und {n} weitere", { n: failed.length - MAX_ERRORS })}</li>{/if}
+          </ul>
+        </section>
+      {/if}
+
+      <div class="buttons">
+        {#if counts.resumable}
+          <button class="btn primary" disabled={busy} onclick={() => dl.resumeItems(marked)}><Icon name={counts.resumable === counts.failed ? "retry" : "play"} />{tr(counts.resumable === counts.failed ? "Erneut" : "Fortsetzen")}</button>
+        {/if}
+        {#if counts.pausable}
+          <button class="btn" disabled={busy} onclick={() => dl.pauseItems(marked)}><Icon name="pause" />{tr("Pausieren")}</button>
+        {/if}
+        {#if ready}
+          <button class="btn primary" onclick={() => dl.offerArchive(ready)}>{tr("Entpacken")}</button>
+          <button class="btn" title={tr("Sucht beschädigte und fehlende Teile, ohne zu entpacken")} onclick={() => dl.offerArchive(ready, true)}>{tr("Archiv prüfen")}</button>
+        {/if}
+        {@render forAll()}
+        <button class="btn" onclick={() => dl.showInFolder(parts[0].id)}><Icon name="folder" />{tr("Ordner")}</button>
+        <button class="btn danger" title={tr("Einträge und Dateien löschen (Umschalt+Entf)")} onclick={() => dl.requestRemoval(marked, { files: true })}><Icon name="trash" />{tr("Löschen …")}</button>
+      </div>
+    {:else if sum}
       {@const [picked, size] = selectedText(sum)}
       <div class="head">
         <div class="title"><div class="name">{picked}</div></div>
@@ -101,12 +178,7 @@
         {/each}
       </dl>
       <div class="buttons">
-        <button class="btn" disabled={dl.bulk !== null} title={tr("Alle ausgewählten von vorn laden")} onclick={() => dl.requestReload(dl.markedItems.map((i) => i.id))}><Icon name="retry" />{tr("Neu laden")}</button>
-        {#if marked.some((id) => dl.files.isMoving(id))}
-          <button class="btn" onclick={() => dl.files.cancel(marked)}>{tr("Verschieben abbrechen")}</button>
-        {:else if !dl.markedItems.every((i) => dl.files.isMissing(i))}
-          <button class="btn" title={tr("Dateien aller ausgewählten in einen anderen Ordner verschieben")} onclick={() => dl.files.askMove(marked)}><Icon name="folder" />{tr("Verschieben nach …")}</button>
-        {/if}
+        {@render forAll()}
       </div>
     {:else if it}
       <div class="head">
@@ -335,6 +407,19 @@
   }
   .err {
     color: var(--bad);
+  }
+  ul.failed {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 12.5px;
+    color: var(--text-dim);
+  }
+  ul.failed span {
+    display: block;
+    overflow-wrap: anywhere;
   }
   .buttons {
     display: flex;

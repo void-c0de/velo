@@ -718,9 +718,15 @@ describe("Mehrfachauswahl", () => {
   it("ganzes Archiv: nur die Teile im selben Ordner", async () => {
     const part = (id: number, path: string) => ({ ...item(id, "queued"), path, filename: path.slice(5) });
     const { dl } = await load([part(1, "D:/A/x.part1.rar"), part(2, "D:/A/x.part2.rar"), part(3, "D:/B/x.part1.rar"), part(4, "D:/A/y.part1.rar")]);
+    // Erst die flache Liste
+    dl.toggleGrouping();
     dl.click(2);
     dl.selectArchive(dl.selectedItem!);
     expect([dl.selected, marked(dl)]).toEqual([2, [1, 2]]);
+    // Zusammengefasst (Standard) ist das Paket die aktuelle Zeile
+    dl.toggleGrouping();
+    dl.selectArchive(dl.items[1]);
+    expect([dl.selected, marked(dl)]).toEqual([-1, [1, 2]]);
   });
 });
 
@@ -1350,6 +1356,11 @@ describe("Archive zusammenfassen", () => {
     const order = applyMove(queueOrder(rows), args.ids as number[], args.before as number | null);
     rows = rows.map((r) => ({ ...r, position: order.indexOf(r.id) + 1 }));
   };
+
+  it("ist ab Werk an", async () => {
+    const { dl } = await load(list());
+    expect([dl.grouping, shown(dl)]).toEqual([true, [1, -1, 5]]);
+  });
 
   it("eine Zeile je Archiv, ausgeschaltet die flache Liste", async () => {
     const dl = await grouped(list());

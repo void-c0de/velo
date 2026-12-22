@@ -68,8 +68,6 @@ const MAX_TOASTS = 4;
 const START_HINT_MS = 20_000;
 const SORT_KEY = "velo.sort";
 const PACKS_KEY = "velo.packs";
-/** Vorgabe für „Archive zusammenfassen“: aus, bis die Liste Paketzeilen zeigen kann */
-const GROUP_ARCHIVES = false;
 /** Ab dann sagt ein Hinweis, dass ein Befehl noch läuft */
 const SLOW_MS = 5000;
 /** Antwortet die Liste so lange nicht, gilt die Abfrage als gescheitert */
@@ -1076,7 +1074,7 @@ function matches(it: Item, f: Filter): boolean {
 }
 
 const storedSort = () => parseSort(stored(SORT_KEY));
-const storedPacks = () => parsePacks(stored(PACKS_KEY), GROUP_ARCHIVES);
+const storedPacks = () => parsePacks(stored(PACKS_KEY));
 
 function stored(key: string): string | null {
   try {
