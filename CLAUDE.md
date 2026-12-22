@@ -75,6 +75,7 @@ Alles liegt im Projektordner. Nicht im Git: `target/` (Build), `dist/` (Erweiter
 - Keine Captcha-Umgehung, keine Umgehung verschleierter Schutzmechanismen (z. B. Gofile `wt.obf.js` → nicht unterstützt).
 - Cookies aus dem Browser gehen nur an die Download-URL selbst, nie an gesammelte fremde Links.
 - **Neu laden** (`Manager::restart`, `redownload_items`): geht in jedem Zustand. Fertiges bleibt liegen, bis die neue Datei vollständig ist, Angefangenes, bis der Server wirklich liefert (`anew`). Liegt am Ziel eine fremde Datei (`is_foreign`), lädt Velo daneben. Downloads aus dem Browser holen dort einen frischen Link (`reload.rs`, Spalte `page`). Die Seite, auf der der Nutzer selbst geklickt hat, steht getrennt in `click_page`: Dort klickt Velo nie von selbst, „Neu laden“ geht direkt. Aus privaten Fenstern schickt die Erweiterung keine Seite mit.
+- **Abgelaufene Links** (`core/refresh.rs`, `reload.rs`): Bei 401, 403, 404, 410 oder HTML statt Datei lädt Velo mit einem frischen Link an derselben Stelle weiter. Hoster-Seiten löst es selbst neu auf, Seiten aus `page` stellt es wieder beim Browser an (`Wish.go_on`, nach einem Neustart erst auf „Fortsetzen“). Bei `click_page` hält der Eintrag an: „Fortsetzen“ öffnet die Seite, der Klick des Nutzers wird über Seite, Name und Größe zugeordnet (`go_on_with`). Jeder weitere Versuch braucht neue Daten (`Tries`). Passt der Link nicht sicher zum Geladenen, bleiben Stand und Adresse (`NotSame`). „Neu laden“ beginnt dagegen immer von vorn.
 - **Nie zwei Fassungen mischen** (`engine/version.rs`, `swapped`): Beim Fortsetzen zählen Größe, ETag, Datum und Stichproben. Neue Kennung und neues Datum heißt neue Fassung. Andere Größe oder Teilnummer hält mit Meldung an.
 - **Cookies** fertiger Downloads löscht Velo aus der Datenbank. Für „Trotzdem neu laden“ bleiben sie nur im Speicher (`offered`).
 - **VPN bei Updates** (`core/access.rs`): Suche und Download laufen nur über die gewählte Schnittstelle. Ist Velo aus, liest `velo-host` die Wahl aus `vpn-gewaehlt.txt` oder `velo.db` und sperrt den Browser, wenn das VPN fehlt.
@@ -92,7 +93,7 @@ Alles liegt im Projektordner. Nicht im Git: `target/` (Build), `dist/` (Erweiter
 ## Stand (2026-12-19)
 Fertig: Engine, Resume/Crash-Resume, UI (Acrylic, Tray, Animationen), VPN-Bindung + Kill-Switch, Link-Erkennung + LinkGrabber, Browser-Erweiterung + Host, Installer, Autostart, Firefox signiert, Filehoster Stufe 1 (siehe crates/hosters).
 
-Neu in 0.3.0: allgemeine Hoster-Erkennung und Downloads über den Browser (Erweiterung 0.2.0). Offen dazu: abgelaufene Direktlinks von Browser-Downloads automatisch auffrischen, Planen von Browser-Downloads.
+Neu in 0.3.0: allgemeine Hoster-Erkennung und Downloads über den Browser (Erweiterung 0.2.0). Offen dazu: Planen von Browser-Downloads.
 
 ## Ziel (vom Nutzer beschlossen am 2026-12-22, der Reihe nach)
 Bei „weiter“ hier nachsehen, Erledigtes abhaken. Veröffentlicht wird nur auf Zusage.

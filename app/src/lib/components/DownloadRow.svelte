@@ -61,6 +61,8 @@
         if (missing) return tr("Datei nicht mehr da");
         return item.finished_at ? `${bytes(size)} · ${finishedText(item.finished_at, dl.clock)}` : bytes(size);
       case "paused":
+        // Etwa ein abgelaufener Link: sagt, wie es weitergeht
+        if (item.error) return explain(item.error);
         return tr("Pausiert · {done} von {size}", { done: bytes(item.done), size: bytes(size) }) + (item.resumable ? "" : " · " + tr("Server kann nicht fortsetzen"));
       case "queued":
         return waitingText(item, { place: dl.places.get(item.id), blocked: dl.net.blocked ? dl.net.interface : null, now: dl.clock });
