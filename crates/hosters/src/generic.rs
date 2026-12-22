@@ -427,7 +427,22 @@ async fn read_answer(mut resp: Response, url: Url, sent: Vec<(String, String)>, 
         return Ok(Answer::Other);
     }
     let body = decode_body(&read_body(&mut resp).await?, &ct);
+    if html && !challenge && st == StatusCode::SERVICE_UNAVAILABLE && !needs_browser(&body, &url) {
+        return Ok(Answer::Failed(Error::Limited { retry_after: None }));
+    }
     Ok(if html { Answer::Html { url, body, challenge } } else { Answer::Json { url, body } })
+}
+
+/// Kann ein Browser mit dieser Fehlerseite mehr anfangen? Eine Schutzseite prueft mit Skript, Formular
+/// oder Weiterleitung. Fehlt all das, meldet der Server nur seine Ueberlastung.
+fn needs_browser(body: &str, url: &Url) -> bool {
+    let doc = Document::from(body);
+    let refresh = |n: Selection| attr(&n, "http-equiv").eq_ignore_ascii_case("refresh");
+    let page = analyze(body, url);
+    page.captcha
+        || page.control
+        || doc.select("script, form, iframe, button, [onclick]").exists()
+        || doc.select("meta[http-equiv]").iter().any(refresh)
 }
 
 /// Liest hoechstens [`MAX_BODY`] Bytes.

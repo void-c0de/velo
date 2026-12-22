@@ -580,3 +580,26 @@ async fn schutzseite_mit_429_ist_ein_captcha() {
     let f = run(&srv, "/c").await;
     assert!(matches!(f, Ok(Found::Browser { captcha: true, .. })), "{f:?}");
 }
+
+/// Ein schlichtes „Service Unavailable“ ist Ueberlastung, auch bei bekannten Hostern. Eine
+/// Schutzseite braucht dagegen Skript, Formular oder Weiterleitung und gehoert in den Browser.
+#[tokio::test]
+async fn ueberlastet_ist_keine_schutzseite() {
+    let hoster = || Options { hoster: true, ..Default::default() };
+    let plain = r#"<html><head><meta http-equiv="Content-Type" content="text/html"><title>503</title></head>
+        <body><h1>Service Unavailable</h1><p>Please try again later. <a href="/">Home</a></p></body></html>"#;
+    let srv = spawn_pages(vec![Page::html("/f", plain).status(503)]).await;
+    let r = run_with(&srv, "/f", hoster()).await;
+    assert!(matches!(r, Err(Error::Limited { retry_after: None })), "{r:?}");
+    for guard in [
+        r#"<title>Just a moment</title><script src="/check.js"></script>"#,
+        r#"<form action="/check" method="post"><input name="t" value="1"></form>"#,
+        r#"<meta http-equiv="Refresh" content="5;url=/f?ok=1">"#,
+        r#"<iframe src="/check"></iframe>"#,
+        r#"<div class="cf-turnstile"></div>"#,
+    ] {
+        let srv = spawn_pages(vec![Page::html("/f", guard).status(503)]).await;
+        let r = run_with(&srv, "/f", hoster()).await;
+        assert!(matches!(r, Ok(Found::Browser { .. })), "{guard}: {r:?}");
+    }
+}
