@@ -69,6 +69,8 @@ pub struct Job {
     pub wish: Wish,
     pub status: Status,
     claimed: bool,
+    /// „Erneut öffnen“ geklickt: wartet nicht auf einen freien Download-Platz
+    urgent: bool,
     since: Instant,
 }
 
@@ -79,10 +81,47 @@ pub struct JobView {
     pub name: String,
     pub host: String,
     pub status: Status,
+    /// Wartet, bis ein Download-Platz frei wird
+    pub no_slot: bool,
+    /// Der Platz ist fuer eine Seite vergeben, die noch offen ist
+    pub page_first: bool,
+}
+
+/// Eintrag der Liste: Nummer und `created_at`, denn Nummern werden neu vergeben.
+pub type Entry = (i64, i64);
+
+/// Stand der Download-Plaetze, siehe `browser_queue::slots`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Slots {
+    pub free: usize,
+    /// Geloeste Downloads, die noch auf ihren Start warten
+    pub solved: usize,
+    /// Kommt alles, was gerade laedt, aus dem Browser?
+    pub all_browser: bool,
+    /// `Jobs::arriving`, als die Liste gelesen wurde
+    pub arriving: usize,
+}
+
+impl Slots {
+    /// So viele Seiten duerfen offen oder geloest sein. Ist alles belegt, auch durch normale
+    /// Downloads, ist es trotzdem eine: Sonst bekaemen die jeden frei werdenden Platz.
+    fn room(&self) -> usize {
+        if self.free == 0 && !self.all_browser { 1 } else { self.free }
+    }
 }
 
 #[derive(Default)]
-pub struct Jobs(Vec<Job>);
+pub struct Jobs {
+    list: Vec<Job>,
+    /// Geloest und in der Liste, solange sie dort warten oder laden. In dieser Reihenfolge.
+    pub solved: Vec<Entry>,
+    /// Geloest, aber noch nicht in der Liste
+    pub arriving: usize,
+    /// Beim letzten Nachsehen fehlte ein Download-Platz
+    no_slot: bool,
+    /// ... und zwar nur wegen offener Seiten
+    page_first: bool,
+}
 
 /// Nur echte Webseiten ohne Zugangsdaten in der Adresse.
 fn web_url(input: &str) -> Option<Url> {
@@ -113,7 +152,7 @@ impl Jobs {
     pub fn add_wish(&mut self, url: &str, wish: Wish, now: Instant) -> Result<String, String> {
         let url = web_url(url).ok_or("Dieser Link lässt sich nicht im Browser öffnen.")?;
         let same = |j: &&mut Job| j.url == url && (wish.entry.is_none() || j.wish.entry.is_none_or(|e| Some(e) == wish.entry));
-        if let Some(j) = self.0.iter_mut().find(same) {
+        if let Some(j) = self.list.iter_mut().find(same) {
             if j.status == Status::Paused {
                 j.status = Status::Waiting;
             }
@@ -122,28 +161,39 @@ impl Jobs {
             }
             return Ok(j.token.clone());
         }
-        if self.0.len() >= MAX_JOBS {
+        if self.list.len() >= MAX_JOBS {
             return Err("Zu viele Links warten schon auf den Browser.".into());
         }
         let token = new_token()?;
-        self.0.push(Job { token: token.clone(), url, wish, status: Status::Waiting, claimed: false, since: now });
+        self.list.push(Job { token: token.clone(), url, wish, status: Status::Waiting, claimed: false, urgent: false, since: now });
         Ok(token)
     }
 
     /// Naechste Adresse, die jetzt geoeffnet werden soll (mit Kennung).
     /// `online`: false, solange das gewaehlte VPN fehlt. Dann bleibt alles in der Schlange.
-    pub fn next_to_open(&mut self, now: Instant, online: bool) -> Option<String> {
+    /// Geloeste Links laufen ab: Die Seite geht erst auf, wenn ihre Datei bald laden kann.
+    pub fn next_page(&mut self, now: Instant, online: bool, slots: Slots) -> Option<String> {
+        (self.no_slot, self.page_first) = (false, false);
         if !online {
             return None;
         }
-        let busy = self.0.iter().filter(|j| matches!(j.status, Status::Open | Status::Working | Status::Captcha)).count();
-        if busy >= MAX_OPEN {
+        let active = |j: &Job| matches!(j.status, Status::Open | Status::Working | Status::Captcha);
+        let hosts: Vec<String> = self.list.iter().filter(|j| active(j)).map(|j| site(&j.url)).collect();
+        if hosts.len() >= MAX_OPEN {
             return None;
         }
-        let active = |j: &Job| matches!(j.status, Status::Open | Status::Working | Status::Captcha);
-        let hosts: Vec<String> = self.0.iter().filter(|j| active(j)).map(|j| site(&j.url)).collect();
-        let j = self.0.iter_mut().find(|j| j.status == Status::Waiting && !hosts.contains(&site(&j.url)))?;
+        // Auch beim Selbstklicken ist der Tab noch offen, und sein Download kann jederzeit kommen
+        let pages = hosts.len() + self.list.iter().filter(|j| j.status == Status::Manual).count();
+        let solved = slots.solved + self.arriving.max(slots.arriving);
+        self.no_slot = pages + solved >= slots.room();
+        self.page_first = self.no_slot && solved < slots.room();
+        let ready = |j: &Job| j.status == Status::Waiting && !hosts.contains(&site(&j.url));
+        // Vom Nutzer verlangt: Dann zaehlt nur die Hoechstzahl der Tabs
+        let urgent = self.list.iter().position(|j| j.urgent && j.status == Status::Waiting);
+        let i = urgent.or_else(|| self.list.iter().position(ready).filter(|_| !self.no_slot))?;
+        let j = &mut self.list[i];
         j.status = Status::Open;
+        j.urgent = false;
         j.since = now;
         let mut u = j.url.clone();
         let mark = format!("velo-job={}", j.token);
@@ -153,13 +203,13 @@ impl Jobs {
     }
 
     pub fn waiting(&self) -> bool {
-        self.0.iter().any(|j| j.status == Status::Waiting)
+        self.list.iter().any(|j| j.status == Status::Waiting)
     }
 
     /// Alle Auftraege zum Sichern, leer ohne Auftraege.
     pub fn save(&self) -> Option<String> {
         let saved = |j: &Job| Saved { url: j.url.to_string(), wish: j.wish.clone() };
-        let all: Vec<Saved> = self.0.iter().map(saved).collect();
+        let all: Vec<Saved> = self.list.iter().map(saved).collect();
         (!all.is_empty()).then(|| serde_json::to_string(&all).expect("Auftraege sind serialisierbar"))
     }
 
@@ -176,14 +226,14 @@ impl Jobs {
 
     /// Alles aus der letzten Sitzung wieder anstellen.
     pub fn resume_all(&mut self) {
-        for j in self.0.iter_mut().filter(|j| j.status == Status::Paused) {
+        for j in self.list.iter_mut().filter(|j| j.status == Status::Paused) {
             j.status = Status::Waiting;
         }
     }
 
     /// Kommt hier ohne den Nutzer noch etwas?
     pub fn busy(&self) -> bool {
-        self.0.iter().any(|j| !matches!(j.status, Status::Manual | Status::Paused))
+        self.list.iter().any(|j| !matches!(j.status, Status::Manual | Status::Paused))
     }
 
     /// Stellt den Auftrag mit neuer Kennung erneut an.
@@ -194,6 +244,16 @@ impl Jobs {
         j.claimed = false;
         j.status = Status::Waiting;
         j.since = now;
+        Ok(())
+    }
+
+    /// Wie `retry`, vom Nutzer verlangt: Die Seite geht als naechste auf, auch ohne freien Platz.
+    pub fn retry_now(&mut self, token: &str, now: Instant) -> Result<(), String> {
+        let i = self.list.iter().position(|j| j.token == token);
+        self.retry(token, now)?;
+        if let Some(i) = i {
+            self.list[i].urgent = true;
+        }
         Ok(())
     }
 
@@ -230,8 +290,8 @@ impl Jobs {
 
     /// Download ist da: Auftrag abschliessen und seine Angaben liefern.
     pub fn finish(&mut self, token: &str) -> Option<Job> {
-        let i = self.0.iter().position(|j| j.token == token && j.claimed)?;
-        Some(self.0.remove(i))
+        let i = self.list.iter().position(|j| j.token == token && j.claimed)?;
+        Some(self.list.remove(i))
     }
 
     /// Der Server nennt eine andere Nummer als erwartet (Teil 60 statt 61): falsche Zuordnung.
@@ -260,14 +320,14 @@ impl Jobs {
     fn open_on<'a>(&'a self, referer: Option<&str>, status: &'a [Status]) -> impl Iterator<Item = (usize, &'a Job)> {
         let from = referer.and_then(|r| Url::parse(r).ok());
         let here = move |j: &Job| from.as_ref().is_some_and(|f| f.host_str() == j.url.host_str());
-        self.0.iter().enumerate().filter(move |(_, j)| status.contains(&j.status) && here(j))
+        self.list.iter().enumerate().filter(move |(_, j)| status.contains(&j.status) && here(j))
     }
 
     /// Auftrag, der genau diese Datei erwartet, auch aus der letzten Sitzung.
     fn finish_named(&mut self, referer: Option<&str>, name: Option<&str>) -> Option<Job> {
         let same = |j: &Job| matches!((j.wish.filename.as_deref(), name), (Some(w), Some(n)) if w.eq_ignore_ascii_case(n));
         let i = self.open_on(referer, &[Status::Manual, Status::Paused]).find(|(_, j)| same(j))?.0;
-        Some(self.0.remove(i))
+        Some(self.list.remove(i))
     }
 
     /// Nutzer hat selbst geklickt (Erweiterung ohne Kennung): genau ein offener Auftrag der Seite.
@@ -280,21 +340,21 @@ impl Jobs {
             let wrong = matches!((j.wish.filename.as_deref(), name), (Some(w), Some(n)) if other_number(w, n));
             (open.next().is_none() && !wrong).then_some(i)?
         };
-        Some(self.0.remove(i))
+        Some(self.list.remove(i))
     }
 
     pub fn remove(&mut self, token: &str) {
-        self.0.retain(|j| j.token != token);
+        self.list.retain(|j| j.token != token);
     }
 
     pub fn clear(&mut self) {
-        self.0.clear();
+        self.list.clear();
     }
 
     /// Haengende Auftraege an den Nutzer geben. `true`, wenn sich etwas geaendert hat.
     pub fn expire(&mut self, now: Instant) -> bool {
         let mut changed = false;
-        for j in &mut self.0 {
+        for j in &mut self.list {
             let limit = match j.status {
                 Status::Open => CLAIM_TIMEOUT,
                 Status::Working | Status::Captcha => WORK_TIMEOUT,
@@ -310,7 +370,7 @@ impl Jobs {
     }
 
     pub fn views(&self) -> Vec<JobView> {
-        self.0
+        self.list
             .iter()
             .map(|j| JobView {
                 id: j.token.clone(),
@@ -322,12 +382,14 @@ impl Jobs {
                     .unwrap_or_else(|| j.url.host_str().unwrap_or_default().into()),
                 host: j.url.host_str().unwrap_or_default().into(),
                 status: j.status,
+                no_slot: self.no_slot && j.status == Status::Waiting,
+                page_first: self.page_first && j.status == Status::Waiting,
             })
             .collect()
     }
 
     fn get(&mut self, token: &str) -> Option<&mut Job> {
-        self.0.iter_mut().find(|j| j.token == token)
+        self.list.iter_mut().find(|j| j.token == token)
     }
 }
 
@@ -339,19 +401,132 @@ mod tests {
         fn add(&mut self, url: &str, filename: Option<String>, folder: Option<String>, now: Instant) -> Result<String, String> {
             self.add_wish(url, Wish { filename, folder, ..Default::default() }, now)
         }
+
+        /// Naechste Seite, wenn genug Download-Plaetze frei sind
+        pub(crate) fn next_to_open(&mut self, now: Instant, online: bool) -> Option<String> {
+            self.next_page(now, online, slots(MAX_JOBS, 0, false))
+        }
+    }
+
+    fn slots(free: usize, solved: usize, all_browser: bool) -> Slots {
+        Slots { free, solved, all_browser, arriving: 0 }
+    }
+
+    const THREE: [&str; 3] = ["https://a.example/1", "https://b.example/2", "https://c.example/3"];
+
+    #[test]
+    fn seiten_gehen_nur_auf_wenn_die_datei_bald_laden_kann() {
+        for (free, solved, all_browser, arriving, pages) in [
+            (4, 0, false, 0, 2), // Hoechstzahl der Tabs
+            (1, 0, false, 0, 1),
+            (2, 1, true, 0, 1),
+            (2, 2, false, 0, 0),
+            (2, 0, false, 1, 1), // wird gerade eingetragen
+            (0, 0, false, 0, 1), // alles mit normalen Downloads belegt
+            (0, 1, false, 0, 0),
+            (0, 0, false, 1, 0),
+            (0, 0, true, 0, 0), // alles mit Downloads aus dem Browser belegt
+        ] {
+            let (mut j, t) = jobs(&THREE);
+            j.arriving = arriving;
+            let opened = (0..3).filter(|_| j.next_page(t, true, slots(free, solved, all_browser)).is_some()).count();
+            assert_eq!(opened, pages, "frei {free}, geloest {solved}, nur Browser {all_browser}, unterwegs {arriving}");
+        }
+    }
+
+    #[test]
+    fn wartende_nennen_den_fehlenden_platz() {
+        let (mut j, t) = jobs(&THREE);
+        let missing = |j: &Jobs| j.views().iter().map(|v| v.no_slot).collect::<Vec<_>>();
+        assert!(j.next_page(t, true, slots(1, 0, false)).is_some());
+        assert!(j.next_page(t, true, slots(1, 0, false)).is_none());
+        assert_eq!(missing(&j), [false, true, true]);
+        // Ohne VPN liegt es nicht am Platz
+        assert!(j.next_page(t, false, slots(1, 0, false)).is_none());
+        assert_eq!(missing(&j), [false; 3]);
+        // Platz frei: von selbst weiter
+        assert!(j.next_page(t, true, slots(2, 0, false)).is_some());
+        assert!(j.next_page(t, true, slots(3, 0, false)).is_none());
+        assert_eq!(missing(&j), [false; 3], "jetzt fehlt ein Tab, kein Platz");
+    }
+
+    #[test]
+    fn erneut_oeffnen_wartet_nicht_auf_einen_platz() {
+        let (mut j, t) = jobs(&THREE);
+        let last = j.list[2].token.clone();
+        let full = slots(0, 1, true);
+        j.retry_now(&last, t).unwrap();
+        assert!(j.next_page(t, false, full).is_none(), "nie ohne VPN");
+        let url = j.next_page(t, true, full).unwrap();
+        assert!(url.starts_with("https://c.example/3#"), "{url}");
+        assert!(j.next_page(t, true, full).is_none(), "gilt nur fuer diesen Auftrag");
+        // Die Hoechstzahl der Tabs bleibt
+        assert!(j.next_page(t, true, slots(9, 0, false)).is_some());
+        let b = j.list[1].token.clone();
+        j.retry_now(&b, t).unwrap();
+        assert!(j.next_page(t, true, slots(9, 0, false)).is_none());
+        // Das VPN fiel weg: Der Auftrag stellt sich normal wieder an
+        let c = token_of(&url);
+        j.list.retain(|j| j.token == c);
+        j.retry(&c, t).unwrap();
+        assert!(j.next_page(t, true, full).is_none());
+    }
+
+    /// Niemand ist am PC: Der Tab bleibt offen, also geht nicht die naechste Seite auf Vorrat auf.
+    #[test]
+    fn eine_seite_zum_selbstklicken_belegt_ihren_platz() {
+        for stuck in [false, true] {
+            let (mut j, mut t) = jobs(&THREE);
+            let full = slots(0, 0, false);
+            let first = token_of(&j.next_page(t, true, full).unwrap());
+            if stuck {
+                assert!(j.event(&first, "claim", t) && j.event(&first, "stuck", t));
+            }
+            for _ in 0..3 {
+                t += WORK_TIMEOUT;
+                j.expire(t);
+                assert_eq!(j.views()[0].status, Status::Manual);
+                assert_eq!(j.next_page(t, true, full), None);
+                assert_eq!(j.views().iter().map(|v| v.page_first).collect::<Vec<_>>(), [false, true, true]);
+            }
+            assert_eq!(j.next_page(t, true, slots(0, 1, false)), None);
+            assert!(j.views()[1].no_slot && !j.views()[1].page_first, "hier fehlt wirklich ein Platz");
+            // Mit genug Plaetzen haelt sie niemanden auf, auch nicht als einer der zwei Tabs
+            assert!(j.next_page(t, true, slots(3, 0, false)).is_some());
+            assert!(j.next_page(t, true, slots(3, 0, false)).is_some());
+            // Der Nutzer hat geladen oder abgebrochen: weiter
+            let (mut j, t) = jobs(&THREE);
+            let first = token_of(&j.next_page(t, true, full).unwrap());
+            j.expire(t + CLAIM_TIMEOUT);
+            assert_eq!(j.next_page(t, true, full), None);
+            j.remove(&first);
+            assert!(j.next_page(t, true, full).is_some());
+        }
+    }
+
+    #[test]
+    fn erneut_oeffnen_geht_auch_neben_einem_tab_desselben_hosters() {
+        let (mut j, t) = jobs(&["https://host.example/1", "https://host.example/2", "https://c.example/3"]);
+        let first = token_of(&j.next_to_open(t, true).unwrap());
+        assert!(j.event(&first, "claim", t) && j.event(&first, "stuck", t));
+        assert!(j.next_to_open(t, true).unwrap().starts_with("https://host.example/2#"));
+        j.retry_now(&first, t).unwrap();
+        let url = j.next_page(t, true, slots(0, 0, false)).unwrap();
+        assert!(url.starts_with("https://host.example/1#"), "{url}");
+        assert_eq!(j.next_to_open(t, true), None, "zwei Tabs sind offen");
     }
 
     /// Zwei Eintraege derselben Seite neu laden: Jeder braucht seinen eigenen Link.
     #[test]
     fn jeder_eintrag_bekommt_seinen_link() {
         let (mut j, t) = jobs(&["https://example.com/1"]);
-        let first = j.0[0].token.clone();
+        let first = j.list[0].token.clone();
         let entry = |id| Wish { entry: Some(id), ..Default::default() };
         assert_eq!(j.add_wish("https://example.com/1", entry(7), t).unwrap(), first, "wartet schon");
         assert_eq!(j.add_wish("https://example.com/1", entry(7), t).unwrap(), first);
         assert_ne!(j.add_wish("https://example.com/1", entry(8), t).unwrap(), first);
         j.add("https://example.com/1", None, None, t).unwrap();
-        assert_eq!(j.0.iter().map(|j| j.wish.entry).collect::<Vec<_>>(), [Some(7), Some(8)]);
+        assert_eq!(j.list.iter().map(|j| j.wish.entry).collect::<Vec<_>>(), [Some(7), Some(8)]);
     }
 
     fn token_of(url: &str) -> String {
@@ -402,7 +577,7 @@ mod tests {
         assert!(j.take(None, page, Some("Film.part63.rar"), t).is_none());
         // Zwei offene Auftraege: der genaue Name entscheidet
         j.add("https://a.example/64", Some("Film.part64.rar".into()), None, t).unwrap();
-        j.0[1].status = Status::Manual;
+        j.list[1].status = Status::Manual;
         assert_eq!(j.take(None, page, Some("film.part64.rar"), t).unwrap().url.path(), "/64");
         assert_eq!(j.take(None, page, Some("Film.part61.rar"), t).unwrap().token, token);
     }
@@ -457,7 +632,7 @@ mod tests {
     #[test]
     fn falsche_oder_benutzte_kennung_wird_abgelehnt() {
         let (mut j, t) = jobs(&["https://example.com/1"]);
-        let waiting = j.0[0].token.clone();
+        let waiting = j.list[0].token.clone();
         assert!(!j.event(&waiting, "claim", t), "Tab ist noch nicht offen");
         let token = token_of(&j.next_to_open(t, true).unwrap());
         assert_eq!(token.len(), 32);
@@ -515,7 +690,7 @@ mod tests {
         let mut j = Jobs::default();
         j.restore(&saved, t);
         assert!(j.views().iter().all(|v| v.status == Status::Paused));
-        assert_eq!((j.views()[0].name.as_str(), j.0[0].wish.folder.as_deref()), ("a.rar", Some("Paket")));
+        assert_eq!((j.views()[0].name.as_str(), j.list[0].wish.folder.as_deref()), ("a.rar", Some("Paket")));
         assert!(!j.waiting() && !j.busy() && j.next_to_open(t, true).is_none(), "keine Tabs ohne Nachfrage");
         assert!(!j.expire(t + WORK_TIMEOUT * 2));
         assert!(!j.event(&old, "claim", t) && j.finish(&old).is_none(), "alte Kennung gilt nicht mehr");
@@ -544,8 +719,8 @@ mod tests {
 
         let mut j = Jobs::default();
         j.restore(&saved, t);
-        assert_eq!(j.0.iter().map(|j| j.wish.clone()).collect::<Vec<_>>(), all);
-        assert!(j.0.iter().all(|j| j.status == Status::Paused));
+        assert_eq!(j.list.iter().map(|j| j.wish.clone()).collect::<Vec<_>>(), all);
+        assert!(j.list.iter().all(|j| j.status == Status::Paused));
     }
 
     #[test]

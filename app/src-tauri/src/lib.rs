@@ -8,6 +8,7 @@ mod archive_parts;
 mod archive_passwords;
 mod awake;
 mod browser_jobs;
+mod browser_queue;
 mod checksum;
 mod clicknload;
 mod extension;
@@ -162,9 +163,10 @@ async fn queue_browser(
 /// Oeffnet wartende Seiten, solange Plaetze frei sind, und meldet den Stand.
 /// Der Browser laesst sich nicht an das VPN binden: fehlt es, wird nichts geoeffnet.
 async fn pump_browser(app: &tauri::AppHandle, mgr: &Manager, jobs: &Browser) {
-    loop {
+    while jobs.lock().unwrap().waiting() {
+        let slots = browser_queue::slots(mgr, jobs).await;
         let online = net_guard(mgr).await.is_ok();
-        let next = jobs.lock().unwrap().next_to_open(Instant::now(), online);
+        let next = jobs.lock().unwrap().next_page(Instant::now(), online, slots);
         let Some(url) = next else { break };
         if let Err(e) = app.opener().open_url(url, None::<&str>) {
             logbook::error("Browser", format!("Seite laesst sich nicht oeffnen: {e}"));
@@ -209,7 +211,7 @@ async fn retry_browser_job(app: tauri::AppHandle, s: State<'_, AppState>, id: Op
     {
         let mut jobs = s.browser.lock().unwrap();
         match id {
-            Some(id) => jobs.retry(&id, Instant::now())?,
+            Some(id) => jobs.retry_now(&id, Instant::now())?,
             None => jobs.resume_all(),
         }
     }
@@ -339,8 +341,9 @@ async fn on_bridge(app: tauri::AppHandle, mgr: Manager, pending: Arc<Mutex<Vec<G
             }
             let found = {
                 let referer = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("referer")).map(|(_, v)| v.as_str());
-                browser.lock().unwrap().take(job.as_deref(), referer, filename.as_deref(), Instant::now())
+                browser_queue::receive(&browser, job.as_deref(), referer, filename.as_deref())
             };
+            let (found, arriving) = found.unzip();
             let wish = found.as_ref().map(|j| j.wish.clone()).unwrap_or_default();
             let (folder, filename) = (wish.folder, wish.filename.or(filename));
             // „Ersetzen“ im LinkGrabber meint die Datei in Velos Ordner, nicht die im Ordner des Browsers
@@ -348,6 +351,8 @@ async fn on_bridge(app: tauri::AppHandle, mgr: Manager, pending: Arc<Mutex<Vec<G
             let target = target.filter(|_| wish.dir.is_none());
             let (notice, name) = (app.clone(), filename.clone().unwrap_or_else(|| url.clone()));
             let work = async move {
+                // Belegt den Platz, bis der Download in der Liste steht
+                let _arriving = arriving;
                 pump_browser(&app, &mgr, &browser).await;
                 let m = mgr.clone();
                 let wanted = dir.clone();
@@ -382,6 +387,7 @@ async fn on_bridge(app: tauri::AppHandle, mgr: Manager, pending: Arc<Mutex<Vec<G
                     Ok((it, how)) => {
                         if let Some(job) = &found {
                             let _ = mgr.set_page(it.id, job.url.as_str());
+                            browser_queue::put_first(&mgr, &browser, (it.id, it.created_at)).await;
                         }
                         let _ = app.emit("velo://added", (&it.filename, how));
                         if ask_again(&app, &it, how) {
@@ -771,6 +777,7 @@ pub fn run() {
             if let Ok(Some(saved)) = mgr.note(BROWSER_KEY) {
                 browser.lock().unwrap().restore(&saved, Instant::now());
             }
+            browser_queue::restore(&mgr, &browser);
             activity::watch(app.handle().clone(), mgr.clone(), browser.clone(), app.state::<ArchiveJob>().inner().clone());
             moves::watch(app.handle().clone(), mgr.clone());
             let (h, m, b) = (app.handle().clone(), mgr.clone(), browser.clone());
@@ -781,7 +788,8 @@ pub fn run() {
                         let mut jobs = b.lock().unwrap();
                         (jobs.expire(Instant::now()), jobs.waiting())
                     };
-                    // Auch wartende: nach einem VPN-Ausfall geht es von selbst weiter
+                    // Auch wartende: So geht es von selbst weiter, egal wodurch ein Download-Platz
+                    // frei wird (fertig, Fehler, Pause, entfernt, Einstellung) oder das VPN zurueckkommt
                     if changed || waiting {
                         pump_browser(&h, &m, &b).await;
                     }
@@ -908,4 +916,20 @@ pub fn run() {
                 logbook::finish();
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    /// Die Schrift ist immer hell. Folgte das Fenster einem hell eingestellten Windows, waere
+    /// auch das Glas hell und nichts mehr lesbar.
+    #[test]
+    fn jedes_fenster_bleibt_dunkel() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let windows: Vec<tauri::utils::config::WindowConfig> =
+            serde_json::from_value(conf["app"]["windows"].clone()).unwrap();
+        assert!(!windows.is_empty());
+        for w in windows {
+            assert_eq!(w.theme, Some(tauri::Theme::Dark), "{}", w.label);
+        }
+    }
 }
