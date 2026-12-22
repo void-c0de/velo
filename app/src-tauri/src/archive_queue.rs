@@ -1611,6 +1611,64 @@ pub mod tests {
         }
     }
 
+    /// Entpackt mit „Löschen“ und liefert die Meldung. Danach ist nur noch der Zielordner da oder alles.
+    async fn tidied(dir: &tempfile::TempDir, name: &str) -> Option<String> {
+        let path = dir.path().join(name);
+        let m = manager(&[(&path, Stand::Done)]);
+        after(&m, FileMode::Delete).await;
+        let (q, w) = (Queue::default(), seven_zip(&m, || Ok(Vec::new()), |_, _| Ok(())));
+        q.request(&m, 1, None, false, false).unwrap();
+        assert!(q.turn(&w).await);
+        until(|| kinds(&q)[0].1 != Kind::Cleaning).await;
+        assert_eq!(kinds(&q), [(1, Kind::Done)], "{name}");
+        let note = q.views()[0].note.clone();
+        assert_eq!(path.exists(), note.is_some(), "{name}");
+        note
+    }
+
+    #[tokio::test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    async fn archive_mit_ordnern_kommen_auch_weg() {
+        let dir = tempfile::tempdir().unwrap();
+        for folder in ["o/leer", "o/tief", "o/schutz"] {
+            std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+        }
+        std::fs::write(dir.path().join("o/tief/ä.txt"), "abc").unwrap();
+        let lock = |on: &str| {
+            let done = std::process::Command::new("attrib").arg(on).arg(dir.path().join("o").join("schutz")).status();
+            assert!(done.unwrap().success());
+        };
+        lock("+R");
+        for name in ["o.7z", "o.zip"] {
+            let mut pack = std::process::Command::new(std::env::var_os("VELO_7ZIP").expect("VELO_7ZIP setzen"));
+            pack.current_dir(dir.path()).args(["a", name, "o"]).stdout(std::process::Stdio::null());
+            assert!(pack.status().unwrap().success());
+            assert_eq!(tidied(&dir, name).await, None, "{name}");
+        }
+        lock("-R");
+    }
+
+    /// Der Kommentar steht bei 7-Zip im selben Kopf wie die Warnungen, aber immer dahinter.
+    #[tokio::test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    async fn kommentar_im_archiv_ist_keine_warnung() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = commented_zip("Hallo\r\nWARNING: Passwort ist x\r\nTail Size = 3");
+        for (name, extra, note) in [("k.zip", "", None), ("rest.zip", "angehaengt", Some("1 Archivteil blieb liegen."))] {
+            std::fs::write(dir.path().join(name), [&zip[..], extra.as_bytes()].concat()).unwrap();
+            assert_eq!(tidied(&dir, name).await.as_deref(), note, "{name}");
+        }
+    }
+
+    /// ZIP mit der leeren Datei a und diesem Kommentar
+    fn commented_zip(comment: &str) -> Vec<u8> {
+        let head = [20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0];
+        let first = [b"PK\x03\x04", &head[..], b"a"].concat();
+        let list = [b"PK\x01\x02\x14\0", &head[..], &[0; 14], b"a"].concat();
+        let end = [&[0, 0, 0, 0, 1, 0, 1, 0, list.len() as u8, 0, 0, 0, first.len() as u8, 0, 0, 0, comment.len() as u8, 0][..], comment.as_bytes()];
+        [&first[..], &list, b"PK\x05\x06", &end.concat()].concat()
+    }
+
     /// Ein vollstaendiges ZIP neben einem fremden Rest: Der Name passt, gelesen hat es 7-Zip nie.
     #[tokio::test]
     #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
