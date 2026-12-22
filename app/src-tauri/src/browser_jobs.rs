@@ -119,6 +119,8 @@ pub struct Jobs {
     pub solved: Vec<Entry>,
     /// Geloest, aber noch nicht in der Liste
     pub arriving: usize,
+    /// Dateinamen dazu, soweit bekannt
+    pub arriving_names: Vec<String>,
     /// Beim letzten Nachsehen fehlte ein Download-Platz
     no_slot: bool,
     /// ... und zwar nur wegen offener Seiten
@@ -155,7 +157,18 @@ fn other_file(j: &Job, name: Option<&str>) -> bool {
     matches!((j.wish.filename.as_deref(), name), (Some(w), Some(n)) if other_number(&clean(w), &clean(n)))
 }
 
+impl Job {
+    fn name(&self) -> Option<String> {
+        self.wish.filename.clone().or_else(|| velo_engine::filename::from_url(self.url.as_str()))
+    }
+}
+
 impl Jobs {
+    /// Dateien, die noch in die Liste kommen, auch aus der letzten Sitzung.
+    pub fn expected(&self) -> Vec<String> {
+        self.list.iter().filter_map(Job::name).chain(self.arriving_names.iter().cloned()).collect()
+    }
+
     /// Ein Auftrag je Seite. Nur mehrere Eintraege derselben Seite brauchen je einen eigenen.
     pub fn add_wish(&mut self, url: &str, wish: Wish, now: Instant) -> Result<String, String> {
         let url = web_url(url).ok_or("Dieser Link lässt sich nicht im Browser öffnen.")?;
@@ -416,12 +429,7 @@ impl Jobs {
             .iter()
             .map(|j| JobView {
                 id: j.token.clone(),
-                name: j
-                    .wish
-                    .filename
-                    .clone()
-                    .or_else(|| velo_engine::filename::from_url(j.url.as_str()))
-                    .unwrap_or_else(|| j.url.host_str().unwrap_or_default().into()),
+                name: j.name().unwrap_or_else(|| j.url.host_str().unwrap_or_default().into()),
                 host: j.url.host_str().unwrap_or_default().into(),
                 status: j.status,
                 no_slot: self.no_slot && j.status == Status::Waiting,

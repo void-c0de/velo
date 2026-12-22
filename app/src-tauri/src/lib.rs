@@ -862,7 +862,7 @@ pub fn run() {
                 });
             });
             let pending: Arc<Mutex<Vec<Grabbed>>> = Default::default();
-            let browser: Browser = Default::default();
+            let browser = archives.browser.clone();
             if let Ok(Some(saved)) = mgr.note(BROWSER_KEY) {
                 browser.lock().unwrap().restore(&saved, Instant::now());
             }

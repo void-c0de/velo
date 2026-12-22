@@ -233,19 +233,21 @@ fn entries(listing: &str) -> Vec<Entry> {
         });
         e.cost = in_block.unwrap_or(if solid { before } else { e.size });
     };
-    let mut folder = false;
+    // Bei 7z gibt es kein Feld „Folder“, nur die Attribute, etwa „D“ oder „RD drwxr-xr-x“
+    let mut folder = None;
     for (field, value) in listing.lines().filter_map(|l| l.split_once(" = ")) {
         match (field, all.last_mut()) {
             ("Path", _) => {
                 let (solid, block) = (std::mem::take(&mut solid), block.take());
-                if std::mem::take(&mut folder) {
+                if folder.take() == Some(true) {
                     all.pop();
                 } else if let Some(e) = all.last_mut() {
                     done(e, solid, block);
                 }
                 all.push(Entry { path: value.into(), ..Default::default() });
             }
-            ("Folder", _) => folder = value == "+",
+            ("Folder", _) => folder = Some(value == "+"),
+            ("Attributes", _) => _ = folder.get_or_insert(value.split(' ').next().is_some_and(|a| a.contains('D'))),
             ("Size", Some(e)) => e.size = value.trim().parse().unwrap_or(0),
             ("Block", _) => block = value.trim().parse().ok(),
             ("Solid", _) => solid = value == "+",
@@ -255,7 +257,7 @@ fn entries(listing: &str) -> Vec<Entry> {
             _ => {}
         }
     }
-    if folder {
+    if folder == Some(true) {
         all.pop();
     } else if let Some(e) = all.last_mut() {
         done(e, solid, block);
@@ -502,7 +504,8 @@ pub fn is_whole(binary: &Path, archive: &Path, password: Option<&str>, count: us
     let done = run(binary, archive, format, "l", &["-slt".into()], password, watch)?;
     let text = String::from_utf8_lossy(&done.stdout);
     let head: Vec<&str> = text.lines().take_while(|l| !l.starts_with("----------")).collect();
-    let warned = head.iter().any(|l| l.starts_with("WARNING") || l.starts_with("Tail Size = "));
+    // Der Kommentar kommt nach allen Warnungen und kann selbst so aussehen
+    let warned = head.iter().take_while(|l| !l.starts_with("Comment = ")).any(|l| l.starts_with("WARNING") || l.starts_with("Tail Size = "));
     let mut named = head.iter().filter_map(|l| l.strip_prefix("Volumes = ")).map(|n| n.trim().parse() == Ok(count)).peekable();
     let counted = count == 1 || named.peek().is_some();
     Ok(done.ok && !warned && counted && named.all(|same| same))
@@ -788,6 +791,20 @@ mod tests {
         assert_eq!(entries(text), [Entry { path: "a\\x = y.bin".into(), encrypted: true, volume: 2, ..Default::default() }]);
         let weak = |method| entries(&format!("Path = a\nEncrypted = +\nMethod = {method}\n"))[0].weak;
         assert!(weak("ZipCrypto Deflate") && !weak("AES-256 Store"));
+    }
+
+    /// So listet 7-Zip ein 7z auf: ohne „Folder“, vor dem D koennen noch andere Attribute stehen.
+    #[test]
+    fn erkennt_ordner_auch_ohne_eigenes_feld() {
+        let of = |attributes| entries(&format!("Path = a\nSize = 0\nAttributes = {attributes}\n")).len();
+        for folder in ["D", "RD", "HD", "D drwxr-xr-x"] {
+            assert_eq!(of(folder), 0, "{folder}");
+        }
+        for file in ["", "A", "RHSA", "A -rw-r--r--", " 0D800000"] {
+            assert_eq!(of(file), 1, "{file}");
+        }
+        // Sagt 7-Zip es ausdruecklich, gilt das
+        assert_eq!(entries("Path = a\nFolder = -\nAttributes = D\n\nPath = b\nFolder = +\nAttributes = A\n").len(), 1);
     }
 
     #[test]
