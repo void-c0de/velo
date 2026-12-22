@@ -117,6 +117,10 @@ export interface Settings {
   keep_awake: boolean;
   /** Windows-Benachrichtigung, wenn alles fertig ist oder etwas fehlschlägt */
   notify: boolean;
+  /** Fertige Archive entpacken: fragen, von selbst oder nie */
+  unpack: "ask" | "auto" | "never";
+  /** Was nach fehlerfreiem Entpacken mit den Archivteilen geschieht */
+  after_unpack: FileMode;
   /** Sprache der Oberfläche, „auto“ folgt Windows */
   language?: LangSetting;
   /** Tempolimit für alles zusammen in Bytes/s, 0 = unbegrenzt */

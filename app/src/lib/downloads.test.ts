@@ -37,7 +37,7 @@ const item = (id: number, state: Item["state"], filename = `${id}.bin`): Item =>
 });
 const settings: Settings = {
   download_dir: "C:/D", max_parallel: 4, connections: 8, interface: null,
-  window_effect: "acrylic", autostart: true, auto_parallel: true, limit_bps: 0, keep_awake: true, notify: true,
+  window_effect: "acrylic", autostart: true, auto_parallel: true, limit_bps: 0, keep_awake: true, notify: true, unpack: "ask", after_unpack: "keep",
 };
 const flush = async () => {
   for (let i = 0; i < 30; i++) await Promise.resolve();

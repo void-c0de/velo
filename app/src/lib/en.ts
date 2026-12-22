@@ -364,6 +364,15 @@ export const EN: Record<string, string> = {
   "Ordner im Explorer zeigen": "Show folder in File Explorer",
   "Gilt für neue Downloads, vorhandene bleiben, wo sie sind. Downloads aus dem Browser landen in dem Ordner, den der Browser vorgibt.":
     "Applies to new downloads, existing ones stay where they are. Downloads from your browser go to the folder chosen there.",
+  "Fertige Archive entpacken": "Extract finished archives",
+  Fragen: "Ask",
+  Nie: "Never",
+  "Gemerkte Passwörter probiert Velo von selbst.": "Velo tries saved passwords by itself.",
+  "Archivteile nach dem Entpacken": "Archive files after extracting",
+  "Liegen lassen": "Keep",
+  "Nur nach fehlerfreiem Entpacken und nur Teile aus deiner Liste. Die Einträge verschwinden dann auch.":
+    "Only after extracting without errors, and only files from your list. Their entries are removed too.",
+  "Gelöschtes lässt sich nicht zurückholen.": "Deleted files cannot be recovered.",
   Sprache: "Language",
   "Wie Windows": "Same as Windows",
   "Mit Windows starten": "Start with Windows",
