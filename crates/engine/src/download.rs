@@ -30,6 +30,7 @@ pub(crate) const TRANSIENT_THROTTLES: u32 = 3;
 /// So viele in Folge, also nach einigen Sekunden, liegen nicht mehr an Resten beim Server.
 const FIRM_THROTTLES: u32 = 4;
 const MAX_RETRIES: u32 = 8;
+const MAX_PAUSE: Duration = Duration::from_secs(15);
 /// So oft wird bei fremden Kennungen der Inhalt verglichen. Passt er jedes Mal, taugen die ETags
 /// dieses Servers nichts (manche nennen in jeder Antwort einen neuen), nach ebenso vielen
 /// weiteren Vergleichen auch sein Datum nicht.
@@ -590,6 +591,11 @@ impl Download {
         }
     }
 
+    /// Macht ein neuer Versuch dort weiter, wo dieser endet?
+    pub fn can_resume(&self) -> bool {
+        self.sh.ranged
+    }
+
     /// Fehlende Bereiche, garantiert konsistent mit den Daten auf der Platte.
     /// `None`, wenn der Server kein Fortsetzen erlaubt.
     pub async fn checkpoint(&self) -> Result<Option<Vec<(u64, u64)>>> {
@@ -716,8 +722,16 @@ async fn run_ranged(sh: Arc<Shared>) -> Result<()> {
 }
 
 pub(crate) fn backoff(fails: u32) -> Duration {
-    let base = 300u64.saturating_mul(1 << fails.min(6)).min(15_000);
+    let base = 300u64.saturating_mul(1 << fails.min(6)).min(MAX_PAUSE.as_millis() as u64);
     Duration::from_millis(base / 2 + fastrand::u64(0..=base / 2))
+}
+
+/// Pause vor dem naechsten Versuch, `None`: aufgeben. Eine kurze Absage beim Segmentwechsel ist
+/// normal, erst danach zaehlt die genannte Wartezeit. Eine lange wartet der Aufrufer ab.
+fn pause(fails: u32, e: &Error) -> Option<Duration> {
+    let named = e.refusal().and_then(|r| r.retry_after).filter(|_| fails >= TRANSIENT_THROTTLES);
+    let named = Duration::from_secs(named.unwrap_or(0));
+    (fails <= MAX_RETRIES && named <= MAX_PAUSE).then(|| backoff(fails).max(named))
 }
 
 async fn worker(sh: Arc<Shared>) -> Result<()> {
@@ -791,12 +805,10 @@ async fn worker(sh: Arc<Shared>) -> Result<()> {
                     }
                 }
                 fails += 1;
-                if fails > MAX_RETRIES {
-                    return Err(e);
-                }
+                let Some(pause) = pause(fails, &e) else { return Err(e) };
                 tokio::select! {
                     _ = sh.cancel.cancelled() => return Ok(()),
-                    _ = tokio::time::sleep(backoff(fails)) => {}
+                    _ = tokio::time::sleep(pause) => {}
                 }
             }
         }
@@ -869,8 +881,7 @@ async fn fetch(sh: &Arc<Shared>, job: Job, hand: &Hand) -> Result<()> {
                 continue;
             }
             200 | 206 => return Err(Error::RangeMismatch),
-            s @ (429 | 503) => return Err(Error::Throttled(s)),
-            s => return Err(Error::Status(s)),
+            _ => return Err(Error::refused(&resp)),
         }
         if let Some(slot) = sh.accept(&version) {
             break (resp, slot);
@@ -958,12 +969,10 @@ async fn run_single(sh: Arc<Shared>) -> Result<()> {
                     return Err(Error::WrongSize);
                 }
                 fails += 1;
-                if fails > MAX_RETRIES {
-                    return Err(e);
-                }
+                let Some(pause) = pause(fails, &e) else { return Err(e) };
                 tokio::select! {
                     _ = sh.cancel.cancelled() => return Err(Error::Cancelled),
-                    _ = tokio::time::sleep(backoff(fails)) => {}
+                    _ = tokio::time::sleep(pause) => {}
                 }
             }
         }
@@ -974,12 +983,8 @@ async fn single_attempt(sh: &Arc<Shared>) -> Result<()> {
     sh.file.set_len(0)?;
     sh.single_done.store(0, Ordering::Relaxed);
     let resp = sh.send(sh.client.get(&sh.url).headers(sh.headers.clone())).await?;
-    let st = resp.status().as_u16();
-    if st == 429 || st == 503 {
-        return Err(Error::Throttled(st));
-    }
     if !resp.status().is_success() {
-        return Err(Error::Status(st));
+        return Err(Error::refused(&resp));
     }
     if resp.content_length().zip(sh.total).is_some_and(|(now, then)| now != then) {
         return Err(Error::Changed);
@@ -1028,4 +1033,21 @@ async fn single_attempt(sh: &Arc<Shared>) -> Result<()> {
         return Err(Error::Incomplete);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::Refusal;
+
+    #[test]
+    fn genannte_wartezeit_kurz_abwarten_lang_abgeben() {
+        let e = |retry_after| Error::Throttled(Refusal { status: 429, retry_after });
+        // Beim Segmentwechsel sind zwei Absagen normal
+        assert!(pause(1, &e(Some(3600))).unwrap() < Duration::from_secs(1));
+        assert!(pause(TRANSIENT_THROTTLES, &e(Some(10))).unwrap() >= Duration::from_secs(10));
+        assert_eq!(pause(TRANSIENT_THROTTLES, &e(Some(3600))), None);
+        assert!(pause(MAX_RETRIES, &e(None)).is_some());
+        assert_eq!(pause(MAX_RETRIES + 1, &e(None)), None);
+    }
 }

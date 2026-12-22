@@ -14,7 +14,7 @@ import { updates } from "./updates.svelte";
 import { grabber } from "./linkgrabber.svelte";
 import { rowToPick } from "./keys";
 import { LatestWriter } from "./latest";
-import { archiveKey, archiveParts, archivePick, archiveToOffer, isArchive, survivor, tally } from "./listactions";
+import { archiveKey, archiveParts, archivePick, archiveToOffer, canStartNow, isArchive, survivor, tally } from "./listactions";
 import { matchesWords, nextSort, parseSort, queuePlaces, searchWords, type Sort, type SortKey } from "./listview";
 import { emptyMenu, menuFor, type Entry } from "./menu";
 import { capToasts, describeAdded, describeFailed, describeFinished, describeNotRemoved, type Notice } from "./notices";
@@ -607,7 +607,7 @@ class Downloads {
   #hintStart(id: number) {
     const it = this.#byId.get(id);
     const now = Date.now() / 1000;
-    if (it?.state !== "queued" || (it.retry_at ?? 0) > now || (it.scheduled_at ?? 0) > now) return;
+    if (!it || !canStartNow(it, now) || (it.scheduled_at ?? 0) > now) return;
     this.starting[id] = true;
     setTimeout(() => delete this.starting[id], START_HINT_MS);
   }

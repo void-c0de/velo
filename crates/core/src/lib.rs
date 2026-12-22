@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
-use velo_engine::{Download, Engine, EngineConfig, ProbeInfo, Request, SegView, Step};
+use velo_engine::{Download, Engine, EngineConfig, ProbeInfo, Refusal, Request, SegView, Step};
 pub use access::Access;
 pub use relocate::{MoveView, Moved};
 pub use room::{RESERVE, drive};
@@ -54,6 +54,9 @@ pub enum Error {
     Unreachable(String),
     #[error("Hoster bittet um eine Wartezeit von {0} s")]
     HosterWait(u64),
+    /// Hoster ausgelastet. Eine genannte Zeit (s) ist hier keine Frist.
+    #[error("{reason}")]
+    HosterBusy { reason: String, retry_after: Option<u64> },
     #[error("{0}")]
     Schedule(String),
     /// Wartet, bis Platz ist. `bytes` braucht der Download selbst noch.
@@ -442,7 +445,7 @@ fn is_html(info: &ProbeInfo) -> bool {
 fn maybe_page(first: &velo_engine::Result<ProbeInfo>) -> bool {
     match first {
         Ok(info) => is_html(info),
-        Err(velo_engine::Error::Status(400..=499) | velo_engine::Error::Throttled(503)) => true,
+        Err(velo_engine::Error::Status(400..=499) | velo_engine::Error::Throttled(Refusal { status: 503, .. })) => true,
         Err(_) => false,
     }
 }
@@ -462,6 +465,10 @@ fn hoster_error(e: velo_hosters::Error) -> Error {
     match e {
         velo_hosters::Error::Limited { retry_after: Some(seconds) } => Error::HosterWait(seconds),
         velo_hosters::Error::Captcha => Error::Browser { captcha: true },
+        velo_hosters::Error::Busy { retry_after, .. } => {
+            Error::HosterBusy { reason: e.to_string(), retry_after: Some(retry_after) }
+        }
+        e if e.is_busy() => Error::HosterBusy { reason: e.to_string(), retry_after: None },
         velo_hosters::Error::Network(_) => Error::Unreachable(e.to_string()),
         _ => Error::Hoster(e.to_string()),
     }
@@ -481,10 +488,35 @@ const OFFLINE: &str = "Keine Verbindung. Velo versucht es von selbst weiter.";
 /// So oft ohne ein einziges neues Byte, zusammen etwa vier Stunden. Danach gilt es als Fehler.
 const MAX_TRIES: u32 = 50;
 
+const BUSY: &str = "Der Server ist gerade ausgelastet. Velo versucht es von selbst weiter.";
+const STILL_BUSY: &str = "Der Server war bei jedem Versuch ausgelastet. Versuche es später noch einmal.";
+/// So oft lehnt ein Server ohne ein neues Byte ab, ohne Zeitangabe zusammen etwa sieben Stunden.
+const MAX_BUSY: u32 = 20;
+/// Laenger (s) wartet Velo nie, egal was der Server nennt.
+const MAX_WAIT: u64 = 24 * 60 * 60;
+
+/// Ist der Server nur ausgelastet? Innen die Wartezeit, die er nennt.
+fn busy_server(e: &velo_engine::Error) -> Option<Option<u64>> {
+    e.refusal().map(|r| r.retry_after)
+}
+
+/// Pause (s) nach der `tries`-ten Ablehnung in Folge. Nennt der Server immer wieder eine kurze
+/// Zeit, wird der Abstand trotzdem groesser.
+fn busy_wait(tries: u32, named: Option<u64>) -> u64 {
+    let grown = |tries: u32| (30u64 << tries.saturating_sub(1).min(6)).min(30 * 60);
+    match named {
+        Some(s) if tries <= 1 => s,
+        Some(s) => s.max(grown(tries - 1)),
+        None => grown(tries),
+    }
+}
+
 /// Naechster Versuch nach einem Netzfehler
 struct Retry {
     at: Instant,
     tries: u32,
+    /// Ablehnungen wegen Ueberlastung in Folge, zaehlen fuer sich
+    busy: u32,
 }
 
 impl Manager {
@@ -1279,6 +1311,10 @@ impl Manager {
                 return Err(Error::Schedule("Der Download läuft bereits oder ist abgeschlossen.".into()));
             }
             validate_schedule_order(scheduled_at, row.pause_at)?;
+            // Der Termin des Nutzers ersetzt die Wartezeit, solange der Server nur ausgelastet war
+            if scheduled_at.is_some() {
+                skip_busy(&store, &row)?;
+            }
             store.schedule(id, scheduled_at)?;
             if let Some((_, h)) = starting.remove(&id) {
                 h.abort();
@@ -1338,6 +1374,9 @@ impl Manager {
                 let row = self.true_rows(&st)?.into_iter().find(|r| r.id == id).ok_or(velo_store::Error::NotFound(id))?;
                 if row.state == State::Queued {
                     saved = self.save_end(&mut st, End::new(id, State::Paused, None));
+                    if saved.is_ok() {
+                        let _ = skip_busy(&st, &row);
+                    }
                 }
                 // Ein Umzug geht zu Ende, danach bleibt der Eintrag pausiert
                 if free || self.is_moving(id) {
@@ -1361,6 +1400,7 @@ impl Manager {
             if matches!(row.state, State::Done | State::Running) || starting.contains_key(&id) {
                 return Ok(());
             }
+            skip_busy(&st, &row)?;
             st.set_state(id, State::Queued, None)?;
             self.inner.no_space.lock().unwrap().remove(&id);
             // Wird der letzte Stand gerade noch gesichert, geht es gleich danach los
@@ -1751,14 +1791,29 @@ impl Manager {
     /// Merkt den naechsten Versuch vor. `false`: zu oft vergeblich.
     fn try_later(&self, id: i64, progress: bool) -> bool {
         let mut retries = self.inner.retries.lock().unwrap();
-        let tries = if progress { 0 } else { retries.get(&id).map_or(0, |r| r.tries) } + 1;
+        let (tries, busy) = retries.get(&id).filter(|_| !progress).map_or((0, 0), |r| (r.tries, r.busy));
+        let tries = tries + 1;
         if tries > MAX_TRIES {
             retries.remove(&id);
             return false;
         }
         let wait = Duration::from_secs((5u64 << tries.min(7).saturating_sub(1)).min(300));
-        retries.insert(id, Retry { at: Instant::now() + wait, tries });
+        retries.insert(id, Retry { at: Instant::now() + wait, tries, busy });
         true
+    }
+
+    /// Server ausgelastet: Wartezeit (s) bis zum naechsten Versuch, `None`: zu oft vergeblich.
+    fn wait_for_server(&self, id: i64, progress: bool, named: Option<u64>) -> Option<u64> {
+        let mut retries = self.inner.retries.lock().unwrap();
+        let (tries, busy) = retries.get(&id).filter(|_| !progress).map_or((0, 0), |r| (r.tries, r.busy));
+        let busy = busy + 1;
+        if busy > MAX_BUSY {
+            retries.remove(&id);
+            return None;
+        }
+        // Der Termin selbst steht in der Datenbank
+        retries.insert(id, Retry { at: Instant::now(), tries, busy });
+        Some(busy_wait(busy, named))
     }
 
     /// Dateien, die fuer „Ersetzen“ kurz zur Seite gelegt sind. Ueberlebt einen Absturz.
@@ -1841,7 +1896,7 @@ impl Manager {
                 self.extra_throttled(running)
             };
             // `auto` nie unter `store` sperren: `measure` sperrt umgekehrt
-            if matches!(e, Error::HosterWait(_)) {
+            if matches!(e, Error::HosterWait(_) | Error::HosterBusy { .. }) {
                 self.inner.auto.lock().unwrap().throttled(Instant::now());
             }
             let lost = match &e {
@@ -1855,13 +1910,18 @@ impl Manager {
                 Error::Engine(e) if e.is_disk_full() && self.try_later(row.id, false) => Some(0),
                 _ => None,
             };
-            if lost {
+            let busy = match &e {
+                Error::Engine(e) => busy_server(e),
+                Error::HosterBusy { retry_after, .. } => Some(*retry_after),
+                _ => None,
+            };
+            if lost || busy.is_some() {
                 trace::tell(|| format!("nr. {} versucht es erneut: {e}", row.id));
             }
-            let defer = |seconds| End { id: row.id, loaded: Loaded::Keep, state: None, retry_at: Some(retry_deadline(seconds)) };
+            let defer = |seconds, why| End { retry_at: Some(retry_deadline(seconds)), ..End::new(row.id, State::Queued, why) };
             let end = match e {
-                Error::HosterWait(seconds) => Some(defer(seconds)),
-                _ if crowded => Some(defer(EXTRA_RETRY)),
+                Error::HosterWait(seconds) => Some(defer(seconds, None)),
+                _ if crowded => Some(defer(busy.flatten().unwrap_or(0).max(EXTRA_RETRY), Some(BUSY))),
                 // VPN waehrend des Starts weggefallen: wartet, bis es wieder da ist
                 _ if self.net_guard().is_err() => None,
                 // Platte voll: warten statt scheitern
@@ -1873,6 +1933,13 @@ impl Manager {
                     Some(End::new(row.id, State::Queued, Some(&text.to_string())))
                 }
                 _ if lost && self.try_later(row.id, false) => Some(End::new(row.id, State::Queued, Some(OFFLINE))),
+                _ if busy.is_some() => Some(match self.wait_for_server(row.id, false, busy.flatten()) {
+                    Some(seconds) => defer(seconds, Some(BUSY)),
+                    None => {
+                        self.inner.anew.lock().unwrap().remove(&row.id);
+                        End::new(row.id, State::Failed, Some(STILL_BUSY))
+                    }
+                }),
                 e => {
                     // „Erneut versuchen“ macht dort weiter, wo es aufgehoert hat
                     self.inner.anew.lock().unwrap().remove(&row.id);
@@ -2062,9 +2129,12 @@ impl Manager {
                 };
                 if let Some(r) = &result {
                     let throttled = matches!(r, Err(e) if e.is_throttle());
+                    let busy = r.as_ref().err().and_then(busy_server);
                     let lost = matches!(r, Err(e) if lost_connection(e));
                     let full = matches!(r, Err(e) if e.is_disk_full());
-                    finished.push((id, out.len(), throttled, all_loaded(&p), lost.then_some(p.received > 0), full, unsynced(r)));
+                    // Ohne Fortsetzen faengt der naechste Versuch bei null an: Das Empfangene zaehlt nicht
+                    let progress = p.received > 0 && run.dl.can_resume();
+                    finished.push((id, out.len(), throttled, busy, all_loaded(&p), lost, progress, full, unsynced(r)));
                 }
                 out.push(Tick {
                     id,
@@ -2080,16 +2150,26 @@ impl Manager {
             // Noch unter der Sperre eintragen: Pause und Entfernen sehen so nie einen Download,
             // der weder laeuft noch beendet ist.
             let mut left = running.len() - finished.len();
-            for &(id, at, throttled, complete, lost, full, unsynced) in &finished {
+            for &(id, at, throttled, busy, complete, lost, progress, full, unsynced) in &finished {
                 let run = running.remove(&id);
                 let t: &mut Tick = &mut out[at];
                 // Laeuft nur noch das Extra zu viel? Dann nicht als Fehler werten.
                 let extra = throttled && left >= self.settings().max_parallel.max(1) && self.extra_throttled(left);
+                let mut wait = None;
                 if extra {
-                    (t.state, t.error) = (State::Queued, None);
+                    wait = Some(busy.flatten().unwrap_or(0).max(EXTRA_RETRY));
                     left += 1;
+                } else if let Some(named) = busy
+                    && !complete
+                {
+                    trace::tell(|| format!("nr. {id} versucht es erneut: {}", t.error.as_deref().unwrap_or_default()));
+                    wait = self.wait_for_server(id, progress, named);
+                    t.error = Some(STILL_BUSY.into());
                 }
-                if let Some(progress) = lost
+                if wait.is_some() {
+                    (t.state, t.error) = (State::Queued, Some(BUSY.into()));
+                }
+                if lost
                     && !complete
                     && self.try_later(id, progress)
                 {
@@ -2108,7 +2188,7 @@ impl Manager {
                 // Es sei denn, die Platte hat das Schreiben nicht bestaetigt.
                 let done = t.state == State::Done || complete && !unsynced;
                 let loaded = if done { Loaded::Missing(vec![], t.done) } else { Loaded::Keep };
-                let retry_at = extra.then(|| retry_deadline(EXTRA_RETRY));
+                let retry_at = wait.map(retry_deadline);
                 let end = End { loaded, retry_at, ..End::new(id, t.state, t.error.as_deref()) };
                 // Nicht warten: Geht es gerade nicht, holt es `save_late_sometimes` nach
                 let _ = self.inner.store.lock().unwrap().without_waiting(|st| self.save_end(st, end));
@@ -2345,6 +2425,11 @@ fn due(r: &DownloadRow, now: i64) -> bool {
         && r.pause_at.is_none_or(|at| at > now)
 }
 
+/// Den Termin nach einer Ablehnung darf der Nutzer ueberspringen, die Frist eines Hosters nicht.
+fn skip_busy(st: &Store, row: &DownloadRow) -> velo_store::Result<()> {
+    if row.error.as_deref() == Some(BUSY) { st.undefer(row.id) } else { Ok(()) }
+}
+
 fn unix_seconds() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64
 }
@@ -2367,7 +2452,7 @@ fn validate_schedule_order(start: Option<i64>, pause: Option<i64>) -> Result<()>
 
 fn retry_deadline(seconds: u64) -> i64 {
     // Aufrunden, damit selbst eine Vorgabe von 0 s keine enge Wiederholungsschleife erzeugt.
-    unix_seconds().saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX)).saturating_add(1)
+    unix_seconds() + seconds.min(MAX_WAIT) as i64 + 1
 }
 
 /// `name.ext`, `name (1).ext`, `name (2).ext`, ...
@@ -2398,6 +2483,9 @@ fn header_map(h: &[(String, String)]) -> velo_engine::header::HeaderMap {
 
 #[cfg(test)]
 mod scheduler_tests;
+
+#[cfg(test)]
+mod busy_tests;
 
 #[cfg(test)]
 mod tests {

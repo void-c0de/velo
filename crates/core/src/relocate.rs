@@ -17,7 +17,7 @@ use velo_engine::{ProbeInfo, part_path};
 use velo_store::{DownloadRow, Store};
 
 use crate::room::{RESERVE, drive, gigabytes};
-use crate::{Busy, Error, Inner, Manager, Result, Running, State, all_loaded, finished_key, is_finished, names, path_key, unix_seconds};
+use crate::{BUSY, Busy, Error, Inner, Manager, Result, Running, State, all_loaded, finished_key, is_finished, names, path_key, unix_seconds};
 
 const KEY: &str = "umzug:";
 const BLOCK: usize = 4 << 20;
@@ -883,7 +883,9 @@ impl Manager {
             let st = self.inner.store.lock().unwrap();
             let Ok(row) = st.get(id) else { continue };
             let noted = row.error.as_deref() == Some(UNREACHABLE);
-            if row.state == State::Queued && noted != away {
+            // Laeuft noch die Wartezeit eines ausgelasteten Servers, bleibt deren Grund stehen
+            let waits = row.error.as_deref() == Some(BUSY) && row.retry_at.is_some_and(|at| at > unix_seconds());
+            if row.state == State::Queued && noted != away && !waits {
                 let _ = st.set_state(id, State::Queued, away.then_some(UNREACHABLE));
             }
         }

@@ -32,9 +32,12 @@ export function clearText({ total, unfinished }: Pick<Tally, "total" | "unfinish
   return tr("{n} Einträge werden entfernt.", { n: total });
 }
 
-/** „Jetzt starten“: nicht während einer Wartezeit des Hosters, die gilt weiter. */
-export function canStartNow(item: Pick<Item, "state" | "retry_at" | "scheduled_at">, now = Date.now() / 1000): boolean {
-  return item.state === "queued" && (item.retry_at ?? 0) <= now;
+/**
+ * „Jetzt starten“: nicht während einer Wartezeit des Hosters, die gilt weiter. Steht ein Grund am
+ * Eintrag, ist der Server nur ausgelastet, und ein Versuch von Hand geht jederzeit.
+ */
+export function canStartNow(item: Pick<Item, "state" | "retry_at" | "scheduled_at"> & { error?: string | null }, now = Date.now() / 1000): boolean {
+  return item.state === "queued" && ((item.retry_at ?? 0) <= now || !!item.error);
 }
 
 /** Nächster Eintrag in Richtung `step`, an den Enden bleibt die Auswahl stehen. */

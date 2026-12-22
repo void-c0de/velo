@@ -228,8 +228,7 @@ impl Compare<'_> {
             match resp.status().as_u16() {
                 206 => {}
                 200 => return Err(Error::RangeMismatch),
-                s @ (429 | 503) => return Err(Error::Throttled(s)),
-                s => return Err(Error::Status(s)),
+                _ => return Err(Error::refused(&resp)),
             }
             let (start, total) = content_range(resp.headers());
             if total.is_some_and(|t| t != self.total) {

@@ -1,4 +1,37 @@
+use std::time::SystemTime;
+
+use reqwest::header::{self, HeaderMap};
 use thiserror::Error;
+
+/// Absage, die sich von selbst erledigen kann
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub status: u16,
+    /// So viele Sekunden soll Velo laut Server warten
+    pub retry_after: Option<u64>,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.status.fmt(f)
+    }
+}
+
+/// Der Server kann gerade nicht, spaeter aber vielleicht schon.
+pub fn is_busy(status: u16) -> bool {
+    matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
+}
+
+/// `Retry-After` in Sekunden. Ein Datum zaehlt ab der Uhr des Servers, falls er sie nennt.
+pub fn retry_after(headers: &HeaderMap) -> Option<u64> {
+    let get = |name| headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim);
+    let value = get(header::RETRY_AFTER)?;
+    value.parse().ok().or_else(|| {
+        let at = httpdate::parse_http_date(value).ok()?;
+        let now = get(header::DATE).and_then(|d| httpdate::parse_http_date(d).ok()).unwrap_or_else(SystemTime::now);
+        Some(at.duration_since(now).unwrap_or_default().as_secs())
+    })
+}
 
 #[derive(Debug, Error)]
 pub enum Error {
@@ -7,7 +40,10 @@ pub enum Error {
     #[error("Server antwortet mit Status {0}")]
     Status(u16),
     #[error("Server ausgelastet oder Verbindungslimit erreicht (Status {0})")]
-    Throttled(u16),
+    Throttled(Refusal),
+    /// Ueberlastet oder kurz gestoert (408, 500, 502, 504)
+    #[error("Server antwortet mit Status {0}")]
+    Busy(Refusal),
     #[error("Dateifehler: {0}")]
     Io(std::io::Error),
     #[error("Das Ziellaufwerk ist voll. Schaffe Platz und setze den Download dann fort.")]
@@ -41,6 +77,25 @@ impl From<std::io::Error> for Error {
 }
 
 impl Error {
+    /// Antwort ohne Datei
+    pub(crate) fn refused(resp: &reqwest::Response) -> Self {
+        let status = resp.status().as_u16();
+        let refusal = Refusal { status, retry_after: retry_after(resp.headers()) };
+        match status {
+            429 | 503 => Error::Throttled(refusal),
+            s if is_busy(s) => Error::Busy(refusal),
+            s => Error::Status(s),
+        }
+    }
+
+    /// Absage, nach der ein spaeterer Versuch lohnt
+    pub fn refusal(&self) -> Option<Refusal> {
+        match self {
+            Error::Throttled(r) | Error::Busy(r) => Some(*r),
+            _ => None,
+        }
+    }
+
     /// Server signalisiert „zu viele Verbindungen“.
     pub fn is_throttle(&self) -> bool {
         matches!(self, Error::Throttled(_))
