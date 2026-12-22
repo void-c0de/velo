@@ -271,3 +271,22 @@ async fn limit_aus_dem_gedraenge_gilt_danach_nicht_mehr() {
     .await;
     assert!(!last.is_finished(), "blieb bei zu wenigen Verbindungen");
 }
+
+/// Der Server zaehlt die Verbindungen eines beendeten Downloads noch kurz mit. Der andere darf
+/// deshalb nicht lange bei einer Verbindung bleiben.
+#[tokio::test(flavor = "multi_thread")]
+async fn nach_dem_ende_eines_anderen_bleibt_keiner_bei_einer_verbindung() {
+    let mut cfg = limited(64 * MB, 2, MB);
+    cfg.release_delay = Some(Duration::from_millis(1500));
+    let srv = spawn(cfg).await;
+    let eng = engine(Duration::from_secs(60));
+    let dir = tempfile::tempdir().unwrap();
+    let info = probe(&eng, &srv).await;
+    let a = start(&eng, &info, &dir.path().join("a"), 1);
+    let b = start(&eng, &info, &dir.path().join("b"), 8);
+    until("beide laden", || a.progress().done > 0 && b.progress().done > 0).await;
+    until("B wird abgelehnt", || srv.stats.rejected.load(Ordering::SeqCst) > 0).await;
+    a.cancel();
+    until("B bekommt den Platz von A", || b.progress().connections == 2 || b.is_finished()).await;
+    assert!(!b.is_finished(), "B blieb bei einer Verbindung");
+}

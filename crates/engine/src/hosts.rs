@@ -54,6 +54,8 @@ pub(crate) struct Host {
     peak: usize,
     /// Zuletzt waren da `peak` Verbindungen angenommen
     peak_at: Option<Instant>,
+    /// Zuletzt endete da ein Download
+    left_at: Option<Instant>,
     /// Laufende Downloads, aelteste zuerst
     downloads: Vec<Entry>,
     next_id: u64,
@@ -103,15 +105,20 @@ impl Host {
     /// Der Server lehnt eine Verbindung dieses Downloads ab, bei `firm` schon laenger. Wie viele
     /// darf der Download jetzt noch haben?
     pub fn refuse(&mut self, id: u64, firm: bool, relearn: Duration) -> usize {
+        // Endete eben ein anderer, zaehlt der Server dessen Verbindungen vielleicht noch mit
+        let just_left = self.left_at.is_some_and(|t| t.elapsed() < LINGER);
+        let wait = if just_left { relearn / NEXT_STEP } else { relearn };
+        // Andere belegen auch dann Plaetze, wenn Velo gerade keine zaehlt (zwischen zwei Stuecken)
+        let alone = self.downloads.len() < 2;
         for l in [&mut self.each, &mut self.total].into_iter().flatten() {
             if l.due() {
-                l.retry_at = Instant::now() + relearn; // Versuch gescheitert
+                l.retry_at = Instant::now() + wait; // Versuch gescheitert
             }
         }
         let Some(d) = self.downloads.iter().find(|d| d.id == id) else { return 1 };
         let (mine, want, served) = (d.accepted, d.want, d.served);
         let all = self.accepted();
-        if all == mine {
+        if alone {
             self.crowded = false;
         }
         if mine == 0 && (all > 0 || !served) {
@@ -131,8 +138,8 @@ impl Host {
                 if most > 0 && self.peak_at.is_some_and(|t| t.elapsed() > LINGER) {
                     self.peak = most;
                 }
-                self.each = Some(Limit::new(self.peak.max(1), relearn));
-                self.crowded = all > mine;
+                self.each = Some(Limit::new(self.peak.max(1), wait));
+                self.crowded = !alone;
             }
             // Der Server ist strenger als gedacht. Jede ueberzaehlige Verbindung meldet sich
             // einzeln, daher immer nur eine weniger.
@@ -198,6 +205,7 @@ impl Drop for Member {
         let mut h = self.host.lock().unwrap();
         let served = h.served(self.id);
         h.downloads.retain(|d| d.id != self.id);
+        h.left_at = Some(Instant::now());
         // Kein Streit mehr. Oder der Download wurde nie bedient, dann lag es nicht an den Plaetzen.
         if h.downloads.len() < 2 || !served {
             h.total = None;
@@ -305,6 +313,43 @@ mod tests {
         drop(h);
         drop(a);
         assert_eq!(shared.lock().unwrap().limit(), Some(4));
+    }
+
+    /// Beendet Velo einen Download, zaehlt der Server dessen Verbindungen noch kurz mit.
+    #[test]
+    fn abgelehnt_gleich_nach_einem_ende_gilt_nur_kurz() {
+        let shared = SharedHost::default();
+        let (a, b) = (Member::new(&shared, 8), Member::new(&shared, 8));
+        let mut h = shared.lock().unwrap();
+        h.accept(a.id, LONG);
+        h.accept(b.id, LONG);
+        h.refuse(a.id, false, LONG);
+        h.release(b.id);
+        drop(h);
+        drop(b);
+        let mut h = shared.lock().unwrap();
+        assert_eq!(h.refuse(a.id, false, LONG), 1);
+        assert!(h.each.as_ref().unwrap().retry_at <= Instant::now() + LONG / NEXT_STEP, "bleibt bei einer Verbindung");
+        // Spaeter abgelehnt: Das ist die Grenze
+        h.left_at = Instant::now().checked_sub(LINGER * 2);
+        h.each.as_mut().unwrap().retry_at = Instant::now();
+        h.refuse(a.id, false, LONG);
+        assert!(h.each.as_ref().unwrap().retry_at > Instant::now() + LONG / 2);
+    }
+
+    /// Der andere ist gerade zwischen zwei Stuecken: Velo zaehlt nichts, der Server schon.
+    #[test]
+    fn gedraenge_auch_wenn_der_andere_gerade_nichts_belegt() {
+        let shared = SharedHost::default();
+        let (a, b) = (Member::new(&shared, 8), Member::new(&shared, 8));
+        let mut h = shared.lock().unwrap();
+        h.accept(a.id, LONG);
+        h.accept(b.id, LONG);
+        h.release(b.id);
+        assert_eq!(h.refuse(a.id, false, LONG), 1);
+        drop(h);
+        drop(b);
+        assert_eq!(shared.lock().unwrap().share(a.id), 2, "der Platz von B ist frei");
     }
 
     #[test]
