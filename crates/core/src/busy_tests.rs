@@ -484,7 +484,7 @@ async fn eine_abgelehnte_datei_haelt_die_anderen_nicht_auf() {
     m.fill_slots().await;
     let state = |i: usize| m.get(ids[i]).unwrap().state;
     let a = m.get(a).unwrap();
-    let why = format!("A {:?} mit {} Bytes, abgelehnt {}, {begun:?} bis {:?}", a.state, a.done, srv.stats.rejected.load(Ordering::SeqCst), t.elapsed());
+    let why = format!("der laufende: {:?} mit {} Bytes, abgelehnt {}, {begun:?} bis {:?}", a.state, a.done, srv.stats.rejected.load(Ordering::SeqCst), t.elapsed());
     assert_eq!([state(0), state(1), state(2)], [State::Queued, State::Running, State::Running], "{why}");
     m.pause_all().await.unwrap();
 }
