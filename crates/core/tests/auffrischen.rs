@@ -153,21 +153,17 @@ async fn andere_datei_gleicher_groesse_wird_nie_gemischt() {
 /// Auch wenn Velo die Hoster-Seite selbst neu aufloest.
 #[tokio::test(flavor = "multi_thread")]
 async fn andere_datei_hinter_der_hoster_seite_haelt_an() {
-    let srv = spawn(befristet(SIZE)).await;
+    let srv = spawn(befristet(SIZE * 5 / 8)).await;
     let dir = tempfile::tempdir().unwrap();
     let m = open(dir.path());
     let id = m.add(&srv.url("/hoster"), start()).await.unwrap().id;
     bis(|| m.tick(false).iter().any(|t| t.done >= SIZE / 3)).await;
-    srv.set(neue_fassung());
-    // Laufende Antworten zu Ende, die naechste Anfrage ist abgelaufen
-    m.pause(id).await.unwrap();
-    let stand = m.get(id).unwrap().done;
-    srv.set(Config { probe_only: true, ..befristet(SIZE) });
-    m.resume(id).await.unwrap();
-    bis(|| m.get(id).unwrap().state == State::Running).await;
-    srv.set(neue_fassung());
+    // Der alte Link gilt damit als abgelaufen, der naechste liefert die neue Datei
+    srv.set(Config { link_bytes: Some(2 * MB), ..neue_fassung() });
     let row = ende(&m, id).await;
-    assert_eq!((row.state, row.done), (State::Failed, stand), "{row:?}");
+    assert_eq!(row.state, State::Failed, "{row:?}");
+    assert!(row.error.as_ref().unwrap().contains("passt nicht sicher"), "{row:?}");
+    bis(|| m.get(id).unwrap().done >= SIZE / 3).await;
     assert!(std::fs::metadata(velo_engine::part_path(Path::new(&row.path))).is_ok());
     // „Neu laden“ nimmt die neue Datei
     srv.set(Config { link_bytes: None, throttle_bps: None, ..neue_fassung() });

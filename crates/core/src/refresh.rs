@@ -265,26 +265,27 @@ impl Manager {
 }
 
 /// Der eine Eintrag mit diesem Namen, sonst der eine mit genau dieser Groesse. Eine andere Groesse
-/// oder Teilnummer schliesst aus, ein Name ohne bekannte Groesse genuegt.
+/// oder Teilnummer schliesst aus, ein Name ohne bekannte Groesse genuegt. Nennt der Server alles
+/// gleich, zaehlt der andere Name.
 fn pick<'a>(rows: &'a [DownloadRow], names: &[&str], size: Option<u64>) -> Option<&'a DownloadRow> {
-    let own = |r: &DownloadRow| [Some(r.info.filename.clone()), r.path.file_name().map(|n| n.to_string_lossy().into_owned())];
-    let has = |r: &DownloadRow, f: &dyn Fn(&str, &str) -> bool| own(r).iter().flatten().any(|a| names.iter().any(|b| f(a, b)));
-    let possible = |r: &&DownloadRow| {
-        r.info.size.zip(size).is_none_or(|(a, b)| a == b) && !has(r, &|a, b| velo_links::other_number(a, b))
+    let has = |r: &DownloadRow, name: &str, f: &dyn Fn(&str, &str) -> bool| {
+        f(&r.info.filename, name) || r.path.file_name().and_then(|n| n.to_str()).is_some_and(|n| f(n, name))
     };
-    let only = |wanted: &dyn Fn(&DownloadRow) -> bool| {
-        let mut all = rows.iter().filter(possible).filter(|r| wanted(r));
-        let first = all.next();
-        (first, all.next().is_some())
+    let possible: Vec<&DownloadRow> = rows
+        .iter()
+        .filter(|r| r.info.size.zip(size).is_none_or(|(a, b)| a == b))
+        .filter(|r| !names.iter().any(|n| has(r, n, &velo_links::other_number)))
+        .collect();
+    let named = |name: &&str| -> Vec<&DownloadRow> {
+        possible.iter().copied().filter(|r| has(r, name, &|a, b| a.eq_ignore_ascii_case(b))).collect()
     };
-    match only(&|r| has(r, &|a, b| a.eq_ignore_ascii_case(b))) {
-        (Some(_), true) => None,
-        (Some(r), false) => Some(r),
-        (None, _) => match only(&|r| size.is_some_and(|s| s > 0) && r.info.size == size) {
-            (r, false) => r,
-            _ => None,
-        },
+    let mut found: Vec<Vec<&DownloadRow>> = names.iter().map(named).filter(|f| !f.is_empty()).collect();
+    if found.is_empty() {
+        found.push(possible.iter().copied().filter(|r| size.is_some_and(|s| s > 0) && r.info.size == size).collect());
     }
+    let mut only = found.iter().filter(|f| f.len() == 1).map(|f| f[0]);
+    let first = only.next()?;
+    only.all(|r| r.id == first.id).then_some(first)
 }
 
 #[cfg(test)]
@@ -345,6 +346,12 @@ mod tests {
         ] {
             assert_eq!(pick(&rows, &[name], size).map(|r| r.id), erwartet, "{name} {size:?}");
         }
+        // Der Server nennt beide gleich, der Browser nicht
+        let mut same = [row(1, "a.zip", Some(5)), row(2, "b.zip", Some(5))];
+        same.iter_mut().for_each(|r| r.info.filename = "download".into());
+        assert_eq!(pick(&same, &["b.zip", "download"], Some(5)).map(|r| r.id), Some(2));
+        assert!(pick(&same, &["c.zip", "download"], Some(5)).is_none());
+        assert!(pick(&same, &["a.zip", "b.zip"], Some(5)).is_none(), "widerspruechlich");
         let twice = [row(1, "a.zip", Some(5)), row(2, "a.zip", Some(5))];
         assert!(pick(&twice, &["a.zip"], Some(5)).is_none());
     }
