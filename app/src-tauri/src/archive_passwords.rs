@@ -83,14 +83,27 @@ impl Vault for Windows {
 
 static CHANGES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Nie zwei Zugriffe zugleich. Blockiert.
+fn in_vault<T>(f: impl FnOnce(&Windows) -> Res<T>) -> Res<T> {
+    let _one = CHANGES.lock().map_err(crate::err)?;
+    f(&Windows("Velo".into()))
+}
+
 /// Im Hintergrund, weil der Zugriff auf den Windows-Speicher die Oberflaeche aufhalten wuerde.
 async fn with_vault<T: Send + 'static>(f: impl FnOnce(&Windows) -> Res<T> + Send + 'static) -> Res<T> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let _one = CHANGES.lock().map_err(crate::err)?;
-        f(&Windows("Velo".into()))
-    })
-    .await
-    .map_err(crate::err)?
+    tauri::async_runtime::spawn_blocking(move || in_vault(f)).await.map_err(crate::err)?
+}
+
+/// Alle gemerkten Passwoerter, zuletzt benutzte zuerst. Blockiert, nur fuer den Hintergrund.
+#[expect(dead_code, reason = "Die Warteschlange folgt.")]
+pub fn known() -> Res<Vec<String>> {
+    in_vault(load)
+}
+
+/// Merkt das Passwort oder bringt es nach oben. Blockiert, nur fuer den Hintergrund.
+#[expect(dead_code, reason = "Die Warteschlange folgt.")]
+pub fn keep(password: &str) -> Res<()> {
+    in_vault(|v| remember(v, password))
 }
 
 #[tauri::command]
