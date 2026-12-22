@@ -406,6 +406,25 @@ async fn alte_eintraege_mit_getarntem_namen_werden_erkannt() {
     assert_eq!((same.id, how), (it.id, Added::Already));
 }
 
+/// Dasselbe ohne Eintrag in der Liste: Der Vermerk nennt noch den alten Namen.
+#[tokio::test(flavor = "multi_thread")]
+async fn entfernte_dateien_mit_getarntem_namen_werden_erkannt() {
+    let srv = spawn_pages(vec![Page::file("/a", "A.bin", b"neu")]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path(), 4);
+    let it = m.add(&srv.url("/a"), start("A.bin")).await.unwrap();
+    until(&m, it.id, |i| i.state == State::Done).await;
+    let alt = dir.path().join("A\u{200f}.bin");
+    std::fs::rename(&it.path, &alt).unwrap();
+    let st = Store::open(&dir.path().join("velo.db")).unwrap();
+    let info = st.get(it.id).unwrap().info;
+    st.set_path_and_info(it.id, &alt, &info).unwrap();
+    m.remove(it.id, false).await.unwrap();
+    assert!(alt.exists() && m.list().unwrap().is_empty());
+    let (same, how) = m.add_or_reuse(&srv.url("/a"), AddOptions { start: true, ..Default::default() }).await.unwrap();
+    assert_eq!((Path::new(&same.path), how), (alt.as_path(), Added::Already));
+}
+
 /// Der Nutzer ersetzt im Browser die Datei mit dem unsichtbaren Zeichen, nicht die gleich aussehende daneben.
 #[tokio::test(flavor = "multi_thread")]
 async fn ersetzen_trifft_die_gewaehlte_datei_auch_mit_getarntem_namen() {
