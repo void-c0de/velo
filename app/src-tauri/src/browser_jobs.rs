@@ -108,6 +108,12 @@ fn new_token() -> Result<String, String> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
+/// Nennt der Browser eine andere Nummer, als der Auftrag erwartet? Unsichtbare Zeichen zaehlen nicht.
+fn other_file(j: &Job, name: Option<&str>) -> bool {
+    let clean = velo_engine::filename::sanitize;
+    matches!((j.wish.filename.as_deref(), name), (Some(w), Some(n)) if other_number(&clean(w), &clean(n)))
+}
+
 impl Jobs {
     /// Ein Auftrag je Seite. Nur mehrere Eintraege derselben Seite brauchen je einen eigenen.
     pub fn add_wish(&mut self, url: &str, wish: Wish, now: Instant) -> Result<String, String> {
@@ -238,7 +244,7 @@ impl Jobs {
     /// Der Auftrag bleibt dann offen und der Nutzer startet ihn selbst.
     pub fn mixed_up(&mut self, token: &str, name: Option<&str>, now: Instant) -> bool {
         let Some(j) = self.get(token) else { return false };
-        let wrong = matches!((j.wish.filename.as_deref(), name), (Some(a), Some(b)) if other_number(a, b));
+        let wrong = other_file(j, name);
         if wrong {
             j.status = Status::Manual;
             j.since = now;
@@ -278,8 +284,7 @@ impl Jobs {
         let i = {
             let mut open = self.open_on(referer, &[Status::Manual]);
             let (i, j) = open.next()?;
-            let wrong = matches!((j.wish.filename.as_deref(), name), (Some(w), Some(n)) if other_number(w, n));
-            (open.next().is_none() && !wrong).then_some(i)?
+            (open.next().is_none() && !other_file(j, name)).then_some(i)?
         };
         Some(self.0.remove(i))
     }
@@ -419,6 +424,21 @@ mod tests {
             j.0.iter_mut().for_each(|j| j.status = Status::Manual);
             let found = j.take(None, Some("https://a.example/"), Some(name), t);
             assert_eq!(found.map(|j| j.url.path().to_string()).as_deref(), Some("/1"));
+        }
+    }
+
+    /// Ein unsichtbares Zeichen im Namen des Servers verdeckt die falsche Nummer nicht.
+    #[test]
+    fn getarnter_name_verdeckt_keine_falsche_nummer() {
+        for (wish, name) in [("Folge 3.mkv", "Folge 4\u{200f}.mkv"), ("Film.part61.rar", "Film.part60\u{200f}.rar"), ("Folge 3\u{200f}.mkv", "Folge 4.mkv")] {
+            let (mut j, t) = (Jobs::default(), Instant::now());
+            j.add("https://a.example/1", Some(wish.into()), None, t).unwrap();
+            let token = token_of(&j.next_to_open(t, true).unwrap());
+            assert!(j.event(&token, "claim", t));
+            assert!(j.take(Some(&token), None, Some(name), t).is_none(), "{wish} / {name}");
+            // Jetzt wartet der Auftrag auf einen Klick des Nutzers
+            j.0[0].status = Status::Manual;
+            assert!(j.take(None, Some("https://a.example/"), Some(name), t).is_none(), "{wish} / {name}");
         }
     }
 
