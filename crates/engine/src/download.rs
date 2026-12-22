@@ -14,6 +14,7 @@ use serde::Serialize;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+use crate::crew::{Crew, Hand};
 use crate::error::{Error, Result};
 use crate::fault::{Fault, Faults, Step};
 use crate::hosts::{Member, SharedHost};
@@ -26,6 +27,8 @@ use crate::version::{Compare, Content, Version, content_range, loaded};
 const BUF: usize = 1 << 20;
 /// So viele 429 in Folge gelten bei einer bewaehrten Verbindung als voruebergehend.
 pub(crate) const TRANSIENT_THROTTLES: u32 = 3;
+/// So viele in Folge, also nach einigen Sekunden, liegen nicht mehr an Resten beim Server.
+const FIRM_THROTTLES: u32 = 4;
 const MAX_RETRIES: u32 = 8;
 /// So oft wird bei fremden Kennungen der Inhalt verglichen. Passt er jedes Mal, taugen die ETags
 /// dieses Servers nichts (manche nennen in jeder Antwort einen neuen), nach ebenso vielen
@@ -346,10 +349,8 @@ impl Engine {
             received: AtomicU64::new(0),
             wire: AtomicU64::new(0),
             single_done: AtomicU64::new(if complete { total.unwrap_or(0) } else { 0 }),
-            active: AtomicUsize::new(0),
+            crew: Default::default(),
             accepted: AtomicUsize::new(0),
-            served: AtomicBool::new(false),
-            peak: AtomicUsize::new(0),
             fatal: Mutex::new(None),
             cancel: CancellationToken::new(),
             limiter: RateLimiter::new(req.limit_bps),
@@ -438,12 +439,9 @@ struct Shared {
     received: AtomicU64,
     wire: AtomicU64,
     single_done: AtomicU64,
-    active: AtomicUsize,
+    crew: Arc<Crew>,
     /// Verbindungen, die der Server gerade angenommen hat (206 erhalten, Antwort laeuft).
     accepted: AtomicUsize,
-    /// Der Server hat diesem Download schon einmal geantwortet
-    served: AtomicBool,
-    peak: AtomicUsize,
     /// Daran aendert ein neuer Versuch nichts: andere Datei, volle Platte
     fatal: Mutex<Option<Error>>,
     cancel: CancellationToken,
@@ -587,7 +585,7 @@ impl Download {
             done,
             received: sh.received.load(Ordering::Relaxed),
             wire: sh.wire.load(Ordering::Relaxed),
-            connections: sh.active.load(Ordering::Relaxed),
+            connections: sh.crew.active(),
             segments,
         }
     }
@@ -637,7 +635,7 @@ impl Download {
 
     /// Hoechste Zahl gleichzeitig aktiver Verbindungen.
     pub fn peak_connections(&self) -> usize {
-        self.sh.peak.load(Ordering::Relaxed)
+        self.sh.crew.peak()
     }
 
     pub fn is_finished(&self) -> bool {
@@ -656,48 +654,19 @@ impl Drop for Download {
     }
 }
 
-/// Zaehlt aktive Verbindungen.
-struct ActiveGuard {
-    sh: Arc<Shared>,
-    left: bool,
-}
-impl ActiveGuard {
-    fn new(sh: &Arc<Shared>) -> Self {
-        let n = sh.active.fetch_add(1, Ordering::SeqCst) + 1;
-        sh.peak.fetch_max(n, Ordering::SeqCst);
-        Self { sh: sh.clone(), left: false }
-    }
-
-    /// Meldet diese Verbindung ab, wenn mehr als `allowed` laufen. In einem Schritt, damit
-    /// nicht mehrere zugleich gehen und zu wenige bleiben.
-    fn leave(&mut self, allowed: usize) -> bool {
-        let less = |n| (n > allowed).then(|| n - 1);
-        self.left = self.sh.active.fetch_update(Ordering::SeqCst, Ordering::SeqCst, less).is_ok();
-        self.left
-    }
-}
-impl Drop for ActiveGuard {
-    fn drop(&mut self) {
-        if !self.left {
-            self.sh.active.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-}
-
 /// Belegt einen Server-Platz, solange eine angenommene Antwort laeuft.
 struct SlotGuard(Arc<Shared>);
 impl SlotGuard {
     fn new(sh: &Arc<Shared>) -> Self {
         sh.accepted.fetch_add(1, Ordering::SeqCst);
-        sh.host.lock().unwrap().accept(sh.relearn);
-        sh.served.store(true, Ordering::SeqCst);
+        sh.host.lock().unwrap().accept(sh.member, sh.relearn);
         Self(sh.clone())
     }
 }
 impl Drop for SlotGuard {
     fn drop(&mut self) {
         self.0.accepted.fetch_sub(1, Ordering::SeqCst);
-        self.0.host.lock().unwrap().release();
+        self.0.host.lock().unwrap().release(self.0.member);
     }
 }
 
@@ -752,21 +721,22 @@ pub(crate) fn backoff(fails: u32) -> Duration {
 }
 
 async fn worker(sh: Arc<Shared>) -> Result<()> {
-    let mut active = ActiveGuard::new(&sh);
+    let mut hand = Hand::new(&sh.crew);
     let mut fails = 0u32;
     // Hat diese Verbindung schon Daten geliefert, ist ein einzelnes 429 meist nur der Server,
     // der die eben beendete Antwort noch mitzaehlt. Erst eine Serie senkt das Limit.
     let mut had_success = false;
     let mut throttle_streak = 0u32;
     loop {
-        if sh.cancel.is_cancelled() || active.leave(sh.share()) {
+        if sh.cancel.is_cancelled() || hand.leave(sh.share()) {
             return Ok(());
         }
         let job = sh.plan.lock().unwrap().next_job(sh.min_split);
         let Some(job) = job else { return Ok(()) };
-        match fetch(&sh, job).await {
+        match fetch(&sh, job, &hand).await {
             Ok(()) => {
                 sh.plan.lock().unwrap().finish(job.id);
+                hand.set_failing(false);
                 fails = 0;
                 had_success = true;
                 throttle_streak = 0;
@@ -778,6 +748,7 @@ async fn worker(sh: Arc<Shared>) -> Result<()> {
             // Antwort war kuerzer als verlangt, hat aber etwas gebracht: gleich weiter
             Err(Error::Incomplete) => {
                 sh.plan.lock().unwrap().release(job.id);
+                hand.set_failing(false);
                 fails = 0;
                 had_success = true;
                 throttle_streak = 0;
@@ -793,6 +764,7 @@ async fn worker(sh: Arc<Shared>) -> Result<()> {
                     sh.cancel.cancel();
                     return Ok(());
                 }
+                hand.set_failing(true);
                 if progress {
                     // Es geht voran, auch wenn der Server jede Antwort nach einer Weile abreisst
                     fails = 0;
@@ -804,22 +776,17 @@ async fn worker(sh: Arc<Shared>) -> Result<()> {
                     throttle_streak = 0;
                 }
                 if e.is_throttle() && !(had_success && throttle_streak < TRANSIENT_THROTTLES) {
-                    if !sh.served.load(Ordering::SeqCst) {
+                    let served = sh.host.lock().unwrap().served(sh.member);
+                    if !served {
                         // Vielleicht kommt nur die Zusage an eine andere Verbindung etwas spaeter
                         tokio::select! {
                             _ = sh.cancel.cancelled() => return Ok(()),
                             _ = tokio::time::sleep(FIRST_ANSWER) => {}
                         }
                     }
-                    let allowed = if sh.served.load(Ordering::SeqCst) {
-                        sh.host.lock().unwrap().learn(sh.relearn);
-                        sh.share()
-                    } else {
-                        // Alles abgelehnt, etwa weil andere Downloads die Plaetze belegen. Das
-                        // sagt nichts ueber das Limit, eine Verbindung versucht es weiter.
-                        1
-                    };
-                    if active.leave(allowed) {
+                    let firm = throttle_streak >= FIRM_THROTTLES;
+                    let allowed = sh.host.lock().unwrap().refuse(sh.member, firm, sh.relearn);
+                    if hand.leave(allowed) {
                         return Ok(()); // diese Verbindung gibt auf, die anderen uebernehmen
                     }
                 }
@@ -875,7 +842,7 @@ fn write_all_at(f: &File, buf: &[u8], off: u64) -> std::io::Result<()> {
 
 /// Laedt einen Auftrag. Bei Fehlern wird der bereits empfangene Puffer noch geschrieben,
 /// damit kein Fortschritt verloren geht.
-async fn fetch(sh: &Arc<Shared>, job: Job) -> Result<()> {
+async fn fetch(sh: &Arc<Shared>, job: Job, hand: &Hand) -> Result<()> {
     let (resp, _slot) = loop {
         let mut rq = sh
             .client
@@ -955,7 +922,7 @@ async fn fetch(sh: &Arc<Shared>, job: Job) -> Result<()> {
             // Ein anderer Download braucht den Platz: Das Stueck bleibt liegen, wer frei ist,
             // laedt es weiter
             let allowed = sh.share();
-            if sh.accepted.load(Ordering::SeqCst) > allowed && sh.active.load(Ordering::SeqCst) > allowed {
+            if sh.accepted.load(Ordering::SeqCst) > allowed && hand.too_many(allowed) {
                 break Ok(());
             }
         }
@@ -977,7 +944,7 @@ async fn fetch(sh: &Arc<Shared>, job: Job) -> Result<()> {
 
 /// Server ohne Range-Support (oder unbekannte Groesse): eine Verbindung, bei Fehler von vorn.
 async fn run_single(sh: Arc<Shared>) -> Result<()> {
-    let _g = ActiveGuard::new(&sh);
+    let _g = Hand::new(&sh.crew);
     let mut fails = 0u32;
     let mut short = None;
     loop {

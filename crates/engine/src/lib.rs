@@ -3,6 +3,7 @@
 //! Ablauf: [`Engine::probe`] fragt den Server ab, [`Engine::start`] laedt mit
 //! dynamischer Segmentierung, [`Download::checkpoint`] liefert den Stand fuers Fortsetzen.
 
+mod crew;
 pub mod disk;
 pub mod download;
 pub mod error;
