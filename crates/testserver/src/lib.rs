@@ -48,6 +48,8 @@ pub struct Config {
     pub ranges: bool,
     /// Drosselung pro Verbindung in Bytes/s.
     pub throttle_bps: Option<u64>,
+    /// So lange braucht jede Antwort bis zu ihrem Anfang
+    pub latency: Duration,
     /// Mehr gleichzeitige Verbindungen werden mit 503 abgelehnt.
     pub max_conns: Option<usize>,
     /// Dasselbe pro Adresse samt Query (`/file?a`, `/file?b`): Server, die pro Datei begrenzen
@@ -95,6 +97,7 @@ impl Config {
             size,
             ranges: true,
             throttle_bps: None,
+            latency: Duration::ZERO,
             max_conns: None,
             max_per_file: None,
             release_delay: None,
@@ -362,6 +365,9 @@ fn busy(code: u16, cfg: &Config) -> Response<Body> {
 async fn serve_file(State(s): State<Arc<Inner>>, uri: Uri, RawQuery(link): RawQuery, headers: HeaderMap) -> Response<Body> {
     let cfg = s.cfg.lock().unwrap().clone();
     let n = s.stats.requests.fetch_add(1, Ordering::SeqCst);
+    if !cfg.latency.is_zero() {
+        tokio::time::sleep(cfg.latency).await;
+    }
     if let Some(c) = &cfg.require_cookie
         && headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) != Some(c.as_str())
     {

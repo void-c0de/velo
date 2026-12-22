@@ -389,6 +389,13 @@ impl Manager {
             // Keine Antwort, solange Velo den Server selbst belegt oder der Hoster eine Frist
             // nennt: Dann zaehlt nur der Name, und der Start prueft, ob es dieselbe Datei ist.
             Err(e) if e.crowded().is_some() || matches!(e, Error::HosterWait(_)) => {
+                {
+                    // Ohne Namen vom Browser und ohne Groesse faellt auch beim Start kein Irrtum auf.
+                    // Und ein noch ungeprueftes Angeklicktes gaebe es danach nirgends mehr.
+                    let r = self.inner.refresh.lock().unwrap();
+                    let taken = |row: &DownloadRow| row.state == State::Queued && row.url != url && r.is_unsure(row.id);
+                    rows.retain(|row| (name.is_some() || row.info.size.is_some()) && !taken(row));
+                }
                 let known = name.map(Into::into).or_else(|| velo_engine::filename::from_url(url));
                 let Some(row) = known.and_then(|n| pick(&rows, &[&n], None)) else { return Err(e) };
                 return self.adopt(row, url, headers, name, true, Some(&e)).await.map(Some);

@@ -1,9 +1,10 @@
 //! Belegte Server: Wer wartet, haelt weder andere Server noch gesunde Dateien auf.
 
 use super::*;
-use velo_testserver::{Config, Page, TestServer, spawn, spawn_pages};
+use velo_testserver::{Config, Fault, Page, TestServer, spawn, spawn_pages};
 
 const KB: u64 = 1024;
+const MB: u64 = 1024 * KB;
 
 fn open(dir: &Path) -> Manager {
     let s = Settings { max_parallel: 4, connections: 1, auto_parallel: false, ..Settings::new(dir.join("dl")) };
@@ -136,5 +137,60 @@ async fn voller_server_hinter_weiterleitungen_wird_auch_geschont() {
     let asked = requests(&srv) - before;
     println!("{asked} Anfragen");
     assert!((1..=12).contains(&asked), "{asked} Anfragen");
+    m.pause_all().await.unwrap();
+}
+
+/// Zwei Dateien lehnt der Server immer ab, sonst hat er Platz genug. Kleine gesunde Dateien von
+/// dort laden bald wieder mehrere zugleich, erst recht, wenn die kaputten entfernt sind.
+#[tokio::test(flavor = "multi_thread")]
+async fn kaputte_dateien_bremsen_viele_kleine_nicht_auf_dauer() {
+    let latency = Duration::from_millis(200);
+    let srv = spawn(Config { latency, throttle_bps: Some(MB), ..Config::new(192 * KB) }).await;
+    let broken = spawn(Config { latency, faults: vec![Fault::Status(503)], ..Config::new(KB) }).await;
+    let good = |from: usize, n: usize| (from..from + n).map(|n| srv.url(&format!("/file?{n}"))).collect::<Vec<_>>();
+    let mut times = Vec::new();
+    for with_broken in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let m = open(dir.path());
+        let first = waiting(&m, good(0, 2)).await;
+        let bad = if with_broken { waiting(&m, ["a", "b"].map(|n| broken.url(&format!("/file?{n}")))).await } else { vec![] };
+        let rest = waiting(&m, good(2, 78)).await;
+        let task = m.spawn_loop(|_| {});
+        let done = |ids: &[i64]| ids.iter().all(|id| state(&m, *id) == State::Done);
+        times.push(until("alle gesunden fertig", 200, || done(&first) && done(&rest)).await);
+        for id in bad {
+            assert_eq!(state(&m, id), State::Queued);
+            m.remove(id, true).await.unwrap();
+        }
+        let more = waiting(&m, good(80, 60)).await;
+        times.push(until("alle weiteren fertig", 200, || done(&more)).await);
+        task.abort();
+    }
+    println!("ohne kaputte {:?}, mit {:?}", &times[..2], &times[2..]);
+    assert!(times[2] < times[0] * 2 + Duration::from_secs(12), "{times:?}");
+    assert!(times[3] < times[1] * 2, "{times:?}");
+}
+
+/// Dieselbe Adresse leitet auf einen vollen und auf einen freien Server weiter: Was zum freien
+/// fuehrt, wartet nicht auf den vollen.
+#[tokio::test(flavor = "multi_thread")]
+async fn gemeinsame_adresse_haelt_den_freien_server_nicht_auf() {
+    let full = Config { max_conns: Some(1), throttle_bps: Some(256 * KB), ..Config::new(3072 * KB) };
+    let (srv, free) = (spawn(full).await, spawn(Config::new(64 * KB)).await);
+    let to = |n: usize| match n {
+        0..10 => srv.url(&format!("/file?{n}")).replace("127.0.0.1", "localhost"),
+        _ => free.url(&format!("/file?{n}")).replace("127.0.0.1", "localhost."),
+    };
+    let pages = (0..20).map(|n| Page::html(&format!("/n{n}"), "").status(302).header("location", &to(n))).collect();
+    let links = spawn_pages(pages).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    let ids = waiting(&m, (0..20).map(|n| links.url(&format!("/n{n}")))).await;
+    let task = m.spawn_loop(|_| {});
+    let first = until("der freie Server liefert", 200, || ids[10..].iter().any(|id| started(&m, *id))).await;
+    let all = first + until("alle vom freien fertig", 200, || ids[10..].iter().all(|id| state(&m, *id) == State::Done)).await;
+    println!("erster {first:?}, alle {all:?}");
+    assert!(first < Duration::from_secs(20) && all < Duration::from_secs(45), "erster {first:?}, alle {all:?}");
+    task.abort();
     m.pause_all().await.unwrap();
 }

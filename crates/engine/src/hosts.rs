@@ -72,6 +72,8 @@ pub(crate) struct Host {
     freed_at: Option<Instant>,
     /// Zuletzt liess der Server da eine Anfrage durch
     pub answered_at: Option<Instant>,
+    /// Zuletzt lehnte er da eine Anfrage ab, waehrend Velo hier selbst lud
+    pub refused_at: Option<Instant>,
     /// So viele Downloads sind hier schon zu Ende
     pub left: u64,
     before: Option<Before>,
@@ -125,11 +127,6 @@ impl Host {
     /// Wartet einer davon noch auf die erste Antwort?
     pub fn is_connecting(&self) -> bool {
         self.downloads.iter().any(|d| !d.guest && !d.served)
-    }
-
-    /// Downloads, die der Server schon bedient hat
-    pub fn serving(&self) -> usize {
-        self.downloads.iter().filter(|d| !d.guest && d.served).count()
     }
 
     /// Verbindungen aller Downloads, die der Server gerade angenommen hat

@@ -18,8 +18,6 @@ pub struct Crowd {
     pub host: String,
     /// Stand von [`Engine::left`](crate::Engine::left) dabei. Ist er spaeter hoeher, wurde ein Platz frei.
     pub left: u64,
-    /// So viele eigene Downloads bediente er dabei, mindestens einen
-    pub others: usize,
 }
 
 impl std::fmt::Display for Refusal {
