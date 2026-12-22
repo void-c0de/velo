@@ -584,6 +584,7 @@ impl Manager {
         };
         let away = relocate::interrupted(&store)?;
         let carried = store.list()?.iter().filter(|r| r.state == State::Queued).map(|r| r.id).collect();
+        let refresh = refresh::Refresh::new(carried, &store)?;
         let m = Self {
             inner: Arc::new(Inner {
                 engine: Engine::new(EngineConfig::default())?,
@@ -610,7 +611,7 @@ impl Manager {
                 offered: Default::default(),
                 anew: Default::default(),
                 crowd: Default::default(),
-                refresh: Mutex::new(refresh::Refresh::new(carried)),
+                refresh: Mutex::new(refresh),
                 free: Mutex::new(Arc::new(velo_engine::disk::free_space)),
                 no_space: Default::default(),
                 moves: Default::default(),
@@ -1748,6 +1749,7 @@ impl Manager {
             self.inner.retries.lock().unwrap().remove(&row.id);
             self.inner.no_space.lock().unwrap().remove(&row.id);
             self.inner.refresh.lock().unwrap().forget(|id| id == row.id);
+            refresh::forget_unsure(&st, row.id)?;
             if row.state == State::Done || target.is_some() {
                 st.reset(row.id)?;
             } else {
@@ -2173,8 +2175,8 @@ impl Manager {
             if started && !same && self.inner.refresh.lock().unwrap().is_strict(row.id) {
                 return Err(Error::NotSame);
             }
-            self.inner.refresh.lock().unwrap().checked(row.id);
         }
+        self.link_fits(row.id)?;
         let current = |starting: &HashMap<i64, (u64, _)>| starting.get(&row.id).is_some_and(|(n, _)| *n == serial);
         // Ab hier ohne Warten, damit kein Abbruch dazwischenkommt, aber auch ohne Sperre: Ein
         // traeges Laufwerk darf die anderen nicht aufhalten. Pause und Entfernen warten auf `busy`.
@@ -2506,6 +2508,7 @@ fn drop_row(st: &Store, row: DownloadRow, delete: impl Fn(bool) -> bool) -> Resu
         tidy::note(st, &row.path, if delete { Rest::Part } else { Rest::Name })?;
     }
     relocate::forget(st, row.id)?;
+    refresh::forget_unsure(st, row.id)?;
     st.delete(row.id)?;
     Ok(Gone { path: row.path, finished, delete, started: row.done_bytes > 0 })
 }

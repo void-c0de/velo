@@ -488,3 +488,58 @@ async fn beim_warten_auf_den_server_abgelaufener_link_wird_noch_einmal_geholt() 
     }
     assert!(geholt > 1, "schon der erste zaehlte");
 }
+
+/// Ungeprueft uebernommen, dann Neustart: Die Pruefung holt Velo trotzdem nach.
+#[tokio::test(flavor = "multi_thread")]
+async fn ungepruefter_link_bleibt_auch_nach_neustart_ungeprueft() {
+    for falsch in [neue_fassung(), Config::new(SIZE + 1)] {
+        let (srv, dir, m, it) = abgelaufen(vom_browser).await;
+        srv.set(abgelehnt(Some("3600")));
+        m.refresh_from(it.id, &srv.url("/file?link=2"), &[("Cookie".into(), "a=1".into())]).await.unwrap();
+        drop(m);
+        srv.set(Config { link_bytes: None, ..falsch });
+        let m = open(dir.path());
+        m.resume(it.id).await.unwrap();
+        let row = ende(&m, it.id).await;
+        assert_eq!((row.state, row.done, &row.url), (State::Failed, it.done, &it.url), "{row:?}");
+    }
+    // Auch ohne Geladenes
+    let srv = spawn(Config::new(MB)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    let it = m.add(&srv.url("/file?link=1"), AddOptions::default()).await.unwrap();
+    vom_browser(&m, it.id);
+    srv.set(abgelehnt(None));
+    m.refresh_from(it.id, &srv.url("/file?link=2"), &[]).await.unwrap();
+    drop(m);
+    srv.set(Config::new(MB + 1));
+    let m = open(dir.path());
+    m.resume(it.id).await.unwrap();
+    let row = ende(&m, it.id).await;
+    assert_eq!((row.state, &row.url), (State::Failed, &it.url), "{row:?}");
+
+    // Der richtige Link hinterlaesst keinen Vermerk, und ein entfernter Eintrag auch nicht
+    let vermerke = || {
+        let st = velo_store::Store::open(&dir.path().join("velo.db")).unwrap();
+        st.kv_prefix("frisch:").unwrap().len()
+    };
+    for entfernen in [false, true] {
+        srv.set(abgelehnt(None));
+        m.refresh_from(it.id, &srv.url("/file?link=3"), &[]).await.unwrap();
+        m.pause(it.id).await.unwrap();
+        m.refresh_from(it.id, &srv.url("/file?link=4"), &[]).await.unwrap();
+        assert_eq!(vermerke(), 1);
+        srv.set(Config::new(MB));
+        if entfernen {
+            m.remove(it.id, true).await.unwrap();
+        } else {
+            m.resume(it.id).await.unwrap();
+            assert_eq!(ende(&m, it.id).await.state, State::Done);
+        }
+        assert_eq!(vermerke(), 0, "{entfernen}");
+        if !entfernen {
+            srv.set(abgelehnt(None));
+            m.redownload_items(&[it.id]).await.unwrap();
+        }
+    }
+}

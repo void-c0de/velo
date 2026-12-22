@@ -8,8 +8,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use serde::{Deserialize, Serialize};
 use velo_engine::Download;
-use velo_store::{DownloadRow, State};
+use velo_store::{DownloadRow, State, Store};
 
 use crate::later::End;
 use crate::{Error, Item, Located, Manager, Result, has_data, swapped, unix_seconds};
@@ -34,8 +35,24 @@ struct Tries {
     unused: u32,
 }
 
-/// Adresse und Kopfzeilen
-type Source = (String, Vec<(String, String)>);
+/// Quelle vor einem noch ungeprueften Link. Steht auch in der Datenbank, sonst waere nach einem
+/// Neustart weder bekannt, dass die Pruefung fehlt, noch die alte Adresse.
+#[derive(Clone, Serialize, Deserialize)]
+struct Before {
+    url: String,
+    headers: Vec<(String, String)>,
+}
+
+const UNSURE: &str = "frisch:";
+
+fn unsure_key(id: i64) -> String {
+    format!("{UNSURE}{id}")
+}
+
+/// Die Pruefung eruebrigt sich: Eintrag entfernt oder „Neu laden“.
+pub(crate) fn forget_unsure(st: &Store, id: i64) -> velo_store::Result<()> {
+    st.delete_kv(&unsure_key(id))
+}
 
 pub(crate) struct Refresh {
     tries: HashMap<i64, Tries>,
@@ -45,7 +62,7 @@ pub(crate) struct Refresh {
     waiting: HashSet<i64>,
     /// Frischer Link, den der Server noch nicht pruefen liess. Dazu die Quelle davor, falls er
     /// doch nicht passt.
-    unsure: HashMap<i64, Source>,
+    unsure: HashMap<i64, Before>,
     /// Aus der letzten Sitzung von selbst weitergelaufen. Dafuer geht kein Tab auf.
     carried: HashSet<i64>,
     /// Brauchen den Browser: Nummer, und ob das bis zur Nachfrage warten soll
@@ -53,8 +70,12 @@ pub(crate) struct Refresh {
 }
 
 impl Refresh {
-    pub fn new(carried: HashSet<i64>) -> Self {
-        Self { tries: HashMap::new(), strict: HashSet::new(), waiting: HashSet::new(), unsure: HashMap::new(), carried, stale: Vec::new() }
+    pub fn new(carried: HashSet<i64>, st: &Store) -> Result<Self> {
+        let notes = st.kv_prefix(UNSURE)?.into_iter();
+        let unsure: HashMap<i64, Before> =
+            notes.filter_map(|(k, v)| Some((k[UNSURE.len()..].parse().ok()?, serde_json::from_str(&v).ok()?))).collect();
+        let strict = unsure.keys().copied().collect();
+        Ok(Self { tries: HashMap::new(), strict, waiting: HashSet::new(), unsure, carried, stale: Vec::new() })
     }
 
     pub fn is_strict(&self, id: i64) -> bool {
@@ -63,11 +84,6 @@ impl Refresh {
 
     pub fn is_unsure(&self, id: i64) -> bool {
         self.unsure.contains_key(&id)
-    }
-
-    /// Der Link gehoert zum Eintrag.
-    pub fn checked(&mut self, id: i64) {
-        self.unsure.remove(&id);
     }
 
     /// Der Start wartet weiter: Laeuft der Link solange ab, war das noch kein Versuch.
@@ -253,12 +269,24 @@ impl Manager {
         Ok(found)
     }
 
+    /// Der Link gehoert zum Eintrag.
+    pub(crate) fn link_fits(&self, id: i64) -> Result<()> {
+        if self.inner.refresh.lock().unwrap().is_unsure(id) {
+            forget_unsure(&self.inner.store.lock().unwrap(), id)?;
+            self.inner.refresh.lock().unwrap().unsure.remove(&id);
+        }
+        Ok(())
+    }
+
     /// Der ungeprueft uebernommene Link passt nicht: Es gilt wieder die Quelle davor.
     pub(crate) fn take_back(&self, id: i64) {
         let st = self.inner.store.lock().unwrap();
         let before = self.inner.refresh.lock().unwrap().unsure.remove(&id);
-        if let Some((url, headers)) = before {
-            let _ = st.set_source(id, &url, &headers);
+        if let Some(b) = before {
+            let _ = st.batch(|st| {
+                st.set_source(id, &b.url, &b.headers)?;
+                forget_unsure(st, id)
+            });
         }
     }
 
@@ -340,8 +368,17 @@ impl Manager {
                 return Ok(Item::from(&now));
             }
             let go = clicked || now.state != State::Paused || needs_link(&now);
+            // Wartet schon ein ungeprueftes, gilt weiter die Quelle davor
+            let before = busy.is_some().then(|| {
+                let known = self.inner.refresh.lock().unwrap().unsure.get(&row.id).cloned();
+                known.unwrap_or(Before { url: now.url, headers: now.headers })
+            });
             st.batch(|st| {
                 st.set_source(row.id, url, headers)?;
+                match &before {
+                    Some(b) => st.set_kv(&unsure_key(row.id), &serde_json::to_string(b)?)?,
+                    None => forget_unsure(st, row.id)?,
+                }
                 if go { st.set_state(row.id, State::Queued, None) } else { Ok(()) }
             })?;
             self.inner.retries.lock().unwrap().remove(&row.id);
@@ -356,10 +393,9 @@ impl Manager {
             let mut r = self.inner.refresh.lock().unwrap();
             r.carried.remove(&row.id);
             r.strict.insert(row.id);
-            if busy.is_some() {
-                r.unsure.entry(row.id).or_insert((now.url, now.headers));
-            } else {
-                r.checked(row.id);
+            match before {
+                Some(b) => drop(r.unsure.insert(row.id, b)),
+                None => drop(r.unsure.remove(&row.id)),
             }
             // Nach einem Neustart unbekannt: Dieser Link zaehlt als erster Versuch
             r.tries.entry(row.id).or_insert(Tries { count: 1, done: now.done_bytes, unused: 0 });
@@ -468,7 +504,7 @@ mod tests {
 
     #[test]
     fn nur_solange_jeder_link_etwas_bringt() {
-        let mut r = Refresh::new(HashSet::new());
+        let mut r = Refresh::new(HashSet::new(), &Store::open_in_memory().unwrap()).unwrap();
         assert!(r.again(1, 0, true) && !r.again(1, 0, true));
         assert!(r.again(1, 5, true) && !r.again(1, 5, true) && !r.again(1, 4, true));
         assert!(r.again(2, 5, false) && !r.again(2, 9, false), "ohne Fortsetzen nur einmal");
