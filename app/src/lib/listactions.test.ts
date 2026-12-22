@@ -1,3 +1,4 @@
+import { CORE_EN } from "./core.en";
 import { describe, expect, it } from "vitest";
 import { archiveKey, archiveParts, archivePick, archiveToOffer, canStartNow, clearText, neighbor, survivor, tally } from "./listactions";
 import type { DlState } from "./types";
@@ -10,6 +11,11 @@ describe("tally", () => {
     expect(tally(list)).toEqual({ total: 6, pausable: 2, resumable: 2, done: 2, unfinished: 4 });
   });
   it("leere Liste", () => {
+    // Wartet auf einen frischen Link: anhalten geht, und fortsetzen auch
+    const waits = "Der Link ist abgelaufen. Velo wartet auf einen frischen aus dem Browser.";
+    expect(Object.keys(CORE_EN)).toContain(waits);
+    expect(tally([{ state: "paused", error: waits }])).toEqual({ total: 1, pausable: 1, resumable: 1, done: 0, unfinished: 1 });
+    expect(tally([{ state: "paused", error: "Etwas anderes" }]).pausable).toBe(0);
     expect(tally([])).toEqual({ total: 0, pausable: 0, resumable: 0, done: 0, unfinished: 0 });
   });
 });

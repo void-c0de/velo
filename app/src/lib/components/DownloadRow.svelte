@@ -4,7 +4,7 @@
   import { dl } from "$lib/downloads.svelte";
   import { bytes, eta, kindOf, percent } from "$lib/format";
   import { freshClick } from "$lib/focus";
-  import { canStartNow } from "$lib/listactions";
+  import { canStartNow, pausable } from "$lib/listactions";
   import { finishedText, waitingText } from "$lib/listview";
   import type { Item } from "$lib/types";
   import Icon from "./Icon.svelte";
@@ -69,6 +69,9 @@
       {/if}
       <button class="icon-btn" title={tr("Pausieren")} aria-label={tr("Pausieren")} disabled={locked} onclick={(e) => (e.stopPropagation(), dl.pause(item.id))}><Icon name="pause" /></button>
     {:else if item.state === "paused"}
+      {#if pausable(item)}
+        <button class="icon-btn" title={tr("Pausieren")} aria-label={tr("Pausieren")} disabled={locked} onclick={(e) => (e.stopPropagation(), dl.pause(item.id))}><Icon name="pause" /></button>
+      {/if}
       <button class="icon-btn" title={tr("Fortsetzen")} aria-label={tr("Fortsetzen")} disabled={locked} onclick={(e) => (e.stopPropagation(), dl.resume(item.id))}><Icon name="play" /></button>
     {:else if item.state === "failed"}
       <button class="icon-btn" title={tr("Erneut versuchen")} aria-label={tr("Erneut versuchen")} disabled={locked} onclick={(e) => (e.stopPropagation(), dl.resume(item.id))}><Icon name="retry" /></button>

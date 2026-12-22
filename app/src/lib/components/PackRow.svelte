@@ -5,7 +5,7 @@
   import { dl } from "$lib/downloads.svelte";
   import { freshClick } from "$lib/focus";
   import { waitingText } from "$lib/listview";
-  import { firstWaiting, packBytes, packCounts, packSpeed, packState, packText, type Pack } from "$lib/packs";
+  import { firstWaiting, needLink, packBytes, packCounts, packSpeed, packState, packText, type Pack } from "$lib/packs";
   import Icon from "./Icon.svelte";
   import RowShell from "./RowShell.svelte";
 
@@ -20,7 +20,15 @@
   const spd = $derived(packSpeed(parts, dl.live));
   const mark = $derived(dl.markState(pack.id));
   const locked = $derived(dl.bulk !== null);
-  const errors = $derived([...new Set(parts.flatMap((i) => (i.state === "failed" && i.error ? [explain(i.error)] : [])))]);
+  const expired = $derived(needLink(parts));
+  const hints = $derived([...new Set(expired.map((i) => explain(i.error)))]);
+  const errors = $derived([...new Set(parts.flatMap((i) => (i.state === "failed" && i.error ? [explain(i.error)] : []))), ...hints]);
+  const note = $derived(
+    [
+      counts.failed && trn(counts.failed, "Fehler bei {n} Teil", "Fehler bei {n} Teilen"),
+      expired.length && trn(expired.length, "{n} Teil braucht einen neuen Link", "{n} Teile brauchen einen neuen Link"),
+    ].filter(Boolean).join(" · "),
+  );
   // Solange etwas lädt, verdeckt ein Teil, der gerade erst startet, nicht den Fortschritt
   const reaction = $derived(
     parts.filter((i) => now !== "running" || i.state === "running").map((i) => dl.reaction(i.id)).find((text) => text) ?? null,
@@ -29,7 +37,7 @@
     const next = now === "queued" ? firstWaiting(parts, dl.places) : null;
     return next ? waitingText(next, { place: dl.places.get(next.id), blocked: dl.net.blocked ? dl.net.interface : null, now: dl.clock }) : "";
   });
-  const sub = $derived(reaction ?? packText(now, counts, size, { total: pack.total, speed: spd, waiting, finished: parts.map((i) => i.finished_at), clock: dl.clock }));
+  const sub = $derived(reaction ?? packText(now, counts, size, { total: pack.total, speed: spd, waiting, hint: hints[0], finished: parts.map((i) => i.finished_at), clock: dl.clock }));
 </script>
 
 <RowShell
@@ -41,7 +49,7 @@
   pct={size.pct}
   {spd}
   {sub}
-  note={counts.failed ? trn(counts.failed, "Fehler bei {n} Teil", "Fehler bei {n} Teilen") : undefined}
+  note={note || undefined}
   noteTitle={errors.join("\n") || undefined}
   missing={now === "done" && counts.missing > 0}
   {mark}

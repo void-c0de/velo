@@ -5,7 +5,7 @@ import type { Item } from "./types";
 
 export interface Tally {
   total: number;
-  /** laufend oder wartend */
+  /** laufend oder wartend, auch auf einen frischen Link */
   pausable: number;
   /** pausiert oder fehlgeschlagen */
   resumable: number;
@@ -13,12 +13,21 @@ export interface Tally {
   unfinished: number;
 }
 
-export function tally(items: Pick<Item, "state">[]): Tally {
+type Stand = Pick<Item, "state"> & { error?: string | null };
+
+/** Meldung aus dem Kern: Der Browser holt gerade einen frischen Link, danach geht es von selbst weiter. */
+const WAITS_FOR_LINK = "Der Link ist abgelaufen. Velo wartet auf einen frischen aus dem Browser.";
+
+export const pausable = (i: Stand): boolean =>
+  i.state === "running" || i.state === "queued" || (i.state === "paused" && i.error === WAITS_FOR_LINK);
+export const resumable = (i: Stand): boolean => i.state === "paused" || i.state === "failed";
+
+export function tally(items: Stand[]): Tally {
   const t: Tally = { total: items.length, pausable: 0, resumable: 0, done: 0, unfinished: 0 };
-  for (const { state } of items) {
-    if (state === "done") t.done++;
-    else if (state === "running" || state === "queued") t.pausable++;
-    else t.resumable++;
+  for (const i of items) {
+    if (i.state === "done") t.done++;
+    if (pausable(i)) t.pausable++;
+    if (resumable(i)) t.resumable++;
   }
   t.unfinished = t.total - t.done;
   return t;
