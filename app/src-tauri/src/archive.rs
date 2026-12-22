@@ -435,7 +435,7 @@ pub fn test(binary: &Path, archive: &Path, password: Option<&str>, watch: Watch)
 
 /// Welches der Passwoerter passt? `None`: Es ist keines noetig.
 /// Geprueft wird nur die geschuetzte Datei, die am schnellsten geht, nicht das ganze Archiv.
-#[cfg_attr(not(test), expect(dead_code, reason = "Die Warteschlange folgt."))]
+#[cfg_attr(not(test), expect(dead_code))] // Die Warteschlange folgt
 pub fn unlock(binary: &Path, archive: &Path, passwords: &[String], watch: Watch) -> Result<Option<String>, String> {
     let watch = Watch { progress: &|_| {}, ..watch };
     let format = format_of(archive, None)?;

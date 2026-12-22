@@ -95,13 +95,13 @@ async fn with_vault<T: Send + 'static>(f: impl FnOnce(&Windows) -> Res<T> + Send
 }
 
 /// Alle gemerkten Passwoerter, zuletzt benutzte zuerst. Blockiert, nur fuer den Hintergrund.
-#[expect(dead_code, reason = "Die Warteschlange folgt.")]
+#[expect(dead_code)] // Die Warteschlange folgt
 pub fn known() -> Res<Vec<String>> {
     in_vault(load)
 }
 
 /// Merkt das Passwort oder bringt es nach oben. Blockiert, nur fuer den Hintergrund.
-#[expect(dead_code, reason = "Die Warteschlange folgt.")]
+#[expect(dead_code)] // Die Warteschlange folgt
 pub fn keep(password: &str) -> Res<()> {
     in_vault(|v| remember(v, password))
 }
