@@ -156,12 +156,23 @@ pub struct Item {
 
 /// Was beim Entfernen mit fertigen Dateien geschieht. Angefangenes geht immer mit: Ohne
 /// Eintrag kann es niemand mehr fortsetzen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FileMode {
+    #[default]
     Keep,
     Trash,
     Delete,
+}
+
+/// Was mit fertig geladenen Archiven geschieht.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Unpack {
+    #[default]
+    Ask,
+    Auto,
+    Never,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -281,6 +292,12 @@ pub struct Settings {
     /// Windows-Benachrichtigung, wenn alles fertig ist oder etwas fehlschlaegt.
     #[serde(default = "yes")]
     pub notify: bool,
+    /// Fertige Archive entpacken: fragen, von selbst oder nie.
+    #[serde(default)]
+    pub unpack: Unpack,
+    /// Was nach fehlerfreiem Entpacken mit den Archivteilen geschieht.
+    #[serde(default)]
+    pub after_unpack: FileMode,
 }
 
 fn auto_language() -> String {
@@ -297,7 +314,7 @@ fn default_effect() -> String {
 
 impl Settings {
     pub fn new(download_dir: PathBuf) -> Self {
-        Self { download_dir, max_parallel: 4, connections: 8, interface: None, window_effect: default_effect(), autostart: false, auto_parallel: true, language: auto_language(), limit_bps: 0, keep_awake: true, notify: true }
+        Self { download_dir, max_parallel: 4, connections: 8, interface: None, window_effect: default_effect(), autostart: false, auto_parallel: true, language: auto_language(), limit_bps: 0, keep_awake: true, notify: true, unpack: Unpack::Ask, after_unpack: FileMode::Keep }
     }
 }
 
@@ -2730,6 +2747,30 @@ mod tests {
         let mut v = serde_json::to_value(Settings::new("C:/dl".into())).unwrap();
         v.as_object_mut().unwrap().remove("language");
         assert_eq!(serde_json::from_value::<Settings>(v).unwrap().language, "auto");
+    }
+
+    #[test]
+    fn alte_einstellungen_fragen_vor_dem_entpacken_und_lassen_teile_liegen() {
+        let mut v = serde_json::to_value(Settings::new("C:/dl".into())).unwrap();
+        for key in ["unpack", "after_unpack"] {
+            v.as_object_mut().unwrap().remove(key);
+        }
+        let old = serde_json::from_value::<Settings>(v).unwrap();
+        assert_eq!(old, Settings::new("C:/dl".into()), "wie bei einer neuen Installation");
+        let v = serde_json::to_value(old).unwrap();
+        assert_eq!((&v["unpack"], &v["after_unpack"]), (&"ask".into(), &"keep".into()));
+    }
+
+    #[test]
+    fn einstellungen_zum_entpacken_ueberleben_das_speichern() {
+        for (unpack, after) in [("auto", "trash"), ("never", "delete")] {
+            let mut v = serde_json::to_value(Settings::new("C:/dl".into())).unwrap();
+            v["unpack"] = unpack.into();
+            v["after_unpack"] = after.into();
+            let s = serde_json::from_value::<Settings>(v).unwrap();
+            let v = serde_json::to_value(s).unwrap();
+            assert_eq!((&v["unpack"], &v["after_unpack"]), (&unpack.into(), &after.into()));
+        }
     }
 
     #[test]

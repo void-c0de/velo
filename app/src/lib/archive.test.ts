@@ -1,9 +1,48 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { hasNew, lookedAt, NO_FINDINGS, partStates, problemText, reloadPlan, tested } from "./archive";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { byUrgency, handOver, hasNew, jobText, lookedAt, NO_FINDINGS, partStates, passwordReason, problemText, reloadPlan, tested } from "./archive";
 import { i18n } from "./i18n.svelte";
-import type { ArchiveTest, Item, PartProblem } from "./types";
+import type { ArchiveJob, ArchiveTest, Item, PartProblem } from "./types";
 
 const part = (id: number | null, kind: PartProblem["kind"], detail: string | null = null): PartProblem => ({ id, name: `a.part${id}.rar`, kind, detail });
+
+describe("„Entpacken“ im Fenster", () => {
+  /** Klickt und liefert, ob das Fenster zugeht und was Velo bekam. */
+  async function click(problems: PartProblem[], clean: boolean, news = false, open = true) {
+    const look = vi.fn(async () => news);
+    const send = vi.fn(async (_force: boolean) => {});
+    const closed = await handOver({ problems, clean, look, open: () => open, send });
+    return { closed, looked: look.mock.calls.length, sent: send.mock.calls.map(([force]) => force) };
+  }
+
+  it("ohne Befund hält ein später fehlender Teil den Auftrag an", async () => {
+    expect(await click([], false)).toEqual({ closed: true, looked: 1, sent: [false] });
+  });
+
+  it("„Trotzdem entpacken“ und Geprüftes gehen trotz Problemen weiter", async () => {
+    expect(await click([part(1, "size")], false)).toEqual({ closed: true, looked: 1, sent: [true] });
+    expect(await click([], true)).toEqual({ closed: true, looked: 0, sent: [true] });
+  });
+
+  it("Neues zeigt das Fenster erst, geschickt wird nichts", async () => {
+    expect(await click([], false, true)).toEqual({ closed: false, looked: 1, sent: [] });
+    expect(await click([part(1, "size")], false, true)).toEqual({ closed: false, looked: 1, sent: [] });
+  });
+
+  it("ist inzwischen ein anderes Archiv dran, wird nichts geschickt", async () => {
+    expect(await click([], false, false, false)).toEqual({ closed: false, looked: 1, sent: [] });
+  });
+
+  it("lehnt Velo ab, kommt der Grund durch", async () => {
+    const send = async () => { throw "Der Zielordner existiert bereits: D:\\a"; };
+    await expect(handOver({ problems: [], clean: false, look: async () => false, open: () => true, send })).rejects.toMatch("Zielordner");
+  });
+
+  it("spricht nur von gemerkten Passwörtern, wenn es welche gibt", () => {
+    expect(passwordReason(null, 0)).toBe("Das Archiv ist mit einem Passwort geschützt.");
+    expect(passwordReason(null, 2)).toBe("Kein gemerktes Passwort passt.");
+    expect(passwordReason("Das Passwort ist falsch oder das Archiv ist beschädigt.", 0)).toBe("Das Passwort ist falsch oder das Archiv ist beschädigt.");
+  });
+});
 
 describe("Archivteile", () => {
   afterEach(() => void (i18n.lang = "de"));
@@ -58,5 +97,35 @@ describe("Archivteile", () => {
     expect(partStates(1, [row(1, "done"), row(2, "failed")])).not.toBe(before);
     expect(partStates(1, [row(1, "done"), row(2, "running"), row(3, "done")])).not.toBe(before);
     expect(partStates(9, [])).toBe("");
+  });
+});
+
+describe("Archive über der Liste", () => {
+  afterEach(() => void (i18n.lang = "de"));
+  const job = (status: ArchiveJob["status"], x: Partial<ArchiveJob> = {}): ArchiveJob => ({
+    key: 1, id: 1, name: "a.zip", status, percent: 0, error: null, folder: null, note: null, ...x,
+  });
+
+  it("was den Nutzer braucht, steht oben, sonst bleibt die Reihenfolge", () => {
+    const all = (["done", "waiting", "offered", "cleaning", "running", "problem", "password", "offered"] as const).map((s, key) => job(s, { key }));
+    expect(byUrgency(all).map((j) => j.status)).toEqual(["password", "problem", "running", "cleaning", "offered", "offered", "waiting", "done"]);
+    expect(byUrgency(all).filter((j) => j.status === "offered").map((j) => j.key)).toEqual([2, 7]);
+    expect(all[0].status).toBe("done");
+  });
+
+  it("jeder Zustand hat seinen Text", () => {
+    expect(jobText(job("offered"))).toBe("fertig geladen");
+    expect(jobText(job("waiting"))).toBe("wartet");
+    expect(jobText(job("running", { percent: 40 }))).toBe("Wird entpackt …");
+    expect(jobText(job("running"), true)).toBe("Wird abgebrochen …");
+    expect(jobText(job("cleaning"))).toBe("räumt auf …");
+    expect(jobText(job("password", { error: "Das Passwort ist falsch oder das Archiv ist beschädigt." }))).toBe("Passwort nötig");
+    expect(jobText(job("problem"))).toBe("Teile fehlen, laden noch oder sind beschädigt");
+    expect(jobText(job("problem", { error: "Die Archivdatei fehlt." }))).toBe("Die Archivdatei fehlt.");
+    expect(jobText(job("done"))).toBe("entpackt");
+    expect(jobText(job("done", { note: "2 Archivteile blieben liegen." }))).toBe("entpackt · 2 Archivteile blieben liegen.");
+    i18n.lang = "en";
+    expect(jobText(job("done", { note: "2 Archivteile blieben liegen." }))).toBe("extracted · 2 archive parts were left in place.");
+    expect(jobText(job("problem", { error: "Die Archivdatei fehlt." }))).toBe("The archive file is missing.");
   });
 });

@@ -4,6 +4,7 @@
   import ActionBar from "$lib/components/ActionBar.svelte";
   import ArchiveDialog from "$lib/components/ArchiveDialog.svelte";
   import ExtensionHint from "$lib/components/ExtensionHint.svelte";
+  import ArchiveJobs from "$lib/components/ArchiveJobs.svelte";
   import BrowserJobs from "$lib/components/BrowserJobs.svelte";
   import ContextMenu from "$lib/components/ContextMenu.svelte";
   import TitleBar from "$lib/TitleBar.svelte";
@@ -103,6 +104,7 @@
       <Toolbar bind:addInput bind:searchInput />
       <ExtensionHint />
       <BrowserJobs />
+      <ArchiveJobs />
       <FileJobs />
       <ActionBar />
       <DownloadList />

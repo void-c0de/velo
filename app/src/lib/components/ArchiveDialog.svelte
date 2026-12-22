@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { report } from "$lib/errors";
+  import { explain, report } from "$lib/errors";
   import { tr, trn } from "$lib/i18n.svelte";
   import { tick, untrack } from "svelte";
   import { Channel, invoke } from "@tauri-apps/api/core";
-  import { CANCELLED, hasNew, lookedAt, NO_FINDINGS, partStates, problemText, reloadable, tested } from "$lib/archive";
+  import { CANCELLED, handOver, hasNew, lookedAt, NO_FINDINGS, partStates, passwordReason, problemText, reloadable, tested } from "$lib/archive";
   import { dl } from "$lib/downloads.svelte";
   import { grabber } from "$lib/linkgrabber.svelte";
   import type { ArchiveTest, PartProblem } from "$lib/types";
@@ -12,8 +12,10 @@
   let dialog = $state<HTMLDialogElement>();
   let password = $state("");
   let error = $state("");
-  /** Was 7-Zip gerade macht */
-  let job = $state<"extract" | "test" | null>(null);
+  /** 7-Zip prüft gerade */
+  let testing = $state(false);
+  /** „Entpacken“ ist geklickt, Velo sieht noch nach den Teilen */
+  let sending = $state(false);
   let percent = $state(0);
   let stopping = $state(false);
   let found = $state.raw(NO_FINDINGS);
@@ -26,7 +28,14 @@
   let show = $state(false);
   const item = $derived(dl.archiveOffers[0]);
   const active = $derived(!!item && !grabber.open && !dl.settingsOpen);
-  const busy = $derived(job !== null);
+  const busy = $derived(testing || sending);
+  /** Warum die Warteschlange nicht weiterkam */
+  const reason = $derived.by(() => {
+    const entry = item && dl.items.find((i) => i.id === item.id);
+    const waits = entry && dl.archiveJob(entry);
+    if (waits?.status === "password") return passwordReason(waits.error, saved.length);
+    return waits?.status === "problem" && waits.error ? explain(waits.error) : "";
+  });
   const clean = $derived(!!result && !result.problems.length && !result.damaged.length && !result.doubt);
   const chosen = $derived(problems.filter((p) => reloadable(p) && !skipped.includes(p.name)));
 
@@ -51,6 +60,7 @@
       shown = id;
       shownStates = states;
       error = "";
+      reset();
       skipped = [];
       found = NO_FINDINGS;
       if (test) void check();
@@ -80,23 +90,23 @@
     }
   }
 
-  /** Startet 7-Zip. `null`: abgebrochen oder gescheitert, dann steht der Grund in `error`. */
-  async function run<T>(kind: "extract" | "test", id: number): Promise<T | null> {
+  /** Lässt 7-Zip prüfen. `null`: abgebrochen oder gescheitert, dann steht der Grund in `error`. */
+  async function runTest(id: number): Promise<ArchiveTest | null> {
     const onProgress = new Channel<number>();
     onProgress.onmessage = (p) => (percent = p);
     listOpen = false;
     percent = 0;
     stopping = false;
     error = "";
-    job = kind;
+    testing = true;
     void tick().then(() => dialog?.querySelector<HTMLElement>("#archive-cancel")?.focus());
     try {
-      return await invoke<T>(`${kind}_archive`, { id, password: password || null, onProgress });
+      return await invoke<ArchiveTest>("test_archive", { id, password: password || null, onProgress });
     } catch (e) {
       if (String(e) !== CANCELLED) error = report(e);
       return null;
     } finally {
-      job = null;
+      testing = false;
     }
   }
 
@@ -114,7 +124,7 @@
     if (busy || !item) return;
     const { id } = item;
     found = { ...found, result: null };
-    const done = await run<ArchiveTest>("test", id);
+    const done = await runTest(id);
     if (done) {
       found = tested(done);
       skipped = [];
@@ -163,7 +173,8 @@
     }
   }
 
-  function skip() {
+  /** Schließt nur das Fenster, die Zeile über der Liste bleibt. */
+  function close() {
     if (busy || !item) return;
     reset();
     dl.dismissArchive(item.id);
@@ -172,23 +183,22 @@
   async function extract(event: SubmitEvent) {
     event.preventDefault();
     if (busy || !item) return;
-    const { id, filename } = item;
-    const used = password;
-    // Gemerkte rutschen bei Erfolg nach oben
-    const keep = used !== "" && (remember || saved.includes(used));
-    // Seit dem Öffnen kann ein Teil verschwunden sein
-    if (!clean && (await lookAtParts(id))) return;
-    if (busy || item?.id !== id) return;
-    const done = await run<string>("extract", id);
-    if (done !== null) {
+    const { id } = item;
+    sending = true;
+    try {
+      const send = (force: boolean) => {
+        error = "";
+        return invoke("extract_archive", { id, password: password || null, remember, force });
+      };
+      if (!(await handOver({ problems, clean, look: () => lookAtParts(id), open: () => item?.id === id, send }))) return;
+      // Ab hier zeigt die Zeile über der Liste, wie es weitergeht
       reset();
       dl.dismissArchive(id);
-      dl.toast("success", tr("Entpackt: {name}", { name: filename }));
-      // Erst nach Erfolg merken, damit keine falschen Passwörter in der Liste landen
-      if (keep) await invoke("remember_archive_password", { password: used }).catch((e) => dl.toast("error", report(e)));
-      return;
+    } catch (e) {
+      error = report(e);
+    } finally {
+      sending = false;
     }
-    if (error) reset();
     await focusPassword();
   }
 </script>
@@ -200,7 +210,7 @@
     event.preventDefault();
     // Esc schließt zuerst nur die Liste
     if (listOpen) listOpen = false;
-    else skip();
+    else close();
   }}
 >
   {#if item}
@@ -208,6 +218,7 @@
       <form onsubmit={extract}>
         <h2 id="archive-title">{tr("Archiv entpacken?")}</h2>
         <p class="filename">{item.filename}</p>
+        {#if reason && !error && !result && !testing}<p class="reason" role="status">{reason}</p>{/if}
         <p>{tr("Velo legt die Dateien neben dem Archiv in einem eigenen Ordner ab.")}</p>
         <label for="archive-password">{tr("Passwort (optional)")}</label>
         <div class="field">
@@ -233,10 +244,10 @@
           <label class="keep"><input type="checkbox" bind:checked={remember} disabled={busy} /> {tr("Passwort merken")}</label>
         {/if}
         {#if error}<p class="error" role="alert">{error}</p>{/if}
-        {#if clean && result && !busy}
+        {#if clean && result && !testing}
           <p class="ok" role="status">{trn(result.files, "Archiv ist in Ordnung, {n} Datei geprüft.", "Archiv ist in Ordnung, {n} Dateien geprüft.")}</p>
         {/if}
-        {#if problems.length && !busy}
+        {#if problems.length && !testing}
           <section class="findings" aria-labelledby="archive-findings" role="status">
             <strong id="archive-findings">
               {result?.doubt
@@ -260,13 +271,13 @@
               <p class="hint">{tr("Fehlendes, das nicht in der Liste steht, musst du selbst hinzufügen.")}</p>
             {/if}
             {#if problems.some(reloadable)}
-              <button class="btn" class:primary={!result?.doubt} type="button" disabled={!chosen.length} onclick={reload}>
+              <button class="btn" class:primary={!result?.doubt} type="button" disabled={sending || !chosen.length} onclick={reload}>
                 <Icon name="retry" />{parts > 1 ? trn(chosen.length, "{n} Teil neu laden", "{n} Teile neu laden") : tr("Archiv neu laden")}
               </button>
             {/if}
           </section>
         {/if}
-        {#if result?.damaged.length && !busy}
+        {#if result?.damaged.length && !testing}
           <div class="findings" role="status">
             <strong>{tr("Beschädigte Dateien im Archiv:")}</strong>
             <ul class="parts">
@@ -275,8 +286,8 @@
             {#if result.damaged.length > 5}<p class="hint">{tr("und {n} weitere", { n: result.damaged.length - 5 })}</p>{/if}
           </div>
         {/if}
-        {#if busy}
-          {@const label = tr(stopping ? "Wird abgebrochen …" : job === "test" ? "Wird geprüft …" : "Wird entpackt …")}
+        {#if testing}
+          {@const label = tr(stopping ? "Wird abgebrochen …" : "Wird geprüft …")}
           <div class="run">
             <span class="num">{label} {percent} %</span>
             <div class="bar" role="progressbar" aria-label={label} aria-valuemin="0" aria-valuemax="100" aria-valuenow={percent}>
@@ -285,12 +296,12 @@
           </div>
         {/if}
         <footer>
-          {#if busy}
+          {#if testing}
             <button class="btn" id="archive-cancel" type="button" onclick={cancel}>{tr("Abbrechen")}</button>
           {:else}
-            <button class="btn" type="button" onclick={skip}>{tr("Überspringen")}</button>
-            <button class="btn" type="button" title={tr("Sucht beschädigte und fehlende Teile, ohne zu entpacken")} onclick={check}>{tr("Prüfen")}</button>
-            <button class="btn" class:primary={result?.doubt || !problems.some(reloadable)} type="submit">{tr(problems.length ? "Trotzdem entpacken" : "Entpacken")}</button>
+            <button class="btn" type="button" disabled={sending} onclick={close}>{tr("Schließen")}</button>
+            <button class="btn" type="button" title={tr("Sucht beschädigte und fehlende Teile, ohne zu entpacken")} disabled={sending} onclick={check}>{tr("Prüfen")}</button>
+            <button class="btn" class:primary={result?.doubt || !problems.some(reloadable)} disabled={sending} type="submit">{tr(problems.length ? "Trotzdem entpacken" : "Entpacken")}</button>
           {/if}
         </footer>
       </form>
@@ -362,6 +373,7 @@
     border-radius: var(--radius);
   }
   .error { color: var(--bad); overflow-wrap: anywhere; }
+  .reason { color: var(--warn); overflow-wrap: anywhere; }
   .ok { color: var(--ok); }
   .findings { display: grid; justify-items: start; gap: 8px; margin-top: 8px; font-size: 13px; }
   .findings strong { color: var(--warn); }

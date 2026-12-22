@@ -10,7 +10,7 @@
   import { grabber } from "$lib/linkgrabber.svelte";
   import { dropsProtection, InterfaceProbe, probeHint, savedStatus, SEARCHING } from "$lib/interfaces";
   import { gsap } from "$lib/motion";
-  import type { NetInterface, WindowEffect } from "$lib/types";
+  import type { NetInterface, Settings, WindowEffect } from "$lib/types";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import Icon from "./Icon.svelte";
   import ExtensionSettings from "./ExtensionSettings.svelte";
@@ -239,6 +239,31 @@
         </p>
       </section>
 
+      <section>
+        <h3>{tr("Archive")}</h3>
+        <label class="choice">
+          <span>{tr("Fertige Archive entpacken")}</span>
+          <select value={s.unpack} onchange={(e) => dl.saveSettings({ unpack: e.currentTarget.value as Settings["unpack"] })}>
+            <option value="ask">{tr("Fragen")}</option>
+            <option value="auto">{tr("Automatisch")}</option>
+            <option value="never">{tr("Nie")}</option>
+          </select>
+        </label>
+        <p class="hint small">{tr("Gemerkte Passwörter probiert Velo von selbst.")}</p>
+        <label class="choice">
+          <span>{tr("Archivteile nach dem Entpacken")}</span>
+          <select value={s.after_unpack} onchange={(e) => dl.saveSettings({ after_unpack: e.currentTarget.value as Settings["after_unpack"] })}>
+            <option value="keep">{tr("Liegen lassen")}</option>
+            <option value="trash">{tr("In den Papierkorb")}</option>
+            <option value="delete">{tr("Löschen")}</option>
+          </select>
+        </label>
+        <p class="hint small">
+          {tr("Nur nach fehlerfreiem Entpacken und nur Teile aus deiner Liste. Die Einträge verschwinden dann auch.")}
+          {#if s.after_unpack === "delete"}{tr("Gelöschtes lässt sich nicht zurückholen.")}{/if}
+        </p>
+      </section>
+
       <ExtensionSettings />
 
       <HosterAccounts />
@@ -247,7 +272,7 @@
 
       <section>
         <h3>System</h3>
-        <label class="language">
+        <label class="choice">
           <span>{tr("Sprache")}</span>
           <select value={s.language ?? "auto"} onchange={(e) => dl.saveSettings({ language: e.currentTarget.value as LangSetting })}>
             <option value="auto">{tr("Wie Windows")}</option>
@@ -501,7 +526,7 @@
   input[type="range"]::-webkit-slider-thumb:hover {
     transform: scale(1.2);
   }
-  .language {
+  .choice {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -509,7 +534,10 @@
     margin-bottom: 10px;
     color: var(--text-dim);
   }
-  .language select {
+  .hint + .choice {
+    margin-top: 14px;
+  }
+  .choice select {
     height: 32px;
     padding: 0 10px;
     border: 0;
@@ -518,7 +546,7 @@
     color: var(--text);
     font: inherit;
   }
-  .language option {
+  .choice option {
     background: #20232c;
   }
   .dir-label {

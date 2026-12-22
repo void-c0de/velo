@@ -38,6 +38,11 @@ fn remember(v: &impl Vault, password: &str) -> Res<()> {
     store(v, &old, &new)
 }
 
+/// Holt das Passwort nach oben. Hat der Nutzer es inzwischen geloescht, bleibt es weg.
+fn raise(v: &impl Vault, password: &str) -> Res<()> {
+    if load(v)?.iter().any(|p| p == password) { remember(v, password) } else { Ok(()) }
+}
+
 fn forget(v: &impl Vault, password: &str) -> Res<()> {
     let old = load(v)?;
     let new: Vec<String> = old.iter().filter(|p| *p != password).cloned().collect();
@@ -83,24 +88,31 @@ impl Vault for Windows {
 
 static CHANGES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Nie zwei Zugriffe zugleich. Blockiert.
+fn in_vault<T>(f: impl FnOnce(&Windows) -> Res<T>) -> Res<T> {
+    let _one = CHANGES.lock().map_err(crate::err)?;
+    f(&Windows("Velo".into()))
+}
+
 /// Im Hintergrund, weil der Zugriff auf den Windows-Speicher die Oberflaeche aufhalten wuerde.
 async fn with_vault<T: Send + 'static>(f: impl FnOnce(&Windows) -> Res<T> + Send + 'static) -> Res<T> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let _one = CHANGES.lock().map_err(crate::err)?;
-        f(&Windows("Velo".into()))
-    })
-    .await
-    .map_err(crate::err)?
+    tauri::async_runtime::spawn_blocking(move || in_vault(f)).await.map_err(crate::err)?
+}
+
+/// Alle gemerkten Passwoerter, zuletzt benutzte zuerst. Blockiert, nur fuer den Hintergrund.
+pub fn known() -> Res<Vec<String>> {
+    in_vault(load)
+}
+
+/// Bringt ein gemerktes Passwort nach oben, mit `new` merkt es sich auch ein neues. Blockiert, nur
+/// fuer den Hintergrund.
+pub fn keep(password: &str, new: bool) -> Res<()> {
+    in_vault(|v| if new { remember(v, password) } else { raise(v, password) })
 }
 
 #[tauri::command]
 pub async fn archive_passwords() -> Res<Vec<String>> {
     with_vault(load).await
-}
-
-#[tauri::command]
-pub async fn remember_archive_password(password: String) -> Res<()> {
-    with_vault(move |v| remember(v, &password)).await
 }
 
 #[tauri::command]
@@ -136,6 +148,19 @@ mod tests {
             remember(&v, p).unwrap();
         }
         assert_eq!(load(&v).unwrap(), ["a", "c", "b"]);
+    }
+
+    #[test]
+    fn vergessenes_taucht_beim_benutzen_nicht_wieder_auf() {
+        let v = Memory::default();
+        for p in ["a", "b", "c"] {
+            remember(&v, p).unwrap();
+        }
+        raise(&v, "a").unwrap();
+        assert_eq!(load(&v).unwrap(), ["a", "c", "b"]);
+        forget(&v, "a").unwrap();
+        raise(&v, "a").unwrap();
+        assert_eq!(load(&v).unwrap(), ["c", "b"]);
     }
 
     #[test]

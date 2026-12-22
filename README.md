@@ -13,7 +13,7 @@
 - **File hosts:** recognises download pages by how they are built. You only solve the captchas.
 - **Browser:** takes over downloads from Firefox, Chrome, Edge, Brave and Opera.
 - **VPN protection:** pick your VPN and Velo downloads only through it. If it drops, Velo stops.
-- **Archives:** checks ZIP, 7z and RAR, finds missing or damaged parts, downloads them again and extracts.
+- **Archives:** checks ZIP, 7z and RAR, finds missing or damaged parts, downloads them again and extracts in the background, automatically if you like. Tries your saved passwords and can clear away the archive files afterwards.
 - **Tidy:** drag downloads into order, move and rename files, queue, start times, speed limit, checksums. Nothing is downloaded twice.
 - **English and German**, no ads, no account.
 

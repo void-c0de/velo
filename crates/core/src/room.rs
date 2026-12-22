@@ -63,6 +63,18 @@ impl Manager {
         free(path)
     }
 
+    /// So viele GB fehlen, um `bytes` neben den laufenden Downloads abzulegen. `None`: passt oder unbekannt.
+    pub fn lacks_space(&self, path: &Path, bytes: u64) -> Option<f64> {
+        let others = {
+            let running = self.inner.running.lock().unwrap();
+            let busy = self.inner.busy.lock().unwrap();
+            pending(path, &running, &busy)
+        };
+        let need = bytes.saturating_add(others).saturating_add(RESERVE);
+        let missing = need.saturating_sub(self.free_space(path)?);
+        (missing > 0).then(|| gigabytes(missing))
+    }
+
     /// Merkt `own` fuer `id` in `busy` vor und liefert, was die anderen dort noch belegen werden.
     pub(crate) fn claim_space(&self, id: i64, path: &Path, own: u64) -> u64 {
         let running = self.inner.running.lock().unwrap();

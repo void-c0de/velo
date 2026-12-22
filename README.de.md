@@ -13,7 +13,7 @@
 - **Filehoster:** erkennt Download-Seiten an ihrem Aufbau. Nur ein Captcha löst du selbst.
 - **Browser:** übernimmt Downloads aus Firefox, Chrome, Edge, Brave und Opera.
 - **VPN-Schutz:** Wählst du dein VPN aus, lädt Velo nur darüber. Fällt es aus, hält Velo an.
-- **Archive:** prüft ZIP, 7z und RAR, findet fehlende oder kaputte Teile, lädt sie neu und entpackt.
+- **Archive:** prüft ZIP, 7z und RAR, findet fehlende oder kaputte Teile, lädt sie neu und entpackt im Hintergrund, auf Wunsch automatisch. Probiert gemerkte Passwörter und räumt die Archivdateien danach auf Wunsch weg.
 - **Ordnung:** Reihenfolge per Ziehen, Dateien verschieben und umbenennen, Warteschlange, Starttermine, Tempolimit, Prüfsummen. Nichts wird doppelt geladen.
 - **Deutsch und Englisch**, ohne Werbung, ohne Konto.
 

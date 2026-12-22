@@ -41,7 +41,6 @@ export const EN: Record<string, string> = {
   "Fertige Dateien bleiben auf der Platte.": "Finished files stay on your drive.",
 
   // Entpacken
-  "Entpackt: {name}": "Extracted: {name}",
   "Archiv entpacken?": "Extract archive?",
   "Velo legt die Dateien neben dem Archiv in einem eigenen Ordner ab.": "Velo puts the files in their own folder next to the archive.",
   "Passwort (optional)": "Password (optional)",
@@ -80,6 +79,20 @@ export const EN: Record<string, string> = {
   "möglicherweise beschädigt": "possibly damaged",
   Entpacken: "Extract",
   "Entpacken …": "Extract…",
+  "Alle entpacken": "Extract all",
+  "Alle ausblenden": "Hide all",
+  "{name} ausblenden": "Hide {name}",
+  "{name} nicht entpacken": "Do not extract {name}",
+  "Wird schon entpackt: {name}": "Already being extracted: {name}",
+  "fertig geladen": "ready to extract",
+  "räumt auf …": "cleaning up…",
+  "Passwort nötig": "password needed",
+  Eingeben: "Enter",
+  Ansehen: "View",
+  "Teile fehlen, laden noch oder sind beschädigt": "Parts are missing, still downloading or damaged",
+  entpackt: "extracted",
+  "Kein gemerktes Passwort passt.": "None of the saved passwords work.",
+  "Das Archiv ist mit einem Passwort geschützt.": "The archive is protected with a password.",
 
   // Über den Browser
   "Downloads über den Browser": "Downloads via browser",
@@ -366,6 +379,15 @@ export const EN: Record<string, string> = {
   "Ordner im Explorer zeigen": "Show folder in File Explorer",
   "Gilt für neue Downloads, vorhandene bleiben, wo sie sind. Downloads aus dem Browser landen in dem Ordner, den der Browser vorgibt.":
     "Applies to new downloads, existing ones stay where they are. Downloads from your browser go to the folder chosen there.",
+  "Fertige Archive entpacken": "Extract finished archives",
+  Fragen: "Ask",
+  Nie: "Never",
+  "Gemerkte Passwörter probiert Velo von selbst.": "Velo tries saved passwords by itself.",
+  "Archivteile nach dem Entpacken": "Archive files after extracting",
+  "Liegen lassen": "Keep",
+  "Nur nach fehlerfreiem Entpacken und nur Teile aus deiner Liste. Die Einträge verschwinden dann auch.":
+    "Only after extracting without errors, and only files from your list. Their entries are removed too.",
+  "Gelöschtes lässt sich nicht zurückholen.": "Deleted files cannot be recovered.",
   Sprache: "Language",
   "Wie Windows": "Same as Windows",
   "Mit Windows starten": "Start with Windows",

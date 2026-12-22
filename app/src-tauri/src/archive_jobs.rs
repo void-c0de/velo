@@ -1,20 +1,22 @@
-//! Befehle zum Entpacken und Pruefen. Es laeuft immer nur ein Auftrag, er laesst sich abbrechen.
+//! „Archiv prüfen“ im Fenster und der Blick auf die Teile. Entpackt wird in `archive_queue`.
 
-use std::cell::OnceCell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
 use tauri::ipc::Channel;
-use tauri::{Emitter as _, Manager as _, State};
+use tauri::{Manager as _, State};
 use velo_core::Item;
 
 use crate::archive::{self, Tested, Watch};
 use crate::archive_parts::{self as parts, Kind, Part, Problem};
-use crate::{AppState, Res, err, leftovers, rar5};
+use crate::archive_queue::Queue;
+use crate::{AppState, Res, err, rar5};
+
+pub const READING: &str = "Das Archiv wird gerade entpackt oder geprüft.";
 
 /// Der laufende Auftrag, falls es einen gibt.
 #[derive(Clone, Default)]
@@ -27,7 +29,7 @@ struct Current {
 }
 
 /// Gibt den Platz frei, sobald der Auftrag endet.
-struct Turn {
+pub struct Turn {
     job: ArchiveJob,
     cancelled: Arc<AtomicBool>,
 }
@@ -39,7 +41,7 @@ impl Drop for Turn {
 }
 
 impl ArchiveJob {
-    fn start(&self, ids: Vec<i64>) -> Res<Turn> {
+    pub fn start(&self, ids: Vec<i64>) -> Res<Turn> {
         let mut slot = self.0.lock().unwrap();
         if slot.is_some() {
             return Err("Velo entpackt oder prüft gerade ein anderes Archiv.".into());
@@ -56,7 +58,7 @@ impl ArchiveJob {
     /// Fehler, solange Velo einen Teil dieses Eintrags liest. Er darf dann nicht wegziehen.
     pub fn not_reading(&self, id: i64) -> Res<()> {
         match &*self.0.lock().unwrap() {
-            Some(c) if c.ids.contains(&id) => Err("Das Archiv wird gerade entpackt oder geprüft.".into()),
+            Some(c) if c.ids.contains(&id) => Err(READING.into()),
             _ => Ok(()),
         }
     }
@@ -164,22 +166,17 @@ fn all_problems(all: &[Part], mut found: Vec<Problem>, t: &Tested, watch: Watch)
 }
 
 /// Der Eintrag und die ganze Liste. Kein Teil des Archivs darf gerade umziehen.
-fn ready(s: &AppState, id: i64) -> Res<(Item, Vec<Item>)> {
-    let item = s.mgr.get(id).map_err(err)?;
+pub fn ready(mgr: &velo_core::Manager, id: i64) -> Res<(Item, Vec<Item>)> {
+    let item = mgr.get(id).map_err(err)?;
     if item.state != velo_store::State::Done {
         return Err("Das Archiv wird erst nach Abschluss des Downloads entpackt.".into());
     }
-    let items = s.mgr.list().map_err(err)?;
-    s.mgr.not_moving(&parts::siblings(&item, &items)).map_err(err)?;
+    let items = mgr.list().map_err(err)?;
+    mgr.not_moving(&parts::siblings(&item, &items)).map_err(err)?;
     Ok((item, items))
 }
 
-/// 7-Zip braucht immer den ersten Teil.
-fn first(all: &[Part], item: &Item) -> PathBuf {
-    all.iter().find(|p| p.number == 1 && p.path.is_file()).map_or_else(|| PathBuf::from(&item.path), |p| p.path.clone())
-}
-
-fn tool(app: &tauri::AppHandle) -> Res<PathBuf> {
+pub fn tool(app: &tauri::AppHandle) -> Res<PathBuf> {
     let bundled = app.path().resolve("archive/7z.exe", tauri::path::BaseDirectory::Resource).ok();
     Ok(archive::find_tool(bundled).ok_or(
         "7-Zip fehlt. Installiere eine aktuelle Version von 7-Zip oder verwende den Velo-Installer.",
@@ -188,14 +185,15 @@ fn tool(app: &tauri::AppHandle) -> Res<PathBuf> {
 
 /// Fuehrt `work` als einzigen Auftrag im Hintergrund aus.
 async fn run<T: Send + 'static>(
-    job: &ArchiveJob,
+    queue: &Queue,
     mgr: &velo_core::Manager,
     ids: Vec<i64>,
     progress: Channel<u8>,
     work: impl FnOnce(Watch) -> Res<T> + Send + 'static,
 ) -> Res<T> {
-    let turn = job.start(ids.clone())?;
-    // Erst anmelden, dann nachsehen: So faengt dazwischen kein Umzug an
+    let turn = queue.window.start(ids.clone())?;
+    // Erst anmelden, dann nachsehen: So faengt dazwischen weder ein Umzug noch das Entpacken an
+    queue.not_unpacking(&ids)?;
     mgr.not_moving(&ids).map_err(err)?;
     crate::waiting::blocking(move || {
         let send = |percent| drop(progress.send(percent));
@@ -207,7 +205,7 @@ async fn run<T: Send + 'static>(
 /// Schneller Blick auf die Teile, ohne 7-Zip.
 #[tauri::command]
 pub async fn check_archive_parts(s: State<'_, AppState>, id: i64) -> Res<Parts> {
-    let (item, items) = ready(&s, id)?;
+    let (item, items) = ready(&s.mgr, id)?;
     crate::waiting::blocking(move || {
         let all = parts::parts(&item, &items);
         Parts { parts: all.len(), problems: parts::check(&all) }
@@ -219,59 +217,33 @@ pub async fn check_archive_parts(s: State<'_, AppState>, id: i64) -> Res<Parts> 
 pub async fn test_archive(
     app: tauri::AppHandle,
     s: State<'_, AppState>,
-    job: State<'_, ArchiveJob>,
+    queue: State<'_, Queue>,
     id: i64,
     password: Option<String>,
     on_progress: Channel<u8>,
 ) -> Res<TestResult> {
-    let ((item, items), tool) = (ready(&s, id)?, tool(&app)?);
+    let ((item, items), tool) = (ready(&s.mgr, id)?, tool(&app)?);
     let ids = parts::siblings(&item, &items);
-    run(&job, &s.mgr, ids, on_progress, move |watch| {
+    run(&queue, &s.mgr, ids, on_progress, move |watch| {
         let all = parts::parts(&item, &items);
         let look = parts::check(&all);
-        let t = archive::test(&tool, &first(&all, &item), password.as_deref(), watch)?;
+        let t = archive::test(&tool, &parts::first(&all, &item), password.as_deref(), watch)?;
         let problems = all_problems(&all, look.clone(), &t, watch)?;
         Ok(TestResult { parts: all.len(), files: t.files, damaged: t.damaged, doubt: t.doubt, problems, look })
     })
     .await
 }
 
+/// Bricht „Prüfen“ im Fenster ab. Die Warteschlange betrifft das nicht.
 #[tauri::command]
-pub async fn extract_archive(
-    app: tauri::AppHandle,
-    s: State<'_, AppState>,
-    job: State<'_, ArchiveJob>,
-    id: i64,
-    password: Option<String>,
-    on_progress: Channel<u8>,
-) -> Res<String> {
-    let ((item, items), tool, mgr) = (ready(&s, id)?, tool(&app)?, s.mgr.clone());
-    let ids = parts::siblings(&item, &items);
-    run(&job, &s.mgr, ids, on_progress, move |watch| {
-        let path = first(&parts::parts(&item, &items), &item);
-        let staging = OnceCell::new();
-        let staged = |dir: &Path| {
-            leftovers::remember(&mgr, dir);
-            let _ = staging.set(dir.to_path_buf());
-        };
-        let done = archive::extract(&tool, &path, password.as_deref(), watch, &staged);
-        if let Some(dir) = staging.get().filter(|dir| !leftovers::remove(&mgr, dir)) {
-            let text = format!("Der Zwischenordner „{}“ ließ sich nicht löschen. Velo versucht es beim nächsten Start noch einmal.", dir.display());
-            let _ = app.emit("velo://notice", serde_json::json!({ "kind": "error", "text": text }));
-        }
-        done.map(|p| p.to_string_lossy().into_owned())
-    })
-    .await
-}
-
-#[tauri::command]
-pub fn cancel_archive(job: State<'_, ArchiveJob>) {
-    job.cancel();
+pub fn cancel_archive(queue: State<'_, Queue>) {
+    queue.window.cancel();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use crate::archive_parts::tests::listed;
 
     fn watch(cancelled: &AtomicBool) -> Watch<'_> {
@@ -362,7 +334,7 @@ mod tests {
     fn entpackt_wird_ab_dem_ersten_teil() {
         let dir = tempfile::tempdir().unwrap();
         let items = listed(dir.path(), &[("a.part1.rar", b"123"), ("a.part2.rar", b"4"), ("b.zip", b"PK")]);
-        let of = |i: usize| first(&parts::parts(&items[i], &items), &items[i]);
+        let of = |i: usize| parts::first(&parts::parts(&items[i], &items), &items[i]);
         assert_eq!(of(1), Path::new(&items[0].path));
         assert_eq!(of(2), Path::new(&items[2].path));
         std::fs::remove_file(&items[0].path).unwrap();

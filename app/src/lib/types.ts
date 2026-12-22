@@ -117,6 +117,10 @@ export interface Settings {
   keep_awake: boolean;
   /** Windows-Benachrichtigung, wenn alles fertig ist oder etwas fehlschlägt */
   notify: boolean;
+  /** Fertige Archive entpacken: fragen, von selbst oder nie */
+  unpack: "ask" | "auto" | "never";
+  /** Was nach fehlerfreiem Entpacken mit den Archivteilen geschieht */
+  after_unpack: FileMode;
   /** Sprache der Oberfläche, „auto“ folgt Windows */
   language?: LangSetting;
   /** Tempolimit für alles zusammen in Bytes/s, 0 = unbegrenzt */
@@ -175,6 +179,22 @@ export interface BrowserJob {
   no_slot: boolean;
   /** Der Platz ist für eine Seite vergeben, die noch offen ist */
   page_first: boolean;
+}
+
+/** Archiv, das Velo entpackt oder zum Entpacken anbietet */
+export interface ArchiveJob {
+  /** Nummer des Auftrags. Die des Eintrags kann nach dem Aufräumen neu vergeben sein. */
+  key: number;
+  /** Eintrag von Teil 1 */
+  id: number;
+  name: string;
+  status: "offered" | "waiting" | "running" | "cleaning" | "password" | "problem" | "done";
+  percent: number;
+  /** Bei „password“ und „problem“. Ohne Text stimmt etwas mit den Teilen nicht. */
+  error: string | null;
+  /** Dort liegt das Entpackte */
+  folder: string | null;
+  note: string | null;
 }
 
 /** Teil eines Archivs, der dem Entpacken im Weg steht */

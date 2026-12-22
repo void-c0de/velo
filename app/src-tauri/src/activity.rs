@@ -6,7 +6,7 @@ use tauri::Manager as _;
 use tauri_plugin_notification::NotificationExt;
 use velo_core::Manager;
 
-use crate::archive_jobs::ArchiveJob;
+use crate::archive_queue::Queue;
 use crate::awake::Awake;
 use crate::notify::Notices;
 use crate::{Browser, logbook, waiting::blocking};
@@ -24,16 +24,17 @@ fn in_front(app: &tauri::AppHandle) -> bool {
     w.is_focused().unwrap_or(false)
 }
 
-pub fn watch(app: tauri::AppHandle, mgr: Manager, browser: Browser, archive: ArchiveJob) {
+pub fn watch(app: tauri::AppHandle, mgr: Manager, browser: Browser, archives: Queue) {
     tauri::async_runtime::spawn(async move {
         let (mut awake, mut notices, mut failures) = (Awake::default(), Notices::default(), logbook::Failures::default());
         loop {
-            let m = mgr.clone();
-            if let Ok(Ok(items)) = blocking(move || m.list()).await {
+            let (m, q) = (mgr.clone(), archives.clone());
+            let look = move || m.list().inspect(|items| q.observe(items, m.settings().unpack));
+            if let Ok(Ok(items)) = blocking(look).await {
                 failures.update(&items).into_iter().for_each(|text| logbook::error("Download", text));
                 let (s, now) = (mgr.settings(), Instant::now());
                 let unix = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64;
-                awake.update(s.keep_awake, &items, archive.active(), now, unix);
+                awake.update(s.keep_awake, &items, archives.active(), now, unix);
                 let busy = browser.lock().unwrap().busy();
                 let quiet = !s.notify || in_front(&app);
                 if let Some(message) = notices.update(&items, busy, quiet, now, unix) {
