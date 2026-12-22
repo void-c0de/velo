@@ -142,17 +142,40 @@ async fn downloads_teilen_sich_die_plaetze() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn mehr_downloads_als_plaetze_kommen_alle_an() {
-    let size = 3 * MB;
-    let srv = spawn(limited(size, 2, MB)).await;
-    let eng = engine(Duration::from_secs(1));
-    let dir = tempfile::tempdir().unwrap();
-    let info = probe(&eng, &srv).await;
-    let paths: Vec<_> = (0..4).map(|i| dir.path().join(i.to_string())).collect();
-    let all: Vec<_> = paths.iter().map(|p| start(&eng, &info, p, 8)).collect();
-    for (d, p) in all.into_iter().zip(&paths) {
-        finish(d, p, size).await;
+    // Liest Velo langsam, gibt der Server Plaetze frei, die Velo noch mitzaehlt: Der Rest liegt
+    // schon im Puffer.
+    for slow in [false, true] {
+        let size = 3 * MB;
+        let srv = spawn(limited(size, 2, if slow { 64 * MB } else { MB })).await;
+        let eng = engine(Duration::from_secs(1));
+        let dir = tempfile::tempdir().unwrap();
+        let info = probe(&eng, &srv).await;
+        let paths: Vec<_> = (0..4).map(|i| dir.path().join(i.to_string())).collect();
+        let all: Vec<_> = paths.iter().map(|p| start(&eng, &info, p, 8)).collect();
+        if slow {
+            all.iter().for_each(|d| d.set_limit(MB));
+        }
+        for (d, p) in all.into_iter().zip(&paths) {
+            finish(d, p, size).await;
+        }
+        let (known, most) = (eng.learned_limit(HOST), srv.stats.peak_active.load(Ordering::SeqCst));
+        println!("langsam {slow}: gelernt {known:?}, bedient hoechstens {most}");
+
+        // Hat Velo dabei zu viel gelernt, stellt schon der naechste Download das richtig und
+        // laedt mit allem, was der Server hergibt.
+        let size = 12 * MB;
+        srv.set(limited(size, 2, MB));
+        let info = probe(&eng, &srv).await;
+        let path = dir.path().join("danach");
+        let t = Instant::now();
+        let d = start(&eng, &info, &path, 8);
+        let right = || eng.learned_limit(HOST) == Some(2) && srv.stats.active.load(Ordering::SeqCst) == 2;
+        until("das Limit stimmt wieder", || right() || d.is_finished()).await;
+        println!("  stimmt nach {:?}", t.elapsed());
+        assert!(!d.is_finished(), "mehr gelernt, als der Server hergibt: {:?}", eng.learned_limit(HOST));
+        d.cancel();
+        let _ = d.wait().await;
     }
-    assert!(eng.learned_limit(HOST).is_none_or(|l| l <= 2), "mehr gelernt, als der Server hergibt");
 }
 
 /// Viele Hoster begrenzen pro Datei. Dann helfen mehr Dateien gleichzeitig (`core/auto.rs`).
