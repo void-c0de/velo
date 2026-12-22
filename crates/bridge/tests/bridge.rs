@@ -13,7 +13,7 @@ async fn rahmen_hin_und_zurueck() {
             page: Some("https://example.com/".into()),
             headers: vec![("Cookie".into(), "sid=1".into())],
         },
-        Request::Download { url: "https://example.com/c.iso".into(), filename: Some("c.iso".into()), headers: vec![], job: None, dir: None, target: None },
+        Request::Download { url: "https://example.com/c.iso".into(), filename: Some("c.iso".into()), headers: vec![], job: None, dir: None, target: None, page: None },
         Request::Job { token: "abc".into(), event: "claim".into() },
     ];
     for m in &msgs {
@@ -37,7 +37,7 @@ async fn format_wie_vom_browser() {
     let r: Request = serde_json::from_str(r#"{"cmd":"ping"}"#).unwrap();
     assert_eq!(r, Request::Ping);
     let r: Request = serde_json::from_str(r#"{"cmd":"download","url":"https://a.de/x.zip"}"#).unwrap();
-    assert_eq!(r, Request::Download { url: "https://a.de/x.zip".into(), filename: None, headers: vec![], job: None, dir: None, target: None });
+    assert_eq!(r, Request::Download { url: "https://a.de/x.zip".into(), filename: None, headers: vec![], job: None, dir: None, target: None, page: None });
     // Antwort
     let j = serde_json::to_string(&Reply::err("kaputt")).unwrap();
     assert_eq!(j, r#"{"ok":false,"error":"kaputt"}"#);
@@ -69,6 +69,29 @@ fn absender_ist_abwaertskompatibel() {
         assert_eq!(serde_json::from_str::<Envelope>(&js).unwrap(), new);
     }
     assert!(serde_json::from_str::<Envelope>(r#"{"cmd":"gibtsnicht"}"#).is_err());
+}
+
+/// Seite des Klicks: aeltere Erweiterungen schicken sie nicht, aeltere Velo-Fassungen ueberlesen sie.
+#[test]
+fn seite_des_klicks_ist_abwaertskompatibel() {
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "cmd", rename_all = "lowercase")]
+    enum Before {
+        Download { url: String, target: Option<String> },
+    }
+    let js = r#"{"cmd":"download","url":"https://a.de/x.zip","job":null,"page":"https://a.de/liste?s=2"}"#;
+    let new: velo_bridge::Envelope = serde_json::from_str(js).unwrap();
+    let Request::Download { page, .. } = &new.req else { panic!("{new:?}") };
+    assert_eq!(page.as_deref(), Some("https://a.de/liste?s=2"));
+    // So reicht es der Host an Velo weiter
+    let passed = serde_json::to_string(&new).unwrap();
+    assert_eq!(serde_json::from_str::<velo_bridge::Envelope>(&passed).unwrap(), new);
+    let Before::Download { url, target } = serde_json::from_str(&passed).unwrap();
+    assert_eq!((url.as_str(), target), ("https://a.de/x.zip", None));
+
+    for old in [r#"{"cmd":"download","url":"https://a.de/x.zip"}"#, r#"{"cmd":"download","url":"https://a.de/x.zip","page":null}"#] {
+        assert!(matches!(serde_json::from_str(old).unwrap(), Request::Download { page: None, .. }), "{old}");
+    }
 }
 
 #[test]

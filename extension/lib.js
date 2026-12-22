@@ -143,6 +143,33 @@ export function refererFor(page, url) {
   }
 }
 
+/** Webadresse ohne Zugangsdaten und ohne Kennung von Velo, sonst null. */
+function webPage(url) {
+  try {
+    const u = new URL(url);
+    if (!/^https?:$/.test(u.protocol)) return null;
+    u.username = u.password = "";
+    if (jobToken(u.href)) u.hash = u.hash.replace(/[#&]velo-job=[0-9a-f]{32}$/, "");
+    return u.href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Volle Adresse der Seite, auf der der Nutzer geklickt hat, oder null. Nur fuer Velo: Der
+ * Dateiserver bekommt weiter nur `refererFor`. Aus privaten Fenstern geht nichts mit.
+ * @param tab  Tab, in dem die Antwort ankam, oder null
+ */
+export function originPage(item, tab = null) {
+  if (item.incognito || tab?.incognito) return null;
+  const files = [item.url, item.finalUrl].map(bare);
+  const [from, here] = [item.referrer, tab?.url].map(webPage).map((p) => (files.includes(bare(p)) ? null : p));
+  // Oft nennt der Browser nur die Herkunft. Dann weiss der Tab mehr.
+  const short = !from || from === new URL(from).origin + "/";
+  return (short && here) || from;
+}
+
 export function cookieHeader(cookies) {
   return cookies.map((c) => `${c.name}=${c.value}`).join("; ");
 }

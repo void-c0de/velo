@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, Uri, header};
 use axum::routing::get;
 use axum::serve::ListenerExt;
@@ -78,6 +78,13 @@ pub struct Config {
     pub filename: Option<String>,
     /// Nur mit genau diesem `Cookie`-Header, sonst 403 (wie Seiten mit Login).
     pub require_cookie: Option<String>,
+    /// Ein Link (`/file?…`, je Query einer) gilt nur fuer so viele Bytes, dann reisst er ab.
+    /// Einen frischen nennt die Seite `/hoster` bei jedem Aufruf.
+    pub link_bytes: Option<u64>,
+    /// Antwort eines abgelaufenen Links. 200: eine Webseite statt der Datei
+    pub expired: u16,
+    /// Der Link sieht gueltig aus, liefert aber nie ein Stueck der Datei (`Range`)
+    pub probe_only: bool,
 }
 
 impl Config {
@@ -103,6 +110,9 @@ impl Config {
             max_part: None,
             filename: None,
             require_cookie: None,
+            link_bytes: None,
+            expired: 403,
+            probe_only: false,
         }
     }
 
@@ -148,6 +158,16 @@ pub struct Stats {
     pub peers: Mutex<Vec<IpAddr>>,
     /// Anfangsstelle jeder Anfrage (0 ohne `Range`), ohne die Ein-Byte-Abfrage
     pub starts: Mutex<Vec<u64>>,
+    /// Aufrufe von `/hoster` ohne die Ein-Byte-Abfrage, zugleich die Nummer des letzten Links
+    pub pages: AtomicUsize,
+    /// Gelieferte Bytes je Link
+    pub links: Mutex<HashMap<String, u64>>,
+}
+
+impl Stats {
+    fn sent_by(&self, link: &str) -> u64 {
+        self.links.lock().unwrap().get(link).copied().unwrap_or(0)
+    }
 }
 
 struct Inner {
@@ -196,6 +216,14 @@ pub async fn spawn(cfg: Config) -> TestServer {
     });
     let app = Router::new()
         .route("/file", get(serve_file))
+        .route("/hoster", get(|State(s): State<Arc<Inner>>, headers: HeaderMap| async move {
+            let probe = headers.contains_key(header::RANGE);
+            let n = s.stats.pages.fetch_add(!probe as usize, Ordering::SeqCst) + 1;
+            Response::builder()
+                .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+                .body(Body::from(format!("<h1>Film.bin</h1> 8 MB <a id=\"downloadButton\" href=\"/file?link={n}\">Download</a>")))
+                .unwrap()
+        }))
         .route("/redirect", get(|| async { redirect("/file") }))
         .route("/redirect2", get(|| async { redirect("/redirect") }))
         // Fehlerseite mit Status 200 unter einer Datei-Adresse (kommt bei Hostern oft vor)
@@ -331,7 +359,7 @@ fn busy(code: u16, cfg: &Config) -> Response<Body> {
     rb.body(Body::from("busy")).unwrap()
 }
 
-async fn serve_file(State(s): State<Arc<Inner>>, uri: Uri, headers: HeaderMap) -> Response<Body> {
+async fn serve_file(State(s): State<Arc<Inner>>, uri: Uri, RawQuery(link): RawQuery, headers: HeaderMap) -> Response<Body> {
     let cfg = s.cfg.lock().unwrap().clone();
     let n = s.stats.requests.fetch_add(1, Ordering::SeqCst);
     if let Some(c) = &cfg.require_cookie
@@ -339,8 +367,16 @@ async fn serve_file(State(s): State<Arc<Inner>>, uri: Uri, headers: HeaderMap) -
     {
         return Response::builder().status(StatusCode::FORBIDDEN).body(Body::from("login")).unwrap();
     }
-
+    let link = link.unwrap_or_default();
     let probe = headers.get(header::RANGE).is_some_and(|v| v == "bytes=0-0");
+    if cfg.link_bytes.is_some_and(|max| s.stats.sent_by(&link) >= max) || cfg.probe_only && !probe && headers.contains_key(header::RANGE) {
+        return Response::builder()
+            .status(cfg.expired)
+            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .body(Body::from("<html><body>Dieser Link ist abgelaufen</body></html>"))
+            .unwrap();
+    }
+
     let fault = match cfg.faults.as_slice() {
         [] => Fault::None,
         all => match all[n % all.len()] {
@@ -440,12 +476,13 @@ async fn serve_file(State(s): State<Arc<Inner>>, uri: Uri, headers: HeaderMap) -
     let stream = futures_util::stream::unfold(
         (start, guard),
         move |(pos, guard)| {
-            let (stats, cfg) = (stats.clone(), cfg.clone());
+            let (stats, cfg, link) = (stats.clone(), cfg.clone(), link.clone());
             async move {
                 if pos >= end {
                     return None;
                 }
-                if drop_at.is_some_and(|d| pos >= d) {
+                let over = !probe && cfg.link_bytes.is_some_and(|max| stats.sent_by(&link) >= max);
+                if over || drop_at.is_some_and(|d| pos >= d) {
                     // Das bisher Gelieferte geht noch hinaus, sonst verwirft hyper es mit
                     tokio::time::sleep(Duration::from_millis(20)).await;
                     return Some((Err(std::io::Error::other("simulierter Abbruch")), (end, guard)));
@@ -467,6 +504,9 @@ async fn serve_file(State(s): State<Arc<Inner>>, uri: Uri, headers: HeaderMap) -
                 let mut buf = vec![0u8; n as usize];
                 cfg.fill(&mut buf, pos);
                 stats.bytes_sent.fetch_add(n, Ordering::Relaxed);
+                if !probe {
+                    *stats.links.lock().unwrap().entry(link).or_default() += n;
+                }
                 Some((Ok::<Bytes, std::io::Error>(Bytes::from(buf)), (pos + n, guard)))
             }
         },

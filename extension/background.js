@@ -1,7 +1,7 @@
 // Velo-Erweiterung: Kontextmenue, Auswahl/Seite an Velo, Download-Uebernahme.
 // Laeuft in Chrome/Edge/Brave/Opera (Service Worker) und Firefox (Hintergrundskript).
 
-import { DEFAULTS, HOST, bare, browserId, cookieHeader, cookieQuery, dirOf, fileNameOf, grabHeaders, isFileResponse, isNewer, isOwnDownload, isPrivateHost, jobToken, matchJob, matchLocal, mayGiveBack, menuAction, menuTitle, opensAsDownload, plainName, refererFor, responseName, shouldTakeOver, siteOf, uniqueUrls, vpnAfter } from "./lib.js";
+import { DEFAULTS, HOST, bare, browserId, cookieHeader, cookieQuery, dirOf, fileNameOf, grabHeaders, isFileResponse, isNewer, isOwnDownload, isPrivateHost, jobToken, matchJob, matchLocal, mayGiveBack, menuAction, menuTitle, opensAsDownload, originPage, plainName, refererFor, responseName, shouldTakeOver, siteOf, uniqueUrls, vpnAfter } from "./lib.js";
 import { tr, trm } from "./i18n.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
@@ -711,6 +711,8 @@ api.downloads.onCreated.addListener(handover(async (item) => {
   const form = !!answer && answer.method !== "GET";
   if (form || (!job && !shouldTakeOver(item, s))) return leaveToBrowser(item, job, held);
   const url = item.finalUrl || item.url;
+  // Gleich fragen: Der Tab kann bald zu oder woanders sein
+  const tab = answer?.tabId >= 0 ? api.tabs.get(answer.tabId).catch(() => null) : null;
   // Ab jetzt kein Klick mehr: ein zweiter Download gehoerte zu keinem Auftrag und liefe im Browser
   if (job?.token) {
     api.tabs.sendMessage(Number(job.key), "velo-stop").catch(() => {});
@@ -739,7 +741,8 @@ api.downloads.onCreated.addListener(handover(async (item) => {
   if (referer) headers.push(["Referer", referer]);
   headers.push(["User-Agent", navigator.userAgent]);
 
-  const r = await send({ cmd: "download", url, filename, dir, headers, job: job?.token ?? null, target: replace ? item.filename : null });
+  const page = originPage(item, await tab);
+  const r = await send({ cmd: "download", url, filename, dir, headers, page, job: job?.token ?? null, target: replace ? item.filename : null });
   if (job) {
     // Zuerst austragen, dann schliessen: sonst meldet das Schliessen einen Abbruch
     await editJobs((jobs) => delete jobs[job.key]);

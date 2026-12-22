@@ -60,6 +60,8 @@ pub struct Wish {
     pub existing: Option<Existing>,
     /// Eintrag der Liste, der hier seinen frischen Link bekommt
     pub entry: Option<i64>,
+    /// Der Link war abgelaufen: an derselben Stelle weiterladen. Sonst faengt `entry` von vorn an.
+    pub go_on: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -131,7 +133,7 @@ fn web_url(input: &str) -> Option<Url> {
 }
 
 /// Grobe Seite ohne Subdomain, damit `www.` und Dateiserver nicht als zweiter Hoster zaehlen.
-fn site(u: &Url) -> String {
+pub fn site(u: &Url) -> String {
     let h = u.host_str().unwrap_or("");
     if matches!(u.host(), Some(url::Host::Domain(_))) {
         let p: Vec<&str> = h.split('.').collect();
@@ -173,6 +175,40 @@ impl Jobs {
         let token = new_token()?;
         self.list.push(Job { token: token.clone(), url, wish, status: Status::Waiting, claimed: false, urgent: false, since: now });
         Ok(token)
+    }
+
+    /// Stellt die Seite eines Eintrags an, dessen Link abgelaufen ist. `quiet`: Nach einem Neustart
+    /// wartet das auf „Fortsetzen“, es sei denn, der Browser ist damit schon beschaeftigt.
+    pub fn renew(&mut self, url: &str, wish: Wish, quiet: bool, now: Instant) -> Result<(), String> {
+        let active: Vec<String> = self.list.iter().filter(|j| j.status != Status::Paused).map(|j| j.token.clone()).collect();
+        let token = self.add_wish(url, wish, now)?;
+        let idle = !active.contains(&token);
+        let Some(j) = self.get(&token) else { return Ok(()) };
+        match j.status {
+            Status::Waiting if quiet && idle => j.status = Status::Paused,
+            // Dort ging es nicht von selbst weiter, und der Nutzer will es noch einmal versuchen
+            Status::Manual if !quiet => self.retry(&token, now)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Eintraege, fuer die der Browser noch unterwegs ist.
+    pub fn entries(&self) -> Vec<i64> {
+        self.list.iter().filter(|j| j.status != Status::Paused).filter_map(|j| j.wish.entry).collect()
+    }
+
+    /// Auftraege abgelaufener Downloads, fuer die gerade kein Tab arbeitet.
+    pub fn idle_refreshes(&self) -> Vec<Job> {
+        let active = |j: &Job| matches!(j.status, Status::Open | Status::Working | Status::Captcha);
+        self.list.iter().filter(|j| j.wish.go_on && !active(j)).cloned().collect()
+    }
+
+    /// Der Download gehoerte doch nicht zu diesem Auftrag: Er bleibt offen, wie er war.
+    pub fn put_back(&mut self, job: Job) {
+        if !self.list.iter().any(|j| j.url == job.url && j.wish.entry == job.wish.entry) {
+            self.list.push(job);
+        }
     }
 
     /// Naechste Adresse, die jetzt geoeffnet werden soll (mit Kennung).
@@ -535,6 +571,38 @@ mod tests {
         assert_eq!(j.list.iter().map(|j| j.wish.entry).collect::<Vec<_>>(), [Some(7), Some(8)]);
     }
 
+    #[test]
+    fn abgelaufene_links_oeffnen_nach_einem_neustart_keinen_tab() {
+        let (mut j, t) = jobs(&[]);
+        let page = "https://example.com/1";
+        let wish = |go_on| Wish { entry: Some(7), go_on, ..Default::default() };
+        j.renew(page, wish(true), true, t).unwrap();
+        assert_eq!((j.views()[0].status, j.entries()), (Status::Paused, vec![]));
+        assert!(j.next_to_open(t, true).is_none());
+        j.renew(page, wish(true), true, t).unwrap();
+        assert_eq!(j.views()[0].status, Status::Paused, "auch beim zweiten Mal nicht");
+
+        // Der Nutzer setzt fort
+        j.renew(page, wish(true), false, t).unwrap();
+        assert_eq!(j.entries(), [7]);
+        let old = token_of(&j.next_to_open(t, true).unwrap());
+        j.renew(page, wish(true), true, t).unwrap();
+        assert_eq!(j.views()[0].status, Status::Open, "laeuft schon");
+        // Die Seite blieb haengen: „Fortsetzen“ oeffnet sie neu
+        assert!(j.event(&old, "claim", t) && j.event(&old, "stuck", t));
+        j.renew(page, wish(true), false, t).unwrap();
+        assert_ne!(token_of(&j.next_to_open(t, true).unwrap()), old);
+        assert_eq!(j.views().len(), 1);
+
+        // Erst nach dem Neustart erledigt: immer noch weiter statt von vorn
+        let mut k = Jobs::default();
+        k.restore(&j.save().unwrap(), t);
+        assert!(k.list[0].wish.go_on);
+        // „Neu laden“ geht vor
+        j.add_wish(page, wish(false), t).unwrap();
+        assert!(!j.list[0].wish.go_on);
+    }
+
     fn token_of(url: &str) -> String {
         url.rsplit_once("velo-job=").unwrap().1.to_string()
     }
@@ -596,7 +664,7 @@ mod tests {
             for (url, file) in [("https://a.example/1", wish), ("https://a.example/2", "Anders.rar")] {
                 j.add(url, Some(file.into()), None, t).unwrap();
             }
-            j.0.iter_mut().for_each(|j| j.status = Status::Manual);
+            j.list.iter_mut().for_each(|j| j.status = Status::Manual);
             let found = j.take(None, Some("https://a.example/"), Some(name), t);
             assert_eq!(found.map(|j| j.url.path().to_string()).as_deref(), Some("/1"));
         }
@@ -612,7 +680,7 @@ mod tests {
             assert!(j.event(&token, "claim", t));
             assert!(j.take(Some(&token), None, Some(name), t).is_none(), "{wish} / {name}");
             // Jetzt wartet der Auftrag auf einen Klick des Nutzers
-            j.0[0].status = Status::Manual;
+            j.list[0].status = Status::Manual;
             assert!(j.take(None, Some("https://a.example/"), Some(name), t).is_none(), "{wish} / {name}");
         }
     }

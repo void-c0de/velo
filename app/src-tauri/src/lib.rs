@@ -95,7 +95,7 @@ async fn add_url(
     existing: Option<Existing>,
 ) -> Res<Option<velo_core::Added>> {
     let url = url.trim().to_string();
-    let wish = Wish { filename: filename.clone(), folder: folder.clone(), dir: dir.clone(), existing, entry: None };
+    let wish = Wish { filename: filename.clone(), folder: folder.clone(), dir: dir.clone(), existing, ..Default::default() };
     let m = s.mgr.clone();
     let dir = blocking(move || wanted_dir(&m, folder, dir, None)).await??;
     if browser == Some(true) {
@@ -328,7 +328,7 @@ async fn on_bridge(app: tauri::AppHandle, mgr: Manager, pending: Arc<Mutex<Vec<G
             });
             Reply::ok()
         }
-        Request::Download { url, filename, headers, job, dir, target } => {
+        Request::Download { url, filename, headers, job, dir, target, page } => {
             let target = target.map(PathBuf::from).filter(|t| t.is_absolute());
             if let Some(t) = target.clone() {
                 let _ = tauri::async_runtime::spawn_blocking(move || keep::put_back(&t)).await;
@@ -339,20 +339,32 @@ async fn on_bridge(app: tauri::AppHandle, mgr: Manager, pending: Arc<Mutex<Vec<G
                 }
                 return Reply::blocked(e);
             }
-            let found = {
+            let received = {
                 let referer = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("referer")).map(|(_, v)| v.as_str());
                 browser_queue::receive(&browser, job.as_deref(), referer, filename.as_deref())
             };
-            let (found, arriving) = found.unzip();
+            let (mut found, place) = received.unzip();
+            let guess = found.take_if(|j| reload::is_guess(j, job.as_deref()));
             let wish = found.as_ref().map(|j| j.wish.clone()).unwrap_or_default();
             let (folder, filename) = (wish.folder, wish.filename.or(filename));
             // „Ersetzen“ im LinkGrabber meint die Datei in Velos Ordner, nicht die im Ordner des Browsers
             let dir = dir.filter(|_| wish.existing != Some(Existing::Replace) && wish.dir.is_none());
             let target = target.filter(|_| wish.dir.is_none());
             let (notice, name) = (app.clone(), filename.clone().unwrap_or_else(|| url.clone()));
+            let shown = name.clone();
             let work = async move {
                 // Belegt den Platz, bis der Download in der Liste steht
-                let _arriving = arriving;
+                let place = place;
+                if let Some(job) = guess {
+                    let got = reload::take_guess(&mgr, &browser, job, &url, &headers, filename.as_deref(), target.as_deref()).await;
+                    if let Some(it) = got {
+                        browser_queue::put_first(&mgr, &browser, (it.id, it.created_at)).await;
+                        drop(place);
+                        pump_browser(&app, &mgr, &browser).await;
+                        let _ = app.emit("velo://added", (&it.filename, velo_core::Added::Resumed));
+                        return Reply { info: Some(it.filename), ..Reply::ok() };
+                    }
+                }
                 pump_browser(&app, &mgr, &browser).await;
                 let m = mgr.clone();
                 let wanted = dir.clone();
@@ -368,6 +380,27 @@ async fn on_bridge(app: tauri::AppHandle, mgr: Manager, pending: Arc<Mutex<Vec<G
                     Ok(found) => found,
                     Err(e) => return Reply::err(e),
                 };
+                if entry.is_none() && wish.go_on {
+                    let e = "Der Eintrag ist nicht mehr in der Liste.";
+                    let text = format!("Nicht geladen: „{name}“. {e}", name = shown);
+                    let _ = app.emit("velo://notice", serde_json::json!({ "kind": "info", "text": text }));
+                    return Reply::ok();
+                }
+                // Vom Nutzer angeklickt: Vielleicht wartet ein abgelaufener Download genau darauf
+                if found.is_none() {
+                    match reload::go_on_with(&mgr, &url, &headers, filename.as_deref(), page.as_deref(), target.as_deref()).await {
+                        Ok(Some(it)) => {
+                            let _ = reload::remember_page(&mgr, it.id, None, page.as_deref());
+                            // Auch dieser Link laeuft wieder ab
+                            browser_queue::put_first(&mgr, &browser, (it.id, it.created_at)).await;
+                            let _ = app.emit("velo://added", (&it.filename, velo_core::Added::Resumed));
+                            return Reply { info: Some(it.filename), ..Reply::ok() };
+                        }
+                        Ok(None) => {}
+                        // Der normale Weg fragt noch einmal und meldet, was nicht geht
+                        Err(e) => logbook::info("Browser", format!("Kein frischer Link: {e}")),
+                    }
+                }
                 let mut opts = AddOptions { start: true, filename, dir, headers, ..Default::default() };
                 // „Ersetzen“ im Browser: genau diese Datei
                 if let Some((dir, name)) = target.as_deref().and_then(|t| Some((t.parent()?, t.file_name()?.to_str()?))) {
@@ -380,14 +413,27 @@ async fn on_bridge(app: tauri::AppHandle, mgr: Manager, pending: Arc<Mutex<Vec<G
                     let _ = app.emit("velo://notice", serde_json::json!({ "kind": "error", "text": text }));
                 }
                 let added = match entry {
+                    // Der alte Link war abgelaufen: an derselben Stelle weiter
+                    Some(id) if wish.go_on => match mgr.refresh_from(id, &url, &opts.headers).await {
+                        // Inzwischen von Hand angehalten: Der frische Link ist nur gemerkt
+                        Ok(it) if it.state == velo_core::State::Paused => return Reply { info: Some(it.filename), ..Reply::ok() },
+                        Ok(it) => Ok((it, velo_core::Added::Resumed)),
+                        // Der Eintrag sagt, warum er anhaelt. Der Browser soll die fremde Datei auch nicht laden.
+                        Err(e) if e.is_other_file() => {
+                            let text = format!("Nicht geladen: „{name}“. {e}", name = shown);
+                            let _ = app.emit("velo://notice", serde_json::json!({ "kind": "error", "text": text }));
+                            return Reply::ok();
+                        }
+                        Err(e) => Err(e),
+                    },
                     // „Neu laden“: Der Eintrag hat auf diesen Link gewartet
                     Some(id) => mgr.redownload_from(id, &url, &opts.headers).await.map(|it| (it, velo_core::Added::New)),
                     None => add_as(&mgr, &url, opts, wish.existing).await,
                 };
                 match added {
                     Ok((it, how)) => {
-                        if let Some(job) = &found {
-                            let _ = mgr.set_page(it.id, job.url.as_str());
+                        let _ = reload::remember_page(&mgr, it.id, found.as_ref(), page.as_deref());
+                        if found.is_some() {
                             browser_queue::put_first(&mgr, &browser, (it.id, it.created_at)).await;
                         }
                         let _ = app.emit("velo://added", (&it.filename, how));
@@ -427,28 +473,46 @@ async fn schedule_download_pause(s: State<'_, AppState>, id: i64, pause_at: Opti
 }
 
 #[tauri::command]
-async fn pause(s: State<'_, AppState>, id: i64) -> Res<()> {
-    s.mgr.pause(id).await.map_err(err)
+async fn pause(app: tauri::AppHandle, s: State<'_, AppState>, id: i64) -> Res<()> {
+    s.mgr.pause(id).await.map_err(err)?;
+    drop_unwanted(&app, &s, true).await
 }
 
 #[tauri::command]
-async fn resume(s: State<'_, AppState>, id: i64) -> Res<()> {
-    s.mgr.resume(id).await.map_err(err)
+async fn resume(app: tauri::AppHandle, s: State<'_, AppState>, id: i64) -> Res<()> {
+    reload::resume(&app, &s.mgr, &[id], true).await
 }
 
 #[tauri::command]
-async fn remove(s: State<'_, AppState>, id: i64, delete_file: bool) -> Res<()> {
-    s.mgr.remove(id, delete_file).await.map_err(err)
+async fn remove(app: tauri::AppHandle, s: State<'_, AppState>, id: i64, delete_file: bool) -> Res<()> {
+    s.mgr.remove(id, delete_file).await.map_err(err)?;
+    drop_unwanted(&app, &s, false).await
 }
 
 #[tauri::command]
-async fn clear_list(s: State<'_, AppState>, all: bool, delete_partial: bool) -> Res<usize> {
-    s.mgr.clear(all, delete_partial).await.map_err(err)
+async fn clear_list(app: tauri::AppHandle, s: State<'_, AppState>, all: bool, delete_partial: bool) -> Res<usize> {
+    let n = s.mgr.clear(all, delete_partial).await.map_err(err)?;
+    drop_unwanted(&app, &s, false).await?;
+    Ok(n)
 }
 
 #[tauri::command]
-async fn remove_items(s: State<'_, AppState>, ids: Vec<i64>, files: velo_core::FileMode) -> Res<velo_core::Removed> {
-    s.mgr.remove_items(&ids, files).await.map_err(err)
+async fn remove_items(app: tauri::AppHandle, s: State<'_, AppState>, ids: Vec<i64>, files: velo_core::FileMode) -> Res<velo_core::Removed> {
+    let removed = s.mgr.remove_items(&ids, files).await.map_err(err)?;
+    drop_unwanted(&app, &s, false).await?;
+    Ok(removed)
+}
+
+/// Fuer Entferntes und (`paused`) Angehaltenes geht kein Tab mehr auf. Die Handlung selbst hat da
+/// schon geklappt, ein Fehler gehoert deshalb nur ins Protokoll.
+async fn drop_unwanted(app: &tauri::AppHandle, s: &AppState, paused: bool) -> Res<()> {
+    let (m, b) = (s.mgr.clone(), s.browser.clone());
+    match blocking(move || reload::drop_unwanted(&m, &b, paused)).await.flatten() {
+        Ok(true) => pump_browser(app, &s.mgr, &s.browser).await,
+        Ok(false) => {}
+        Err(e) => logbook::error("Browser", e),
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -457,13 +521,14 @@ async fn redownload_items(s: State<'_, AppState>, ids: Vec<i64>) -> Res<()> {
 }
 
 #[tauri::command]
-async fn pause_items(s: State<'_, AppState>, ids: Vec<i64>) -> Res<()> {
-    s.mgr.pause_items(&ids).await.map_err(err)
+async fn pause_items(app: tauri::AppHandle, s: State<'_, AppState>, ids: Vec<i64>) -> Res<()> {
+    s.mgr.pause_items(&ids).await.map_err(err)?;
+    drop_unwanted(&app, &s, true).await
 }
 
 #[tauri::command]
-async fn resume_items(s: State<'_, AppState>, ids: Vec<i64>) -> Res<()> {
-    s.mgr.resume_items(&ids).await.map_err(err)
+async fn resume_items(app: tauri::AppHandle, s: State<'_, AppState>, ids: Vec<i64>) -> Res<()> {
+    reload::resume(&app, &s.mgr, &ids, false).await
 }
 
 #[tauri::command]
@@ -472,13 +537,17 @@ async fn reorder(s: State<'_, AppState>, ids: Vec<i64>, before: Option<i64>) -> 
 }
 
 #[tauri::command]
-async fn pause_all(s: State<'_, AppState>) -> Res<()> {
-    s.mgr.pause_all().await.map_err(err)
+async fn pause_all(app: tauri::AppHandle, s: State<'_, AppState>) -> Res<()> {
+    s.mgr.pause_all().await.map_err(err)?;
+    drop_unwanted(&app, &s, true).await
 }
 
 #[tauri::command]
-async fn resume_all(s: State<'_, AppState>) -> Res<()> {
-    s.mgr.resume_all().await.map_err(err)
+async fn resume_all(app: tauri::AppHandle, s: State<'_, AppState>) -> Res<()> {
+    let m = s.mgr.clone();
+    let items = blocking(move || m.list().map_err(err)).await??;
+    let ids: Vec<i64> = items.iter().map(|i| i.id).collect();
+    reload::resume(&app, &s.mgr, &ids, false).await
 }
 
 /// Ordnerauswahl von Windows. `None`: abgebrochen.
@@ -785,13 +854,18 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(2)).await;
+                    let (m2, b2) = (m.clone(), b.clone());
+                    let stale = blocking(move || reload::ask_browser(&m2, &b2)).await.flatten().unwrap_or_else(|e| {
+                        logbook::error("Browser", e);
+                        false
+                    });
                     let (changed, waiting) = {
                         let mut jobs = b.lock().unwrap();
                         (jobs.expire(Instant::now()), jobs.waiting())
                     };
                     // Auch wartende: So geht es von selbst weiter, egal wodurch ein Download-Platz
                     // frei wird (fertig, Fehler, Pause, entfernt, Einstellung) oder das VPN zurueckkommt
-                    if changed || waiting {
+                    if stale || changed || waiting {
                         pump_browser(&h, &m, &b).await;
                     }
                 }

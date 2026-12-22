@@ -31,6 +31,8 @@ pub(crate) const TRANSIENT_THROTTLES: u32 = 3;
 const FIRM_THROTTLES: u32 = 4;
 const MAX_RETRIES: u32 = 8;
 const MAX_PAUSE: Duration = Duration::from_secs(15);
+/// Einen abgelaufenen Link macht Warten nicht wieder gueltig
+const EXPIRED_RETRIES: u32 = 2;
 /// So oft wird bei fremden Kennungen der Inhalt verglichen. Passt er jedes Mal, taugen die ETags
 /// dieses Servers nichts (manche nennen in jeder Antwort einen neuen), nach ebenso vielen
 /// weiteren Vergleichen auch sein Datum nicht.
@@ -344,6 +346,7 @@ impl Engine {
             plan: Mutex::new(plan),
             file: Arc::new(file),
             total,
+            page: probe::is_page(info.content_type.as_deref()),
             ranged,
             min_split: req.min_split,
             read_timeout,
@@ -436,6 +439,8 @@ struct Shared {
     plan: Mutex<Plan>,
     file: Arc<File>,
     total: Option<u64>,
+    /// Die Datei ist selbst eine Webseite
+    page: bool,
     ranged: bool,
     min_split: u64,
     read_timeout: Duration,
@@ -733,7 +738,8 @@ pub(crate) fn backoff(fails: u32) -> Duration {
 fn pause(fails: u32, e: &Error) -> Option<Duration> {
     let named = e.refusal().and_then(|r| r.retry_after).filter(|_| fails >= TRANSIENT_THROTTLES);
     let named = Duration::from_secs(named.unwrap_or(0));
-    (fails <= MAX_RETRIES && named <= MAX_PAUSE).then(|| backoff(fails).max(named))
+    let tries = if e.is_expired() { EXPIRED_RETRIES } else { MAX_RETRIES };
+    (fails <= tries && named <= MAX_PAUSE).then(|| backoff(fails).max(named))
 }
 
 async fn worker(sh: Arc<Shared>) -> Result<()> {
@@ -884,7 +890,9 @@ async fn fetch(sh: &Arc<Shared>, job: Job, hand: &Hand) -> Result<()> {
         let resp = sh.send(rq).await?;
         let (start, total) = content_range(resp.headers());
         let version = Version::from(resp.headers());
+        let kind = resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
         match resp.status().as_u16() {
+            200 if !sh.page && probe::is_page(kind) => return Err(Error::Page),
             206 | 416 if total.is_some() && total != sh.total => return Err(Error::Changed),
             206 if start == Some(job.from) => {}
             200 if if_range.is_some() => {
@@ -1001,6 +1009,9 @@ async fn single_attempt(sh: &Arc<Shared>) -> Result<()> {
     let resp = sh.send(sh.client.get(&sh.url).headers(sh.headers.clone())).await?;
     if !resp.status().is_success() {
         return Err(Error::refused(&resp));
+    }
+    if !sh.page && probe::is_page(resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok())) {
+        return Err(Error::Page);
     }
     if resp.content_length().zip(sh.total).is_some_and(|(now, then)| now != then) {
         return Err(Error::Changed);

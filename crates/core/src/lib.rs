@@ -9,6 +9,7 @@
 
 mod access;
 mod auto;
+mod refresh;
 mod relocate;
 mod room;
 pub mod trace;
@@ -69,6 +70,9 @@ pub enum Error {
     OtherSize { old: u64, new: u64 },
     #[error("Der Server liefert jetzt „{new}“ statt „{old}“. Bitte den Link prüfen.")]
     OtherPart { old: String, new: String },
+    /// Ob der frische Link zum Geladenen gehoert, laesst sich nicht belegen
+    #[error("Der frische Link passt nicht sicher zu dem, was schon geladen ist. Es bleibt erhalten, „Neu laden“ beginnt von vorn.")]
+    NotSame,
     /// Download startet erst im Browser (JavaScript, Captcha, Anmeldung)
     #[error("{}", browser_hint(*.captcha))]
     Browser { captcha: bool },
@@ -361,6 +365,8 @@ struct Inner {
     /// „Neu laden“ gewaehlt. Das Geladene verfaellt erst, wenn der Server die Datei liefert.
     /// Zuletzt sperren.
     anew: Mutex<HashSet<i64>>,
+    /// Abgelaufene Links. Zuletzt sperren.
+    refresh: Mutex<refresh::Refresh>,
     free: Mutex<room::FreeSpace>,
     /// Passt nicht auf das Laufwerk und wartet. Darin nichts anderes sperren.
     no_space: Mutex<HashMap<i64, room::Need>>,
@@ -542,6 +548,7 @@ impl Manager {
             None => defaults,
         };
         let away = relocate::interrupted(&store)?;
+        let carried = store.list()?.iter().filter(|r| r.state == State::Queued).map(|r| r.id).collect();
         let m = Self {
             inner: Arc::new(Inner {
                 engine: Engine::new(EngineConfig::default())?,
@@ -566,6 +573,7 @@ impl Manager {
                 pixeldrain_auth: Default::default(),
                 offered: Default::default(),
                 anew: Default::default(),
+                refresh: Mutex::new(refresh::Refresh::new(carried)),
                 free: Mutex::new(Arc::new(velo_engine::disk::free_space)),
                 no_space: Default::default(),
                 moves: Default::default(),
@@ -1070,6 +1078,7 @@ impl Manager {
         if !opts.start || !matches!(row.state, State::Paused | State::Failed) {
             return Ok((self.get(row.id)?, Added::Already));
         }
+        self.wake(&row);
         {
             let st = self.inner.store.lock().unwrap();
             if row.url != url || !opts.headers.is_empty() {
@@ -1103,6 +1112,7 @@ impl Manager {
         // Hoster: echte Adresse holen; gespeichert wird die Hoster-Seite (Direktlinks laufen ab)
         let mut retry_at = opts.retry_at.filter(|at| *at > unix_seconds() && velo_hosters::supports(url));
         let mut hoster_name = None;
+        let mut headers = None;
         let mut info = None;
         if retry_at.is_none() && opts.scheduled_at.is_none() {
             let look = || async {
@@ -1112,6 +1122,7 @@ impl Manager {
             match self.on_any_line(look).await {
                 Ok(l) => {
                     hoster_name = l.filename;
+                    headers = Some(l.headers);
                     info = Some(l.info);
                 }
                 Err(Error::HosterWait(seconds)) => retry_at = Some(retry_deadline(seconds)),
@@ -1159,7 +1170,14 @@ impl Manager {
                 r.info.size == info.size && version != Some(false) && (known_url || named && size.is_some())
             };
             if let Some(row) = self.find_known(same)? {
-                return self.reuse(row, url, &opts);
+                // Wartet der Eintrag auf einen frischen Link, muss auch der Inhalt passen. Sonst
+                // wird es ein eigener Download, und der alte Stand bleibt.
+                let l = Located { headers: headers.unwrap_or_default(), filename: None, info: info.clone() };
+                match if refresh::needs_link(&row) { self.fits(&row, &l).await } else { Ok(()) } {
+                    Ok(()) => return self.reuse(row, url, &opts),
+                    Err(e) if e.is_other_file() => {}
+                    Err(e) => return Err(e),
+                }
             }
             // Frueher geladen und nur aus der Liste entfernt
             if let Some(size) = size {
@@ -1336,6 +1354,7 @@ impl Manager {
             // Der Termin des Nutzers ersetzt die Wartezeit, solange der Server nur ausgelastet war
             if scheduled_at.is_some() {
                 skip_busy(&store, &row)?;
+                self.wake(&row);
             }
             store.schedule(id, scheduled_at)?;
             if let Some((_, h)) = starting.remove(&id) {
@@ -1374,7 +1393,7 @@ impl Manager {
         if let Some((run, _busy)) = self.stop(id).await? {
             self.settle(id, run.dl, Some(State::Paused), None).await?;
         }
-        Ok(())
+        self.stop_asking(|n| n == id)
     }
 
     /// Nimmt einen Download aus dem Betrieb. Laeuft er noch nicht, ist er danach pausiert.
@@ -1423,6 +1442,7 @@ impl Manager {
                 return Ok(());
             }
             skip_busy(&st, &row)?;
+            self.wake(&row);
             st.set_state(id, State::Queued, None)?;
             self.inner.no_space.lock().unwrap().remove(&id);
             // Wird der letzte Stand gerade noch gesichert, geht es gleich danach los
@@ -1481,6 +1501,7 @@ impl Manager {
                     self.forget_moves(&ids);
                     self.inner.offered.lock().unwrap().retain(|id, _| !ids.contains(id));
                     self.inner.anew.lock().unwrap().retain(|id| !ids.contains(id));
+                    self.inner.refresh.lock().unwrap().forget(|id| ids.contains(&id));
                     self.inner.ended.lock().unwrap().retain(|t| !ids.contains(&t.id));
                     self.inner.retries.lock().unwrap().retain(|id, _| !ids.contains(id));
                     return Ok(gone);
@@ -1570,7 +1591,7 @@ impl Manager {
         for (id, run, _busy) in runs {
             result = result.and(self.settle(id, run.dl, Some(State::Paused), None).await);
         }
-        result
+        result.and(self.stop_asking(wanted))
     }
 
     /// Laedt Eintraege von vorn, egal in welchem Zustand. Eine fertige alte Datei bleibt liegen,
@@ -1642,6 +1663,7 @@ impl Manager {
             self.inner.ended.lock().unwrap().retain(|t| t.id != row.id);
             self.inner.retries.lock().unwrap().remove(&row.id);
             self.inner.no_space.lock().unwrap().remove(&row.id);
+            self.inner.refresh.lock().unwrap().forget(|id| id == row.id);
             if row.state == State::Done || target.is_some() {
                 st.reset(row.id)?;
             } else {
@@ -1657,10 +1679,20 @@ impl Manager {
         Ok(())
     }
 
-    /// Webseite, ueber die ein Download aus dem Browser kam. Ein fertiger Direktlink von dort
+    /// Webseite, die Velo fuer einen Download selbst im Browser geoeffnet hat. Ein fertiger Direktlink von dort
     /// laeuft ab, „Neu laden“ geht deshalb wieder ueber diese Seite.
     pub fn set_page(&self, id: i64, page: &str) -> Result<()> {
         Ok(self.inner.store.lock().unwrap().set_page(id, page)?)
+    }
+
+    /// Webseite, auf der der Nutzer den Download selbst angeklickt hat. Dort koennen viele andere
+    /// stehen, deshalb klickt Velo dort nie selbst, und „Neu laden“ laedt weiter direkt.
+    pub fn set_click_page(&self, id: i64, page: &str) -> Result<()> {
+        Ok(self.inner.store.lock().unwrap().set_click_page(id, page)?)
+    }
+
+    pub fn click_page(&self, id: i64) -> Result<Option<String>> {
+        Ok(self.inner.store.lock().unwrap().click_page(id)?)
     }
 
     /// Seite, die „Neu laden“ im Browser oeffnen muss: die gemerkte, oder die Adresse selbst, wenn
@@ -1774,6 +1806,7 @@ impl Manager {
             let st = self.inner.store.lock().unwrap();
             for r in st.list()? {
                 if wanted(r.id) && matches!(r.state, State::Paused | State::Failed) {
+                    self.wake(&r);
                     st.set_state(r.id, State::Queued, None)?;
                     self.inner.retries.lock().unwrap().remove(&r.id);
                     self.inner.no_space.lock().unwrap().remove(&r.id);
@@ -1954,6 +1987,7 @@ impl Manager {
                     let text = if matches!(e, Error::Space { .. }) { e } else { room::too_full(&path, bytes, bytes) };
                     Some(End::new(row.id, State::Queued, Some(&text.to_string())))
                 }
+                e if let Some(end) = self.expired_at_start(&row, &e) => Some(end),
                 _ if lost && self.try_later(row.id, false) => Some(End::new(row.id, State::Queued, Some(OFFLINE))),
                 _ if busy.is_some() => Some(match self.wait_for_server(row.id, false, busy.flatten()) {
                     Some(seconds) => defer(seconds, Some(BUSY)),
@@ -2016,6 +2050,10 @@ impl Manager {
         if cp.is_some() && (!has_data(&row.path, row.info.size) || self.inner.anew.lock().unwrap().contains(&row.id)) {
             cp = None;
         }
+        if cp.is_some() {
+            // Eine gemerkte Aufloesung nennt vielleicht noch den abgelaufenen Link
+            self.remembered(&row.url, true);
+        }
         // Server erneut fragen: Datei unveraendert?
         // Hoster-Links bei jedem Start neu aufloesen (abgelaufene Direktlinks)
         // Ist schon alles da, fehlt nur das Umbenennen: dafuer braucht es keinen Server.
@@ -2030,9 +2068,13 @@ impl Manager {
         // Neue Fassung derselben Datei: von vorn. Eine ganz andere Datei: lieber anhalten.
         let mut same = complete;
         if !complete {
-            swapped(row, &fresh, hoster_name.as_deref(), cp.is_some() && row.done_bytes > 0)?;
+            let started = cp.is_some() && row.done_bytes > 0;
+            swapped(row, &fresh, hoster_name.as_deref(), started)?;
             if let Some(rem) = &cp {
                 same = self.inner.engine.same_file(&fresh, &row.info, &headers, &row.path, rem).await?;
+            }
+            if started && !same && self.inner.refresh.lock().unwrap().is_strict(row.id) {
+                return Err(Error::NotSame);
             }
         }
         let current = |starting: &HashMap<i64, (u64, _)>| starting.get(&row.id).is_some_and(|(n, _)| *n == serial);
@@ -2156,7 +2198,8 @@ impl Manager {
                     let full = matches!(r, Err(e) if e.is_disk_full());
                     // Ohne Fortsetzen faengt der naechste Versuch bei null an: Das Empfangene zaehlt nicht
                     let progress = p.received > 0 && run.dl.can_resume();
-                    finished.push((id, out.len(), throttled, busy, all_loaded(&p), lost, progress, full, unsynced(r)));
+                    let expired = matches!(r, Err(e) if e.is_expired());
+                    finished.push((id, out.len(), throttled, busy, all_loaded(&p), lost, progress, full, unsynced(r), expired));
                 }
                 out.push(Tick {
                     id,
@@ -2172,7 +2215,7 @@ impl Manager {
             // Noch unter der Sperre eintragen: Pause und Entfernen sehen so nie einen Download,
             // der weder laeuft noch beendet ist.
             let mut left = running.len() - finished.len();
-            for &(id, at, throttled, busy, complete, lost, progress, full, unsynced) in &finished {
+            for &(id, at, throttled, busy, complete, lost, progress, full, unsynced, expired) in &finished {
                 let run = running.remove(&id);
                 let t: &mut Tick = &mut out[at];
                 // Laeuft nur noch das Extra zu viel? Dann nicht als Fehler werten.
@@ -2205,6 +2248,14 @@ impl Manager {
                     let rest = t.total.unwrap_or(0).saturating_sub(t.done);
                     self.wait_for_room(id, &run.path, rest);
                     (t.state, t.error) = (State::Queued, Some(room::too_full(&run.path, rest, rest).to_string()));
+                }
+                if expired
+                    && !complete
+                    && let Some(run) = &run
+                    && let Some((state, error)) = self.expired_while_loading(id, t.done, &run.dl)
+                {
+                    trace::tell(|| format!("nr. {id}: Link abgelaufen, weiter als {state:?}"));
+                    (t.state, t.error) = (state, error.map(Into::into));
                 }
                 // Auch ohne Erfolg: Fehlt nur noch das Umbenennen, holt es der naechste Start nach.
                 // Es sei denn, die Platte hat das Schreiben nicht bestaetigt.

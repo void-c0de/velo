@@ -236,7 +236,11 @@ class Downloads {
       if (!this.duplicates.some((d) => d.id === e.payload.id)) this.duplicates.push(e.payload);
     });
     await listen<Notice>("velo://notice", (e) => void this.toast(e.payload.kind, (e.payload.kind === "error" ? report : explain)(e.payload.text)));
-    await listen<BrowserJob[]>("velo://browser-jobs", (e) => (this.browserJobs = e.payload));
+    await listen<BrowserJob[]>("velo://browser-jobs", (e) => {
+      this.browserJobs = e.payload;
+      // Wer auf den Browser wartet, hat vielleicht eine neue Meldung
+      void this.refresh();
+    });
     this.browserJobs = await invoke<BrowserJob[]>("browser_jobs");
     await this.files.init();
     await listen("velo://clicknload", () => this.#takeClicknLoad());

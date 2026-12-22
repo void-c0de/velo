@@ -81,13 +81,13 @@ async fn ohne_app_klare_meldung() {
     assert!(r.error.as_deref().unwrap_or("").contains("Velo läuft nicht"), "{r:?}");
     assert!(t.elapsed() < Duration::from_secs(3), "zu langsam: {:?}", t.elapsed());
     // Download: will Velo starten, das gibt es aber nicht
-    let r = ask_host(&name, "C:/gibtsnicht/velo.exe", &Request::Download { url: "https://a.de/x.zip".into(), filename: None, headers: vec![], job: None, dir: None, target: None }).await;
+    let r = ask_host(&name, "C:/gibtsnicht/velo.exe", &Request::Download { url: "https://a.de/x.zip".into(), filename: None, headers: vec![], job: None, dir: None, target: None, page: None }).await;
     assert!(!r.ok);
     assert!(r.error.as_deref().unwrap_or("").contains("nicht starten"), "{r:?}");
 }
 
 fn download() -> Request {
-    Request::Download { url: "https://a.de/x.zip".into(), filename: None, headers: vec![], job: None, dir: None, target: None }
+    Request::Download { url: "https://a.de/x.zip".into(), filename: None, headers: vec![], job: None, dir: None, target: None, page: None }
 }
 
 /// Alles, worauf der Browser selbst laden koennte, wenn Velo fehlt
@@ -218,7 +218,7 @@ async fn startet_velo_bei_bedarf() {
         ),
     )
     .unwrap();
-    let r = ask_host(&name, cmd.to_str().unwrap(), &Request::Download { url: "https://a.de/x.zip".into(), filename: None, headers: vec![], job: None, dir: None, target: None }).await;
+    let r = ask_host(&name, cmd.to_str().unwrap(), &Request::Download { url: "https://a.de/x.zip".into(), filename: None, headers: vec![], job: None, dir: None, target: None, page: None }).await;
     assert!(r.ok, "{r:?}");
     assert_eq!(r.info.as_deref(), Some("gestartet"));
     let _ = std::fs::remove_dir_all(&dir);
