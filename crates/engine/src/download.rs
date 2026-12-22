@@ -280,7 +280,6 @@ impl Engine {
             let host = self.host(resp.url());
             let name = resp.url().host_str().unwrap_or_default().to_string();
             drop(resp);
-            // Machen sie schon fuer eine andere Anfrage Platz, reicht er vielleicht auch fuer diese
             let ours = || {
                 let h = host.lock().unwrap();
                 h.is_loading() || h.answered_at.is_some_and(|t| t >= begun)
@@ -295,6 +294,7 @@ impl Engine {
                 if is_ours {
                     crowd.get_or_insert((name, h.left));
                 }
+                // Machen sie schon fuer eine andere Anfrage Platz, reicht er vielleicht auch fuer diese.
                 // Nennt der Server selbst eine Zeit, liegt es nicht an eben beendeten Verbindungen
                 let freed = refusal.retry_after.is_none() && h.just_freed();
                 (h.can_give() || h.has_guests(), freed, h.serving().max(1))

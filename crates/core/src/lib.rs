@@ -1117,7 +1117,7 @@ impl Manager {
 
     /// Neuen Download anlegen: Server abfragen, Zielpfad festlegen, ggf. starten.
     pub async fn add(&self, url: &str, opts: AddOptions) -> Result<Item> {
-        Ok(self.add_with(url, opts, false).await?.0)
+        Ok(self.add_with(url, opts, false, true).await?.0)
     }
 
     /// Wie `add`, laedt aber nichts doppelt: Fertige Dateien werden uebersprungen, angefangene
@@ -1132,7 +1132,7 @@ impl Manager {
         {
             return self.reuse(row, url, &opts);
         }
-        self.add_with(url, opts, true).await
+        self.add_with(url, opts, true, true).await
     }
 
     /// Eintrag fuer dieselbe Datei. Fertige zaehlen nur, wenn die Datei noch vollstaendig da ist.
@@ -1172,7 +1172,8 @@ impl Manager {
         Ok(())
     }
 
-    async fn add_with(&self, url: &str, opts: AddOptions, reuse: bool) -> Result<(Item, Added)> {
+    /// Ohne `ask` steht der Eintrag sofort in der Liste, und erst sein Start fragt den Server.
+    async fn add_with(&self, url: &str, opts: AddOptions, reuse: bool, ask: bool) -> Result<(Item, Added)> {
         let reuse = reuse && !opts.replace;
         validate_schedule(opts.scheduled_at, "Starttermin")?;
         if opts.scheduled_at.is_some() {
@@ -1181,7 +1182,7 @@ impl Manager {
             if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
                 return Err(Error::Schedule("Geplante Downloads benötigen einen HTTP- oder HTTPS-Link.".into()));
             }
-        } else {
+        } else if ask {
             self.net_guard()?;
         }
         // Hoster: echte Adresse holen; gespeichert wird die Hoster-Seite (Direktlinks laufen ab)
@@ -1190,7 +1191,7 @@ impl Manager {
         let mut hoster_name = None;
         let mut headers = None;
         let mut info = None;
-        if retry_at.is_none() && opts.scheduled_at.is_none() {
+        if ask && retry_at.is_none() && opts.scheduled_at.is_none() {
             let look = || async {
                 self.net_guard()?;
                 self.locate(url, &opts.headers, false).await
@@ -1388,7 +1389,8 @@ impl Manager {
     }
 
     /// Holt nach, was `add_or_reuse` ohne Antwort des Servers nicht pruefen konnte: Gibt es die
-    /// Datei schon, haelt der Eintrag einmal an, statt sie von selbst doppelt zu laden.
+    /// Datei schon, haelt der Eintrag einmal an, statt sie von selbst doppelt zu laden. Was selbst
+    /// angehalten oder gescheitert ist, zaehlt nicht: Sonst laedt am Ende keiner.
     fn check_unseen(&self, row: &DownloadRow, l: &Located) -> Result<()> {
         let key = unseen_key(row.id);
         if self.inner.store.lock().unwrap().get_kv(&key)?.is_none() {
@@ -1396,7 +1398,9 @@ impl Manager {
         }
         let known = Some(&row.info.filename).filter(|n| !n.is_empty()).or(l.filename.as_ref()).unwrap_or(&l.info.filename);
         let name = velo_engine::filename::sanitize(known);
-        let mut there = self.find_known(|r| r.id != row.id && is_same(r, &row.url, &name, &l.info))?.is_some();
+        let mut there = self
+            .find_known(|r| r.id != row.id && !matches!(r.state, State::Paused | State::Failed) && is_same(r, &row.url, &name, &l.info))?
+            .is_some();
         if let (false, Some(size), Some(dir)) = (there, l.info.size.filter(|s| *s > 0), row.path.parent()) {
             there = self.finished_before(dir, &name, size, &l.info)?.is_some();
         }

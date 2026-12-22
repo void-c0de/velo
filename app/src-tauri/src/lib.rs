@@ -358,6 +358,7 @@ async fn on_bridge(app: tauri::AppHandle, mgr: Manager, pending: Arc<Mutex<Vec<G
                 if let Some(job) = guess {
                     let got = reload::take_guess(&mgr, &browser, job, &url, &headers, filename.as_deref(), target.as_deref()).await;
                     if let Some(it) = got {
+                        reload::remember_click(&mgr, it.id, &url, page.as_deref());
                         browser_queue::put_first(&mgr, &browser, (it.id, it.created_at)).await;
                         drop(place);
                         pump_browser(&app, &mgr, &browser).await;
@@ -390,8 +391,6 @@ async fn on_bridge(app: tauri::AppHandle, mgr: Manager, pending: Arc<Mutex<Vec<G
                 if found.is_none() {
                     match reload::go_on_with(&mgr, &url, &headers, filename.as_deref(), page.as_deref(), target.as_deref()).await {
                         Ok(Some(it)) => {
-                            let _ = reload::remember_page(&mgr, it.id, None, page.as_deref());
-                            // Auch dieser Link laeuft wieder ab
                             browser_queue::put_first(&mgr, &browser, (it.id, it.created_at)).await;
                             let _ = app.emit("velo://added", (&it.filename, velo_core::Added::Resumed));
                             return Reply { info: Some(it.filename), ..Reply::ok() };

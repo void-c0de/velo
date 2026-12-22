@@ -185,7 +185,8 @@ pub async fn take_guess(
         logbook::info("Browser", format!("Kein frischer Link: {e}"));
         None
     });
-    if found.is_none() {
+    // Auch solange offen ist, ob die Datei passt. Laedt der Eintrag, faellt der Auftrag von selbst weg.
+    if found.is_none() || mgr.is_unsure(id) {
         jobs.lock().unwrap().put_back(job);
     }
     found
@@ -210,7 +211,23 @@ pub async fn go_on_with(
             ids.push(it.id);
         }
     }
-    if ids.is_empty() { Ok(None) } else { mgr.refresh_any(&ids, url, headers, name).await }
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let found = mgr.refresh_any(&ids, url, headers, name).await?;
+    if let Some(it) = &found {
+        remember_click(mgr, it.id, url, page);
+    }
+    Ok(found)
+}
+
+/// Auch der frische Link laeuft wieder ab: Woher kam er?
+pub fn remember_click(mgr: &Manager, id: i64, url: &str, page: Option<&str>) {
+    if let Some(page) = page.and_then(clean_page)
+        && let Err(e) = mgr.note_click(id, url, &page)
+    {
+        logbook::error("Browser", format!("Seite nicht gemerkt: {e}"));
+    }
 }
 
 /// Eintrag, der auf diesen Auftrag wartet. Nummern entfernter Eintraege werden neu vergeben,
@@ -564,6 +581,94 @@ mod tests {
         jobs.lock().unwrap().add_wish(page, wish, Instant::now()).unwrap();
         let token = claim(&jobs);
         assert!(!is_guess(&take(Some(&token), "a.bin"), Some(&token)));
+    }
+
+    /// Der einzige Platz des Servers gehoert einem anderen Download von Velo.
+    async fn occupy(srv: &TestServer, mgr: &Manager) -> i64 {
+        srv.set(Config { max_conns: Some(1), throttle_bps: Some(MB / 4), ..Config::new(8 * MB) });
+        let opts = AddOptions { start: true, filename: Some("lang.bin".into()), connections: Some(1), ..Default::default() };
+        let id = mgr.add(&srv.url("/file?lang"), opts).await.unwrap().id;
+        until(|| mgr.get(id).unwrap().state == State::Running && srv.stats.active.load(SeqCst) == 1).await;
+        id
+    }
+
+    /// Bei vollem Server zaehlt nur der Name. War es doch eine andere Datei, behaelt jeder Eintrag
+    /// seine eigene Seite, und der neue heisst, wie ihn der Browser nannte.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn falsch_zugeordneter_klick_vertauscht_weder_seite_noch_namen() {
+        let srv = spawn(config(5 * MB)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = ("https://forum.example/thema-1", "https://forum.example/thema-2");
+        let (mgr, items) = expired(&srv, dir.path(), &["b.zip"], |m, id| m.set_click_page(id, one).unwrap()).await;
+        let it = &items[0];
+        let long = occupy(&srv, &mgr).await;
+        let url = srv.url("/file?link=zwei");
+        let got = go_on_with(&mgr, &url, &[], Some("b.zip"), Some(two), None).await.unwrap().unwrap();
+        assert_eq!((got.id, got.state), (it.id, State::Queued));
+
+        srv.set(Config::new(MB));
+        mgr.pause(long).await.unwrap();
+        let new = || mgr.list().unwrap().into_iter().find(|i| i.url == url && i.id != it.id);
+        until(|| {
+            mgr.tick(false);
+            new().is_some_and(|i| i.state == State::Done)
+        })
+        .await;
+        let new = new().unwrap();
+        assert_eq!(new.filename, "b (1).zip");
+        assert_eq!(mgr.get(it.id).unwrap().url, it.url);
+        assert_eq!(mgr.click_page(it.id).unwrap().as_deref(), Some(one));
+        assert_eq!(mgr.click_page(new.id).unwrap().as_deref(), Some(two));
+    }
+
+    /// Passt der Klick, gilt ab dann seine Seite.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn passender_klick_bringt_seine_seite_mit() {
+        let srv = spawn(config(5 * MB)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = ("https://forum.example/thema-1", "https://forum.example/thema-2");
+        let (mgr, items) = expired(&srv, dir.path(), &["b.zip"], |m, id| m.set_click_page(id, one).unwrap()).await;
+        let id = items[0].id;
+        let long = occupy(&srv, &mgr).await;
+        go_on_with(&mgr, &srv.url("/file?link=zwei"), &[], Some("b.zip"), Some(two), None).await.unwrap().unwrap();
+        srv.set(Config::new(8 * MB));
+        mgr.pause(long).await.unwrap();
+        finished(&mgr, id).await;
+        assert_eq!(mgr.click_page(id).unwrap().as_deref(), Some(two));
+    }
+
+    /// Der Auftrag bleibt, bis der Start die vermutete Datei geprueft hat.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn vermutete_datei_bei_vollem_server_verbraucht_den_auftrag_nicht() {
+        for fits in [false, true] {
+            let srv = spawn(config(5 * MB)).await;
+            let dir = tempfile::tempdir().unwrap();
+            let page = "https://hoster.example/datei";
+            let (mgr, items) = expired(&srv, dir.path(), &["a.bin"], |m, id| m.set_page(id, page).unwrap()).await;
+            let id = items[0].id;
+            let jobs = Browser::default();
+            ask_browser(&mgr, &jobs).unwrap();
+            let token = claim(&jobs);
+            assert!(jobs.lock().unwrap().event(&token, "stuck", Instant::now()));
+            let long = occupy(&srv, &mgr).await;
+
+            let job = jobs.lock().unwrap().take(None, Some(page), Some("a.bin"), Instant::now()).unwrap();
+            let url = srv.url("/file?link=neu");
+            assert!(take_guess(&mgr, &jobs, job, &url, &[], Some("a.bin"), None).await.is_some());
+            assert!(!jobs.lock().unwrap().waiting(), "es geht kein Tab auf");
+            srv.set(Config::new(if fits { 8 * MB } else { MB }));
+            mgr.pause(long).await.unwrap();
+            if fits {
+                finished(&mgr, id).await;
+                ask_browser(&mgr, &jobs).unwrap();
+                assert_eq!(count(&jobs), 0);
+                continue;
+            }
+            until(|| mgr.get(id).unwrap().state == State::Paused).await;
+            ask_browser(&mgr, &jobs).unwrap();
+            assert_eq!(jobs.lock().unwrap().entries(), [id], "der Auftrag wartet weiter");
+            assert!(mgr.get(id).unwrap().error.unwrap().contains("wartet auf einen frischen"));
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
