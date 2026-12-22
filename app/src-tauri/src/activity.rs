@@ -29,7 +29,7 @@ pub fn watch(app: tauri::AppHandle, mgr: Manager, browser: Browser, archives: Qu
         let (mut awake, mut notices, mut failures) = (Awake::default(), Notices::default(), logbook::Failures::default());
         loop {
             let (m, q) = (mgr.clone(), archives.clone());
-            let look = move || m.list().inspect(|items| q.observe(items, m.settings().unpack));
+            let look = move || q.look(&m);
             if let Ok(Ok(items)) = blocking(look).await {
                 failures.update(&items).into_iter().for_each(|text| logbook::error("Download", text));
                 let (s, now) = (mgr.settings(), Instant::now());

@@ -11,11 +11,15 @@ use crate::waiting::blocking;
 use crate::{Browser, logbook};
 
 /// Ein geloester Download auf dem Weg in die Liste. Zaehlt mit, bis er wegfaellt.
-pub struct Arriving(Browser);
+pub struct Arriving(Browser, Option<String>);
 
 impl Drop for Arriving {
     fn drop(&mut self) {
-        self.0.lock().unwrap().arriving -= 1;
+        let mut all = self.0.lock().unwrap();
+        all.arriving -= 1;
+        if let Some(at) = all.arriving_names.iter().position(|n| Some(n) == self.1.as_ref()) {
+            all.arriving_names.swap_remove(at);
+        }
     }
 }
 
@@ -23,8 +27,10 @@ impl Drop for Arriving {
 pub fn receive(jobs: &Browser, token: Option<&str>, referer: Option<&str>, name: Option<&str>) -> Option<(Job, Arriving)> {
     let mut all = jobs.lock().unwrap();
     let job = all.take(token, referer, name, Instant::now())?;
+    let name = job.wish.filename.clone().or_else(|| name.map(Into::into));
     all.arriving += 1;
-    Some((job, Arriving(jobs.clone())))
+    all.arriving_names.extend(name.clone());
+    Some((job, Arriving(jobs.clone(), name)))
 }
 
 /// Eintraege, die noch warten oder laden. Alle anderen vergisst die Merkliste.
@@ -300,5 +306,23 @@ mod tests {
         assert_eq!((job.url.as_str(), jobs.lock().unwrap().arriving), (page, 1));
         drop(arriving);
         assert_eq!(jobs.lock().unwrap().arriving, 0);
+    }
+
+    /// Danach richtet sich, ob ein Archiv schon vollstaendig ist.
+    #[test]
+    fn dateiname_ist_erwartet_bis_er_in_der_liste_steht() {
+        let jobs = Browser::default();
+        let (t, page) = (Instant::now(), "https://hoster.example/datei");
+        let expected = || jobs.lock().unwrap().expected();
+        let wish = crate::browser_jobs::Wish { filename: Some("a.part2.rar".into()), ..Default::default() };
+        jobs.lock().unwrap().add_wish(page, wish, t).unwrap();
+        assert_eq!(expected(), ["a.part2.rar"]);
+        let url = jobs.lock().unwrap().next_to_open(t, true).unwrap();
+        let token = url.rsplit_once("velo-job=").unwrap().1;
+        assert!(jobs.lock().unwrap().event(token, "claim", t));
+        let (_, arriving) = receive(&jobs, Some(token), None, None).unwrap();
+        assert_eq!(expected(), ["a.part2.rar"], "noch nicht in der Liste");
+        drop(arriving);
+        assert!(expected().is_empty());
     }
 }

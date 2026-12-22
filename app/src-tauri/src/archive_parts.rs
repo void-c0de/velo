@@ -170,38 +170,92 @@ pub fn parts(item: &Item, items: &[Item]) -> Vec<Part> {
     found.into_values().collect()
 }
 
-/// Teile des Archivs aus der Liste im selben Ordner. Nummer 1 hat der, den 7-Zip oeffnet.
-fn row<'a>(item: &'a Item, items: &'a [Item]) -> Vec<(u32, &'a Item)> {
-    let alone = vec![(1, item)];
-    let Some((set, _)) = set_of(&item.filename) else { return alone };
-    let here = folder_key(Path::new(&item.path));
-    let number = |i: &Item| set_of(&i.filename).filter(|(s, _)| *s == set).map(|(_, n)| n);
-    let mut row: Vec<_> = items
-        .iter()
-        .filter_map(|i| Some((number(i)?, i)))
-        .filter(|(_, i)| folder_key(Path::new(&i.path)) == here)
-        .collect();
-    if is_zip(&set) {
-        if row.iter().all(|(n, _)| *n == u32::MAX) {
-            return alone;
-        }
-        // Die .zip kommt zuletzt, geoeffnet wird aber sie
-        row.iter_mut().for_each(|(n, _)| *n = n.checked_add(1).unwrap_or(1));
+/// Ein Archiv mit allen Teilen, die im selben Ordner in der Liste stehen
+pub struct Pack<'a> {
+    set: String,
+    /// Nummer 1 hat der, den 7-Zip oeffnet.
+    parts: Vec<(u32, &'a Item)>,
+}
+
+impl<'a> Pack<'a> {
+    pub fn items(&self) -> impl Iterator<Item = &'a Item> {
+        self.parts.iter().map(|(_, i)| *i)
     }
-    row
+
+    /// Der Eintrag, ueber den Velo das Archiv anspricht. `None`: Teil 1 fehlt oder Velo kann es nicht oeffnen.
+    fn lead(&self) -> Option<&'a Item> {
+        self.parts.iter().find(|(n, i)| *n == 1 && opens(&i.filename)).map(|(_, i)| *i)
+    }
+
+    /// Teil 1, sobald alle Teile in der Liste fertig sind
+    pub fn ready(&self) -> Option<&'a Item> {
+        self.lead().filter(|_| self.items().all(|i| i.state == State::Done))
+    }
+
+    /// Fehlt hier noch eine dieser Dateien?
+    pub fn lacks(&self, files: &BySet) -> bool {
+        let here = |name: &String| self.items().any(|i| i.filename.eq_ignore_ascii_case(name));
+        files.get(&self.set).is_some_and(|names| !names.iter().all(here))
+    }
 }
 
-/// Der Eintrag, ueber den Velo das Archiv anspricht. `None`: Teil 1 fehlt oder Velo kann es nicht oeffnen.
+/// Dateinamen nach der Kennung ihres Archivs
+pub type BySet = HashMap<String, Vec<String>>;
+
+pub fn by_set<'a>(names: impl Iterator<Item = &'a String>) -> BySet {
+    let mut all = BySet::new();
+    for name in names {
+        if let Some((set, _)) = set_of(name) {
+            all.entry(set).or_default().push(name.clone());
+        }
+    }
+    all
+}
+
+/// Kann 7-Zip damit anfangen? Eine Kopie wie film.part2 (1).rar gehoert zu keinem Archiv: Die anderen
+/// Teile heissen nicht so.
+fn opens(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let copied = name.strip_suffix(").rar").and_then(|n| n.rsplit_once(" (")).filter(|(_, n)| n.parse::<u32>().is_ok());
+    let part = copied.and_then(|(film, _)| part_of(&format!("{film}.rar"))).is_some_and(|(set, _)| set.ends_with(".part.rar"));
+    !part && [".zip", ".7z", ".rar"].iter().any(|e| name.ends_with(e))
+}
+
+/// Alle Archive der Liste. Geht sie nur einmal durch, auch wenn es viele sind.
+pub fn packs(items: &[Item]) -> Vec<Pack<'_>> {
+    let (mut packs, mut known) = (Vec::<Pack>::new(), HashMap::new());
+    for i in items {
+        let Some((set, n)) = set_of(&i.filename) else {
+            if opens(&i.filename) {
+                packs.push(Pack { set: i.filename.to_lowercase(), parts: vec![(1, i)] });
+            }
+            continue;
+        };
+        let at = *known.entry((folder_key(Path::new(&i.path)), set.clone())).or_insert(packs.len());
+        if at == packs.len() {
+            packs.push(Pack { set, parts: Vec::new() });
+        }
+        packs[at].parts.push((n, i));
+    }
+    let mut out = Vec::with_capacity(packs.len());
+    for mut p in packs {
+        if p.parts.iter().all(|(n, _)| *n == u32::MAX) {
+            // Gleicher Name, aber jede fuer sich
+            out.extend(p.parts.into_iter().map(|(_, i)| Pack { set: p.set.clone(), parts: vec![(1, i)] }));
+            continue;
+        }
+        if is_zip(&p.set) {
+            // Die .zip kommt zuletzt, geoeffnet wird aber sie
+            p.parts.iter_mut().for_each(|(n, _)| *n = n.checked_add(1).unwrap_or(1));
+        }
+        out.push(p);
+    }
+    out
+}
+
+/// Der Eintrag, ueber den Velo das Archiv zu diesem Eintrag anspricht
 pub fn lead(item: &Item, items: &[Item]) -> Option<Item> {
-    let archive = |i: &Item| Path::new(&i.filename).extension().is_some_and(|e| ["zip", "7z", "rar"].iter().any(|a| e.eq_ignore_ascii_case(a)));
-    row(item, items).into_iter().find(|(n, i)| *n == 1 && archive(i)).map(|(_, i)| i.clone())
-}
-
-/// Welches Archiv nach einem fertigen Download zum Entpacken anbieten? Bei mehrteiligen erst, wenn
-/// alle Teile in der Liste fertig sind, und dann nur Teil 1.
-pub fn offer(item: &Item, items: &[Item]) -> Option<Item> {
-    let done = item.state == State::Done && row(item, items).iter().all(|(_, i)| i.state == State::Done);
-    done.then(|| lead(item, items))?
+    packs(items).iter().find(|p| p.items().any(|i| i.id == item.id))?.lead().cloned()
 }
 
 /// Heissen alle Teile so, wie 7-Zip sie ausgehend von Teil 1 sucht? Neben film.part2.rar koennte auch
@@ -462,8 +516,9 @@ pub mod tests {
         Item { filename, path: path.into(), ..crate::awake::tests::item(id, state) }
     }
 
+    /// Bietet Velo ein Archiv an, wenn dieser Eintrag fertig wird?
     fn offered(item: &Item, items: &[Item]) -> Option<i64> {
-        offer(item, items).map(|i| i.id)
+        packs(items).iter().find(|p| p.items().any(|i| i.id == item.id))?.ready().map(|i| i.id)
     }
 
     #[test]
@@ -491,6 +546,20 @@ pub mod tests {
         assert_eq!(offered(&old[0], &old), None);
         old[1].state = State::Done;
         assert_eq!(offered(&old[1], &old), Some(1));
+    }
+
+    /// So nennt Velo einen Teil, der noch einmal geladen wird. 7-Zip findet dazu nie die anderen.
+    #[test]
+    fn kopie_eines_teils_ist_kein_eigenes_archiv() {
+        let list = [
+            entry(1, State::Done, "D:/Film.part1.rar"),
+            entry(2, State::Done, "D:/Film.part2.rar"),
+            entry(3, State::Done, "D:/Film.part2 (1).rar"),
+            entry(4, State::Done, "D:/Film.Part1 (12).RAR"),
+            entry(5, State::Done, "D:/Film (1).rar"),
+            entry(6, State::Done, "D:/Film.party (1).rar"),
+        ];
+        assert_eq!([0, 1, 2, 3, 4, 5].map(|i| offered(&list[i], &list)), [Some(1), Some(1), None, None, Some(5), Some(6)]);
     }
 
     #[test]

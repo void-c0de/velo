@@ -2,7 +2,7 @@
 //! Befehle. Offene Auftraege ueberleben einen Neustart, Passwoerter nie.
 
 use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,7 +17,7 @@ use crate::archive::{self, Extracted, Watch};
 use crate::archive_cleanup::{self as cleanup, Before, Trash};
 use crate::archive_jobs::{self, ArchiveJob, READING};
 use crate::waiting::blocking;
-use crate::{AppState, Res, archive_parts as parts, archive_passwords, err, leftovers, logbook};
+use crate::{AppState, Browser, Res, archive_parts as parts, archive_passwords, err, leftovers, logbook};
 
 const KEY: &str = "entpacken-auftraege";
 
@@ -157,8 +157,17 @@ pub trait Worker: Clone + Send + Sync + 'static {
     fn clean(&self, folder: PathBuf, before: Before) -> impl Future<Output = Res<Option<String>>> + Send;
 }
 
-/// Stand und Ende eines Eintrags beim letzten Blick auf die Liste
+/// Stand und Ende eines Eintrags beim letzten Blick auf die Liste. Fehlt er, ist sein Archiv noch offen.
 type Seen = (Stand, Option<i64>, i64);
+
+/// Was noch nicht an seinem Platz liegt
+#[derive(Default)]
+pub struct Coming {
+    /// Dateinamen, auf die der Browser noch wartet
+    names: Vec<String>,
+    /// Eintraege, die umziehen oder darauf warten
+    moving: Vec<i64>,
+}
 
 #[derive(Default)]
 struct Inner {
@@ -209,6 +218,8 @@ pub struct Queue {
     backup: Arc<Mutex<Backup>>,
     /// „Prüfen“ im Fenster laeuft daneben.
     pub window: ArchiveJob,
+    /// Teile hinter offenen Seiten stehen noch nicht in der Liste.
+    pub browser: Browser,
 }
 
 /// Solange es lebt, startet kein Archiv.
@@ -290,29 +301,63 @@ impl Queue {
         true
     }
 
+    /// Regelmaessig aufrufen. Liefert die Liste. Blockiert.
+    pub fn look(&self, mgr: &Manager) -> Res<Vec<Item>> {
+        // Vor der Liste fragen: Was dazwischen ankommt, gilt lieber einmal zu lang als unterwegs
+        let names = self.browser.lock().unwrap().expected();
+        let moving = mgr.moves().iter().map(|m| m.id).collect();
+        let items = mgr.list().map_err(err)?;
+        self.note(&items, &Coming { names, moving }, mgr.settings().unpack);
+        Ok(items)
+    }
+
     /// Bekommt regelmaessig die ganze Liste und findet, was neu fertig ist. Nicht an die
     /// Live-Meldungen gehaengt: Die kommen, bevor die Datenbank den Endstand kennt. Blockiert.
-    pub fn observe(&self, items: &[Item], unpack: Unpack) {
-        let now: HashMap<i64, Seen> = items.iter().map(|i| (i.id, (i.state, i.finished_at, i.created_at))).collect();
-        let old = self.inner.lock().unwrap().seen.replace(now.clone());
-        let is_new = |i: &&Item| i.state == Stand::Done && old.as_ref().is_some_and(|old| old.get(&i.id) != now.get(&i.id));
+    fn note(&self, items: &[Item], coming: &Coming, unpack: Unpack) {
+        let packs = parts::packs(items);
+        let expected = parts::by_set(coming.names.iter());
+        let moving = parts::by_set(items.iter().filter(|i| coming.moving.contains(&i.id)).map(|i| &i.filename));
+        let complete = |p: &&parts::Pack| p.ready().is_some() && !p.lacks(&expected);
+
+        let mut now: HashMap<i64, Seen> = items.iter().map(|i| (i.id, (i.state, i.finished_at, i.created_at))).collect();
+        let old = self.inner.lock().unwrap().seen.clone();
+        let is_new = |i: &Item| i.state == Stand::Done && old.as_ref().is_none_or(|old| old.get(&i.id) != now.get(&i.id));
+        let fresh: Vec<&parts::Pack> = packs.iter().filter(|p| p.items().any(is_new)).collect();
+        // Beim Umzug liegen die Teile eine Zeit lang in zwei Ordnern
+        let (ready, open): (Vec<_>, Vec<_>) = fresh.into_iter().partition(|p| complete(p) && !p.lacks(&moving));
+        // Bis das Archiv bereit ist, bleibt Fertiges neu: Dafuer kann auch ein Umzug sorgen oder dass
+        // der Nutzer einen Eintrag entfernt.
+        let waiting: HashSet<i64> = open.iter().flat_map(|p| p.items()).filter(|i| is_new(i)).map(|i| i.id).collect();
+        now.retain(|id, _| !waiting.contains(id));
         // Der Zielordner kann auf einem traegen Laufwerk liegen: nicht unter der Sperre nachsehen
-        let ready: Vec<Item> = items
+        let ready: Vec<Item> = ready
             .iter()
-            .filter(is_new)
-            .filter_map(|i| parts::offer(i, items))
+            .filter(|_| old.is_some())
+            .filter_map(|p| p.ready().cloned())
             .filter(|i| archive::vacant(Path::new(&i.path)).is_ok())
             .collect();
+        let whole: HashSet<(i64, i64)> = packs.iter().filter(complete).filter_map(|p| p.ready()).map(|i| (i.id, i.created_at)).collect();
+        let entries: HashMap<(i64, i64), &Item> = items.iter().map(|i| ((i.id, i.created_at), i)).collect();
+
         let mut inner = self.inner.lock().unwrap();
-        inner.jobs.retain(|j| {
-            let entry = items.iter().find(|i| j.is(i));
+        inner.jobs.retain_mut(|j| {
+            let key = (j.id, j.created_at);
+            let entry = entries.get(&key);
+            if let Some(i) = entry {
+                j.name.clone_from(&i.filename);
+            }
             match j.status {
-                // Kommt ein weiterer Teil dazu, ist das Archiv doch noch nicht fertig
-                Status::Offered => entry.and_then(|i| parts::offer(i, items)).is_some_and(|i| j.is(&i)),
+                // Kommt ein weiterer Teil dazu, ist das Archiv doch noch nicht fertig. Danach gilt es wieder als neu.
+                Status::Offered if !whole.contains(&key) => {
+                    now.remove(&j.id);
+                    false
+                }
+                Status::Offered => true,
                 Status::Waiting | Status::Password(_) | Status::Problem(_) => entry.is_some(),
                 Status::Running | Status::Cleaning | Status::Done { .. } => true,
             }
         });
+        inner.seen = Some(now);
         for item in ready {
             match inner.jobs.iter_mut().find(|j| j.is(&item)) {
                 Some(j) if matches!(j.status, Status::Password(_) | Status::Problem(_)) => {
@@ -575,8 +620,8 @@ impl Queue {
             let (q, m) = (self.clone(), mgr.clone());
             blocking(move || {
                 // Vielleicht ist gerade eben noch ein Archiv fertig geworden
-                if look && let Ok(items) = m.list() {
-                    q.observe(&items, m.settings().unpack);
+                if look {
+                    let _ = q.look(&m);
                 }
                 q.store(&m);
             })
@@ -879,6 +924,13 @@ pub mod tests {
         }
     }
 
+    impl Queue {
+        /// Ohne Browser und Umzuege
+        fn observe(&self, items: &[Item], unpack: Unpack) {
+            self.note(items, &Coming::default(), unpack);
+        }
+    }
+
     /// Erst laedt alles, dann ist `items` der Stand.
     fn observed(q: &Queue, items: &[Item], unpack: Unpack) {
         let loading: Vec<Item> = items.iter().map(|i| Item { state: Stand::Running, ..i.clone() }).collect();
@@ -957,6 +1009,135 @@ pub mod tests {
         items[1].state = Stand::Done;
         q.observe(&items, Unpack::Ask);
         assert_eq!(kinds(&q), [(1, Kind::Offered)]);
+    }
+
+    /// Die Teile liegen waehrend eines Umzugs in zwei Ordnern, und der letzte wird genau dann fertig.
+    #[test]
+    fn angebot_kommt_auch_nach_einem_umzug() {
+        let q = Queue::default();
+        let moved = |i: &mut Item| i.path = format!("E:/neu/{}", i.filename);
+        let mut items = [at(1, Stand::Done, "a.part1.rar"), at(2, Stand::Done, "a.part2.rar"), at(3, Stand::Running, "a.part3.rar")];
+        q.observe(&items, Unpack::Auto);
+        let look = |items: &[Item], ids: &[i64]| q.note(items, &Coming { names: vec![], moving: ids.into() }, Unpack::Auto);
+        moved(&mut items[0]);
+        look(&items, &[2, 3]);
+        assert_eq!(kinds(&q), [], "Teil 1 liegt nur gerade allein da");
+        items[2].state = Stand::Done;
+        look(&items, &[2, 3]);
+        assert_eq!(kinds(&q), []);
+        moved(&mut items[1]);
+        moved(&mut items[2]);
+        look(&items, &[]);
+        assert_eq!(kinds(&q), [(1, Kind::Waiting)]);
+        // Ein Angebot bleibt beim Umzug stehen, und Ausgeblendetes kommt danach nicht wieder
+        let q = Queue::default();
+        let look = |items: &[Item], ids: &[i64]| q.note(items, &Coming { names: vec![], moving: ids.into() }, Unpack::Ask);
+        observed(&q, &items, Unpack::Ask);
+        look(&items, &[1, 2, 3]);
+        assert_eq!(kinds(&q), [(1, Kind::Offered)]);
+        q.dismiss(None);
+        look(&items, &[1, 2, 3]);
+        look(&items, &[]);
+        assert_eq!(kinds(&q), []);
+    }
+
+    #[test]
+    fn entfernter_ueberzaehliger_teil_macht_das_archiv_bereit() {
+        // Auch wenn schon vor dem Start alles so dalag
+        for before in [Stand::Running, Stand::Done] {
+            let q = Queue::default();
+            let mut items = [at(1, before, "a.part1.rar"), at(2, before, "a.part2.rar"), at(3, Stand::Failed, "a.part3.rar")];
+            q.observe(&items, Unpack::Ask);
+            (items[0].state, items[1].state) = (Stand::Done, Stand::Done);
+            q.observe(&items, Unpack::Ask);
+            assert_eq!(kinds(&q), []);
+            q.observe(&items[..2], Unpack::Ask);
+            q.observe(&items[..2], Unpack::Ask);
+            assert_eq!(kinds(&q), [(1, Kind::Offered)]);
+            // Ausgeblendet ist ausgeblendet, auch wenn der Nutzer weiter aufraeumt
+            q.dismiss(None);
+            q.observe(&items[..1], Unpack::Ask);
+            assert_eq!(kinds(&q), []);
+        }
+    }
+
+    #[test]
+    fn teile_die_noch_im_browser_warten_halten_das_angebot_auf() {
+        let q = Queue::default();
+        let mut items = vec![at(1, Stand::Done, "a.part1.rar"), at(2, Stand::Running, "b.zip")];
+        let look = |items: &[Item], names: &[&str], unpack| {
+            q.note(items, &Coming { names: names.iter().map(|n| n.to_string()).collect(), moving: vec![] }, unpack);
+        };
+        // Eine zweite b.zip im Browser ist kein fehlender Teil der ersten
+        let waiting = ["A.part2.rar", "b.zip"];
+        look(&[at(1, Stand::Running, "a.part1.rar"), items[1].clone()], &waiting, Unpack::Auto);
+        look(&items, &waiting, Unpack::Auto);
+        items[1].state = Stand::Done;
+        look(&items, &["A.part2.rar", "b.z01"], Unpack::Auto);
+        assert_eq!(kinds(&q), []);
+        look(&items, &waiting, Unpack::Auto);
+        assert_eq!(kinds(&q), [(2, Kind::Waiting)], "andere Archive betrifft das nicht");
+        // Ein schon gezeigtes Angebot geht zurueck und kommt wieder, wenn der Nutzer den Auftrag verwirft
+        look(&items, &[], Unpack::Ask);
+        assert_eq!(kinds(&q), [(2, Kind::Waiting), (1, Kind::Offered)]);
+        look(&items, &["a.part2.rar"], Unpack::Ask);
+        assert_eq!(kinds(&q), [(2, Kind::Waiting)]);
+        look(&items, &[], Unpack::Ask);
+        assert_eq!(kinds(&q), [(2, Kind::Waiting), (1, Kind::Offered)]);
+    }
+
+    #[tokio::test]
+    async fn kasten_zeigt_den_neuen_namen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("alt.zip");
+        std::fs::write(&path, "PK").unwrap();
+        let m = manager(&[(&path, Stand::Done)]);
+        let q = Queue::default();
+        observed(&q, &m.list().unwrap(), Unpack::Ask);
+        m.rename_item(1, "neu.zip").await.unwrap();
+        q.observe(&m.list().unwrap(), Unpack::Ask);
+        assert_eq!(q.views().iter().map(|v| (v.name.as_str(), v.status)).collect::<Vec<_>>(), [("neu.zip", Kind::Offered)]);
+        assert!(q.save().unwrap().contains("neu.zip"));
+    }
+
+    /// Ein Blick fragt den Browser und die Umzuege selbst.
+    #[tokio::test]
+    async fn blick_auf_die_liste_kennt_den_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.part1.rar");
+        std::fs::write(&path, "x").unwrap();
+        let m = manager(&[(&path, Stand::Done)]);
+        let q = Queue::default();
+        let running = [Item { state: Stand::Running, ..m.get(1).unwrap() }];
+        q.observe(&running, Unpack::Ask);
+        let wish = crate::browser_jobs::Wish { filename: Some("a.part2.rar".into()), ..Default::default() };
+        let token = q.browser.lock().unwrap().add_wish("https://a.example/2", wish, Instant::now()).unwrap();
+        q.look(&m).unwrap();
+        assert_eq!(kinds(&q), []);
+        q.browser.lock().unwrap().remove(&token);
+        q.look(&m).unwrap();
+        assert_eq!(kinds(&q), [(1, Kind::Offered)]);
+    }
+
+    /// Hunderte offene Angebote duerfen den Blick auf die Liste nicht bremsen.
+    #[test]
+    fn viele_offene_angebote_kosten_kaum_zeit() {
+        let q = Queue::default();
+        let items: Vec<Item> = (1..=2000).map(|i| at(i, Stand::Done, &format!("Film {i}.zip"))).collect();
+        observed(&q, &items, Unpack::Ask);
+        assert_eq!(kinds(&q).len(), 2000);
+        let time = |q: &Queue| {
+            let once = |_| {
+                let start = Instant::now();
+                q.observe(&items, Unpack::Ask);
+                start.elapsed()
+            };
+            (0..3).map(once).min().unwrap()
+        };
+        let many = time(&q);
+        q.dismiss(None);
+        let none = time(&q);
+        assert!(many < none * 20, "{many:?} statt {none:?}");
     }
 
     #[tokio::test]
