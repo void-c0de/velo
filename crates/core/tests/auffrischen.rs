@@ -603,3 +603,44 @@ async fn falsch_zugeordneter_klick_wird_doch_ein_eigener_download() {
         assert_eq!(sha256_file(Path::new(&neu.path)), expected_sha256_of(SIZE, 3));
     }
 }
+
+/// Die angeklickte Datei geht auch dann nicht verloren, wenn der Server gleich nach der Pruefung
+/// wieder ablehnt: Der Browser hat sie da laengst an Velo abgegeben.
+#[tokio::test(flavor = "multi_thread")]
+async fn falsch_zugeordneter_klick_bleibt_auch_bei_ausgelastetem_server() {
+    let (srv, _dir, m, it, a) = abgelaufen_und_belegt().await;
+    let url = srv.url("/file?link=2");
+    m.refresh_any(&[it.id], &url, &[], Some("file")).await.unwrap().expect("zugeordnet");
+    // Nur die naechste Anfrage kommt durch, sie nennt eine andere Groesse
+    let andere = Config { link_bytes: None, throttle_bps: None, max_conns: None, ..Config::new(SIZE + 1) };
+    let mut faults = vec![Fault::Status(429); 1000];
+    faults[srv.stats.requests.load(SeqCst) % 1000] = Fault::None;
+    srv.set(Config { faults, ..andere.clone() });
+    m.pause(a).await.unwrap();
+    assert_eq!(ende(&m, it.id).await.state, State::Paused);
+    bis(|| m.list().unwrap().iter().any(|i| i.url == url && i.error.is_some())).await;
+    let neu = m.list().unwrap().into_iter().find(|i| i.url == url).unwrap();
+    assert_eq!(neu.state, State::Queued, "{neu:?}");
+    srv.set(andere);
+    m.resume(neu.id).await.unwrap();
+    assert_eq!(ende(&m, neu.id).await.state, State::Done);
+}
+
+/// Ein unfertiger Eintrag derselben Datei ist keine fertige Datei: Der neue Klick laedt trotzdem.
+#[tokio::test(flavor = "multi_thread")]
+async fn unfertiger_alter_eintrag_haelt_den_neuen_klick_nicht_an() {
+    let srv = spawn(Config::new(MB)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    let named = |n: &str, start| AddOptions { start, filename: Some(n.into()), connections: Some(1), ..Default::default() };
+    let alt = m.add(&srv.url("/file?link=1"), named("x.zip", false)).await.unwrap();
+    srv.set(Config { max_conns: Some(1), throttle_bps: Some(MB / 4), ..Config::new(SIZE) });
+    let a = m.add(&srv.url("/file?a"), named("a.bin", true)).await.unwrap().id;
+    bis(|| m.get(a).unwrap().state == State::Running && srv.stats.active.load(SeqCst) == 1).await;
+    let (neu, _) = m.add_or_reuse(&srv.url("/file?link=2"), named("x.zip", true)).await.unwrap();
+    assert_ne!(neu.id, alt.id);
+    srv.set(Config::new(MB));
+    m.pause(a).await.unwrap();
+    let row = ende(&m, neu.id).await;
+    assert_eq!((row.state, row.error), (State::Done, None));
+}

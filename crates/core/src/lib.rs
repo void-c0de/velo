@@ -389,8 +389,8 @@ struct Inner {
     /// „Neu laden“ gewaehlt. Das Geladene verfaellt erst, wenn der Server die Datei liefert.
     /// Zuletzt sperren.
     anew: Mutex<HashSet<i64>>,
-    /// Wartet, weil Velo den Server selbst belegt. Darin nichts anderes sperren.
-    crowd: Mutex<HashMap<i64, crowd::Waits>>,
+    /// Server, die Velo selbst belegt. Darin nur die Engine fragen.
+    crowd: Mutex<crowd::Crowds>,
     /// Abgelaufene Links. Zuletzt sperren.
     refresh: Mutex<refresh::Refresh>,
     free: Mutex<room::FreeSpace>,
@@ -1134,7 +1134,7 @@ impl Manager {
 
     /// Neuen Download anlegen: Server abfragen, Zielpfad festlegen, ggf. starten.
     pub async fn add(&self, url: &str, opts: AddOptions) -> Result<Item> {
-        Ok(self.add_with(url, opts, false).await?.0)
+        Ok(self.add_with(url, opts, false, true).await?.0)
     }
 
     /// Wie `add`, laedt aber nichts doppelt: Fertige Dateien werden uebersprungen, angefangene
@@ -1149,7 +1149,7 @@ impl Manager {
         {
             return self.reuse(row, url, &opts);
         }
-        self.add_with(url, opts, true).await
+        self.add_with(url, opts, true, true).await
     }
 
     /// Eintrag fuer dieselbe Datei. Fertige zaehlen nur, wenn die Datei noch vollstaendig da ist.
@@ -1189,7 +1189,8 @@ impl Manager {
         Ok(())
     }
 
-    async fn add_with(&self, url: &str, opts: AddOptions, reuse: bool) -> Result<(Item, Added)> {
+    /// Ohne `ask` steht der Eintrag sofort in der Liste, und erst sein Start fragt den Server.
+    async fn add_with(&self, url: &str, opts: AddOptions, reuse: bool, ask: bool) -> Result<(Item, Added)> {
         let reuse = reuse && !opts.replace;
         validate_schedule(opts.scheduled_at, "Starttermin")?;
         if opts.scheduled_at.is_some() {
@@ -1198,7 +1199,7 @@ impl Manager {
             if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
                 return Err(Error::Schedule("Geplante Downloads benötigen einen HTTP- oder HTTPS-Link.".into()));
             }
-        } else {
+        } else if ask {
             self.net_guard()?;
         }
         // Hoster: echte Adresse holen; gespeichert wird die Hoster-Seite (Direktlinks laufen ab)
@@ -1207,7 +1208,7 @@ impl Manager {
         let mut hoster_name = None;
         let mut headers = None;
         let mut info = None;
-        if retry_at.is_none() && opts.scheduled_at.is_none() {
+        if ask && retry_at.is_none() && opts.scheduled_at.is_none() {
             let look = || async {
                 self.net_guard()?;
                 self.locate(url, &opts.headers, false).await
@@ -1386,7 +1387,7 @@ impl Manager {
         };
         if opts.start {
             if let Some(e) = &crowded {
-                self.note_crowd(id, e);
+                self.note_crowd(id, url, e);
             }
             self.launch(unix_seconds());
         }
@@ -1405,7 +1406,8 @@ impl Manager {
     }
 
     /// Holt nach, was `add_or_reuse` ohne Antwort des Servers nicht pruefen konnte: Gibt es die
-    /// Datei schon, haelt der Eintrag einmal an, statt sie von selbst doppelt zu laden.
+    /// Datei schon, haelt der Eintrag einmal an, statt sie von selbst doppelt zu laden. Was selbst
+    /// angehalten oder gescheitert ist, zaehlt nicht: Sonst laedt am Ende keiner.
     fn check_unseen(&self, row: &DownloadRow, l: &Located) -> Result<()> {
         let key = unseen_key(row.id);
         if self.inner.store.lock().unwrap().get_kv(&key)?.is_none() {
@@ -1413,7 +1415,9 @@ impl Manager {
         }
         let known = Some(&row.info.filename).filter(|n| !n.is_empty()).or(l.filename.as_ref()).unwrap_or(&l.info.filename);
         let name = velo_engine::filename::sanitize(known);
-        let mut there = self.find_known(|r| r.id != row.id && is_same(r, &row.url, &name, &l.info))?.is_some();
+        let mut there = self
+            .find_known(|r| r.id != row.id && !matches!(r.state, State::Paused | State::Failed) && is_same(r, &row.url, &name, &l.info))?
+            .is_some();
         if let (false, Some(size), Some(dir)) = (there, l.info.size.filter(|s| *s > 0), row.path.parent()) {
             there = self.finished_before(dir, &name, size, &l.info)?.is_some();
         }
@@ -1622,7 +1626,7 @@ impl Manager {
                     self.forget_moves(&ids);
                     self.inner.offered.lock().unwrap().retain(|id, _| !ids.contains(id));
                     self.inner.anew.lock().unwrap().retain(|id| !ids.contains(id));
-                    self.inner.crowd.lock().unwrap().retain(|id, _| !ids.contains(id));
+                    self.forget_crowd(&ids);
                     self.inner.refresh.lock().unwrap().forget(|id| ids.contains(&id));
                     self.inner.ended.lock().unwrap().retain(|t| !ids.contains(&t.id));
                     self.inner.retries.lock().unwrap().retain(|id, _| !ids.contains(id));
@@ -2069,19 +2073,23 @@ impl Manager {
         let mut rows = self.inner.store.lock().unwrap().list()?;
         let first = *self.inner.prefer.lock().unwrap();
         rows.sort_by_key(|r| (Some(r.id) != first, r.position, r.id));
+        // Startet gerade: Laedt es schon, steht dort `Running`
+        let asking: Vec<_> = rows.iter().filter(|r| r.state == State::Queued && active(r.id)).cloned().collect();
         let busy = self.inner.busy.lock().unwrap();
         rows.retain(|r| due(r, now) && !active(r.id) && !busy.contains_key(&r.id));
         let held = self.held_back();
         rows.retain(|r| !held.contains(&r.id));
         let retries = self.inner.retries.lock().unwrap();
         rows.retain(|r| Some(r.id) == first || retries.get(&r.id).is_none_or(|t| t.at <= Instant::now()));
-        let full = self.full_hosts(now);
-        rows.retain(|r| Some(r.id) == first || !crowd::is_from(r, &full));
+        self.take_turns(&mut rows, &asking, first, now);
         Ok(rows)
     }
 
     async fn start_one(&self, row: DownloadRow, serial: u64) {
-        let Err(e) = self.start_row(&row, serial).await else { return };
+        let Err(e) = self.start_row(&row, serial).await else {
+            // Der naechste vom selben Server hat vielleicht darauf gewartet
+            return self.launch(unix_seconds());
+        };
         let mut rejected = None;
         {
             let mut starting = self.inner.starting.lock().unwrap();
@@ -2089,7 +2097,7 @@ impl Manager {
                 return; // inzwischen pausiert, entfernt oder neu gestartet
             }
             starting.remove(&row.id);
-            self.note_crowd(row.id, &e);
+            self.note_crowd(row.id, &row.url, &e);
             let crowded = matches!(&e, Error::Engine(e) if e.is_throttle()) && {
                 let running = self.inner.running.lock().unwrap().len();
                 self.extra_throttled(running)
@@ -2180,7 +2188,7 @@ impl Manager {
 
     fn has_waiting(&self) -> bool {
         let (now, held) = (unix_seconds(), self.held_back());
-        let full = self.full_hosts(now);
+        let full = self.full_hosts();
         let waits = |r: &DownloadRow| {
             due(r, now) && !held.contains(&r.id) && !self.is_moving(r.id) && !crowd::is_from(r, &full)
         };
@@ -2737,6 +2745,8 @@ mod scheduler_tests;
 
 #[cfg(test)]
 mod busy_tests;
+#[cfg(test)]
+mod crowd_tests;
 
 #[cfg(test)]
 mod tests {

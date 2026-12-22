@@ -68,6 +68,10 @@ pub(crate) struct Host {
     peak_at: Option<Instant>,
     /// Zuletzt endete da ein Download
     left_at: Option<Instant>,
+    /// Zuletzt gab da ein Download seine Plaetze frei, und noch kein anderer bekam sie
+    freed_at: Option<Instant>,
+    /// Zuletzt liess der Server da eine Anfrage durch
+    pub answered_at: Option<Instant>,
     /// So viele Downloads sind hier schon zu Ende
     pub left: u64,
     before: Option<Before>,
@@ -107,6 +111,27 @@ impl Host {
         self.left_at.is_some_and(|t| t.elapsed() < LINGER)
     }
 
+    /// Dasselbe, solange noch keiner den frei gewordenen Platz bekam. Danach zaehlt der Server
+    /// wieder richtig.
+    pub fn just_freed(&self) -> bool {
+        self.freed_at.is_some_and(|t| t.elapsed() < LINGER)
+    }
+
+    /// Hat Velo hier Downloads, auch solche, die noch auf die erste Antwort warten?
+    pub fn is_loading(&self) -> bool {
+        self.downloads.iter().any(|d| !d.guest)
+    }
+
+    /// Wartet einer davon noch auf die erste Antwort?
+    pub fn is_connecting(&self) -> bool {
+        self.downloads.iter().any(|d| !d.guest && !d.served)
+    }
+
+    /// Downloads, die der Server schon bedient hat
+    pub fn serving(&self) -> usize {
+        self.downloads.iter().filter(|d| !d.guest && d.served).count()
+    }
+
     /// Verbindungen aller Downloads, die der Server gerade angenommen hat
     pub fn accepted(&self) -> usize {
         self.downloads.iter().map(|d| d.accepted).sum()
@@ -116,7 +141,9 @@ impl Host {
     pub fn accept(&mut self, id: u64, relearn: Duration) {
         let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) else { return };
         d.accepted += 1;
-        d.served = true;
+        if !std::mem::replace(&mut d.served, true) {
+            self.freed_at = None;
+        }
         let mine = d.accepted;
         if mine >= self.peak {
             self.peak = mine;
@@ -285,6 +312,9 @@ impl Drop for Member {
         if !me.guest {
             h.left_at = Some(Instant::now());
             h.left += 1;
+            if me.served {
+                h.freed_at = h.left_at;
+            }
         }
         if !h.has_guests() {
             h.guests_left();

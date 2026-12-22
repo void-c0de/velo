@@ -44,6 +44,11 @@ struct Before {
     /// Vom Nutzer angeklickt und nur ueber den Namen zugeordnet: die Meldung davor
     #[serde(default)]
     guess: Option<String>,
+    /// Name und Seite dieses Klicks. Sie gelten erst fuer den Eintrag, wenn der Link passt.
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    page: Option<String>,
 }
 
 /// Angeklickter Download, der doch nicht zum Eintrag gehoert
@@ -283,9 +288,32 @@ impl Manager {
 
     /// Der Link gehoert zum Eintrag.
     pub(crate) fn link_fits(&self, id: i64) -> Result<()> {
-        if self.inner.refresh.lock().unwrap().is_unsure(id) {
-            forget_unsure(&self.inner.store.lock().unwrap(), id)?;
-            self.inner.refresh.lock().unwrap().unsure.remove(&id);
+        let st = self.inner.store.lock().unwrap();
+        let mut r = self.inner.refresh.lock().unwrap();
+        let Some(b) = r.unsure.get(&id) else { return Ok(()) };
+        st.batch(|st| {
+            b.page.as_ref().map_or(Ok(()), |p| learn_click(st, id, p))?;
+            forget_unsure(st, id)
+        })?;
+        r.unsure.remove(&id);
+        Ok(())
+    }
+
+    /// Ist noch offen, ob der frische Link zum Eintrag gehoert?
+    pub fn is_unsure(&self, id: i64) -> bool {
+        self.inner.refresh.lock().unwrap().is_unsure(id)
+    }
+
+    /// Merkt sich, auf welcher Seite der Nutzer den frischen Link `url` angeklickt hat. Ist der
+    /// noch ungeprueft, behaelt der Eintrag so lange seine alte Seite.
+    pub fn note_click(&self, id: i64, url: &str, page: &str) -> Result<()> {
+        let st = self.inner.store.lock().unwrap();
+        let mut r = self.inner.refresh.lock().unwrap();
+        if let Some(b) = r.unsure.get_mut(&id) {
+            b.page = Some(page.into());
+            st.set_kv(&unsure_key(id), &serde_json::to_string(b).expect("Text ist serialisierbar"))?;
+        } else if st.get(id)?.url == url {
+            learn_click(&st, id, page)?;
         }
         Ok(())
     }
@@ -303,17 +331,19 @@ impl Manager {
         let opts = AddOptions {
             start: true,
             dir: row.path.parent().map(Into::into),
-            filename: Some(row.info.filename).filter(|n| !n.is_empty()),
+            filename: b.name,
             headers: row.headers,
             ..Default::default()
         };
-        Some(Rejected { url: row.url, opts, page: st.click_page(id).ok().flatten(), text: b.guess? })
+        Some(Rejected { url: row.url, opts, page: b.page, text: b.guess? })
     }
 
+    /// Ohne den Server zu fragen: Der Browser hat den Download laengst abgegeben, er muss also in
+    /// die Liste. Alles Weitere entscheidet der Start.
     pub(crate) fn add_rejected(&self, r: Rejected) {
         let me = self.clone();
         tokio::spawn(async move {
-            match me.add_or_reuse(&r.url, r.opts).await {
+            match me.add_with(&r.url, r.opts, true, false).await {
                 Ok((it, _)) => drop(r.page.map(|p| me.set_click_page(it.id, &p))),
                 Err(e) => crate::trace::tell(|| format!("angeklickter Download nicht angelegt: {e}")),
             }
@@ -331,8 +361,8 @@ impl Manager {
             Err(e) => Err(e),
         };
         match fits {
-            Ok(()) => self.adopt(&row, url, headers, false, None).await,
-            Err(e) if e.is_passing() => self.adopt(&row, url, headers, false, Some(&e)).await,
+            Ok(()) => self.adopt(&row, url, headers, None, false, None).await,
+            Err(e) if e.is_passing() => self.adopt(&row, url, headers, None, false, Some(&e)).await,
             Err(e) => {
                 if e.is_other_file() {
                     let st = self.inner.store.lock().unwrap();
@@ -359,16 +389,16 @@ impl Manager {
             // Keine Antwort, solange Velo den Server selbst belegt oder der Hoster eine Frist
             // nennt: Dann zaehlt nur der Name, und der Start prueft, ob es dieselbe Datei ist.
             Err(e) if e.crowded().is_some() || matches!(e, Error::HosterWait(_)) => {
-                let name = name.map(Into::into).or_else(|| velo_engine::filename::from_url(url));
-                let Some(row) = name.and_then(|n| pick(&rows, &[&n], None)) else { return Err(e) };
-                return self.adopt(row, url, headers, true, Some(&e)).await.map(Some);
+                let known = name.map(Into::into).or_else(|| velo_engine::filename::from_url(url));
+                let Some(row) = known.and_then(|n| pick(&rows, &[&n], None)) else { return Err(e) };
+                return self.adopt(row, url, headers, name, true, Some(&e)).await.map(Some);
             }
             Err(e) => return Err(e),
         };
         let names = [name, l.filename.as_deref(), Some(&l.info.filename)];
         let Some(row) = pick(&rows, &names.into_iter().flatten().collect::<Vec<_>>(), l.info.size) else { return Ok(None) };
         match self.fits(row, &l).await {
-            Ok(()) => self.adopt(row, url, headers, true, None).await.map(Some),
+            Ok(()) => self.adopt(row, url, headers, name, true, None).await.map(Some),
             Err(e) if e.is_other_file() => Ok(None),
             Err(e) => Err(e),
         }
@@ -394,6 +424,7 @@ impl Manager {
         row: &DownloadRow,
         url: &str,
         headers: &[(String, String)],
+        name: Option<&str>,
         clicked: bool,
         busy: Option<&Error>,
     ) -> Result<Item> {
@@ -413,8 +444,8 @@ impl Manager {
                 let known = self.inner.refresh.lock().unwrap().unsure.get(&row.id).cloned();
                 let text = known.as_ref().and_then(|b| b.guess.clone()).or(now.error.clone().filter(|_| needs_link(&now)));
                 let guess = clicked.then(|| text.unwrap_or_else(|| GAVE_UP.into()));
-                let before = known.unwrap_or(Before { url: now.url.clone(), headers: now.headers.clone(), guess: None });
-                Before { guess, ..before }
+                let before = known.unwrap_or(Before { url: now.url.clone(), headers: now.headers.clone(), guess: None, name: None, page: None });
+                Before { guess, name: name.map(Into::into), page: None, ..before }
             });
             st.batch(|st| {
                 st.set_source(row.id, url, headers)?;
@@ -431,7 +462,7 @@ impl Manager {
                 self.save_end(&mut st, end)?;
             }
             if let Some(e) = busy.filter(|_| go) {
-                self.note_crowd(row.id, e);
+                self.note_crowd(row.id, url, e);
             }
             let mut r = self.inner.refresh.lock().unwrap();
             r.carried.remove(&row.id);
@@ -451,6 +482,11 @@ impl Manager {
         }
         Ok(now)
     }
+}
+
+/// Wo Velo die Seite selbst wieder oeffnen kann, zaehlt nur die.
+fn learn_click(st: &Store, id: i64, page: &str) -> velo_store::Result<()> {
+    if st.page(id)?.is_none() { st.set_click_page(id, page) } else { Ok(()) }
 }
 
 /// Der eine Eintrag mit diesem Namen, sonst der eine mit genau dieser Groesse. Eine andere Groesse
