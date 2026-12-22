@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { hasNew, lookedAt, NO_FINDINGS, partStates, problemText, reloadPlan, tested } from "./archive";
+import { byUrgency, hasNew, jobText, lookedAt, NO_FINDINGS, partStates, problemText, reloadPlan, tested } from "./archive";
 import { i18n } from "./i18n.svelte";
-import type { ArchiveTest, Item, PartProblem } from "./types";
+import type { ArchiveJob, ArchiveTest, Item, PartProblem } from "./types";
 
 const part = (id: number | null, kind: PartProblem["kind"], detail: string | null = null): PartProblem => ({ id, name: `a.part${id}.rar`, kind, detail });
 
@@ -58,5 +58,35 @@ describe("Archivteile", () => {
     expect(partStates(1, [row(1, "done"), row(2, "failed")])).not.toBe(before);
     expect(partStates(1, [row(1, "done"), row(2, "running"), row(3, "done")])).not.toBe(before);
     expect(partStates(9, [])).toBe("");
+  });
+});
+
+describe("Archive über der Liste", () => {
+  afterEach(() => void (i18n.lang = "de"));
+  const job = (status: ArchiveJob["status"], x: Partial<ArchiveJob> = {}): ArchiveJob => ({
+    key: 1, id: 1, name: "a.zip", status, percent: 0, error: null, folder: null, note: null, ...x,
+  });
+
+  it("was den Nutzer braucht, steht oben, sonst bleibt die Reihenfolge", () => {
+    const all = (["done", "waiting", "offered", "cleaning", "running", "problem", "password", "offered"] as const).map((s, key) => job(s, { key }));
+    expect(byUrgency(all).map((j) => j.status)).toEqual(["password", "problem", "running", "cleaning", "offered", "offered", "waiting", "done"]);
+    expect(byUrgency(all).filter((j) => j.status === "offered").map((j) => j.key)).toEqual([2, 7]);
+    expect(all[0].status).toBe("done");
+  });
+
+  it("jeder Zustand hat seinen Text", () => {
+    expect(jobText(job("offered"))).toBe("fertig geladen");
+    expect(jobText(job("waiting"))).toBe("wartet");
+    expect(jobText(job("running", { percent: 40 }))).toBe("Wird entpackt …");
+    expect(jobText(job("running"), true)).toBe("Wird abgebrochen …");
+    expect(jobText(job("cleaning"))).toBe("räumt auf …");
+    expect(jobText(job("password", { error: "Das Passwort ist falsch oder das Archiv ist beschädigt." }))).toBe("Passwort nötig");
+    expect(jobText(job("problem"))).toBe("Teile fehlen, laden noch oder sind beschädigt");
+    expect(jobText(job("problem", { error: "Die Archivdatei fehlt." }))).toBe("Die Archivdatei fehlt.");
+    expect(jobText(job("done"))).toBe("entpackt");
+    expect(jobText(job("done", { note: "2 Archivteile blieben liegen." }))).toBe("entpackt · 2 Archivteile blieben liegen.");
+    i18n.lang = "en";
+    expect(jobText(job("done", { note: "2 Archivteile blieben liegen." }))).toBe("extracted · 2 archive parts were left in place.");
+    expect(jobText(job("problem", { error: "Die Archivdatei fehlt." }))).toBe("The archive file is missing.");
   });
 });

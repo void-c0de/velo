@@ -1,8 +1,9 @@
-// Was Velo über die Teile eines Archivs sagt und welche davon neu geladen werden.
+// Was Velo über Archive und ihre Teile sagt und welche davon neu geladen werden.
 
+import { explain } from "./errors";
 import { tr } from "./i18n.svelte";
 import { archiveParts } from "./listactions";
-import type { ArchiveTest, Item, PartProblem } from "./types";
+import type { ArchiveJob, ArchiveTest, Item, PartProblem } from "./types";
 
 /** Antwort nach „Abbrechen“: kein Fehler */
 export const CANCELLED = "Abgebrochen";
@@ -66,4 +67,25 @@ export function partStates(id: number, items: Pick<Item, "id" | "state" | "filen
   const own = items.find((i) => i.id === id);
   const state = (i: Pick<Item, "state">) => (i.state === "running" ? "queued" : i.state);
   return own ? archiveParts(own, items).map((i) => `${i.id} ${state(i)}`).join() : "";
+}
+
+/** Was den Nutzer braucht, steht oben */
+const URGENCY: ArchiveJob["status"][] = ["password", "problem", "running", "cleaning", "offered", "waiting", "done"];
+
+export const byUrgency = (jobs: ArchiveJob[]) => [...jobs].sort((a, b) => URGENCY.indexOf(a.status) - URGENCY.indexOf(b.status));
+
+/** Velo arbeitet schon daran oder hat es vor. */
+export const underway = (j: ArchiveJob) => ["waiting", "running", "cleaning"].includes(j.status);
+
+/** Stand in der Zeile, ohne Prozente. `stopping`: „Abbrechen“ ist geklickt. */
+export function jobText(j: ArchiveJob, stopping = false): string {
+  switch (j.status) {
+    case "offered": return tr("fertig geladen");
+    case "waiting": return tr("wartet");
+    case "running": return tr(stopping ? "Wird abgebrochen …" : "Wird entpackt …");
+    case "cleaning": return tr("räumt auf …");
+    case "password": return tr("Passwort nötig");
+    case "problem": return j.error ? explain(j.error) : tr("Teile fehlen, laden noch oder sind beschädigt");
+    case "done": return [tr("entpackt"), ...(j.note ? [explain(j.note)] : [])].join(" · ");
+  }
 }

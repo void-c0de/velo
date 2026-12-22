@@ -41,7 +41,6 @@ export const EN: Record<string, string> = {
   "Fertige Dateien bleiben auf der Platte.": "Finished files stay on your drive.",
 
   // Entpacken
-  "Entpackt: {name}": "Extracted: {name}",
   "Archiv entpacken?": "Extract archive?",
   "Velo legt die Dateien neben dem Archiv in einem eigenen Ordner ab.": "Velo puts the files in their own folder next to the archive.",
   "Passwort (optional)": "Password (optional)",
@@ -80,6 +79,19 @@ export const EN: Record<string, string> = {
   "möglicherweise beschädigt": "possibly damaged",
   Entpacken: "Extract",
   "Entpacken …": "Extract…",
+  "Alle entpacken": "Extract all",
+  "Alle ausblenden": "Hide all",
+  "{name} ausblenden": "Hide {name}",
+  "{name} nicht entpacken": "Do not extract {name}",
+  "Wird schon entpackt: {name}": "Already being extracted: {name}",
+  "fertig geladen": "ready to extract",
+  "räumt auf …": "cleaning up…",
+  "Passwort nötig": "password needed",
+  Eingeben: "Enter",
+  Ansehen: "View",
+  "Teile fehlen, laden noch oder sind beschädigt": "Parts are missing, still downloading or damaged",
+  entpackt: "extracted",
+  "Kein gemerktes Passwort passt.": "None of the saved passwords work.",
 
   // Über den Browser
   "Downloads über den Browser": "Downloads via browser",

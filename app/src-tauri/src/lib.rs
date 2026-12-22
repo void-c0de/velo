@@ -979,7 +979,6 @@ pub fn run() {
             archive_queue::extract_archive,
             archive_queue::dismiss_archives,
             archive_passwords::archive_passwords,
-            archive_passwords::remember_archive_password,
             archive_passwords::forget_archive_password,
             subscribe,
             get_settings,

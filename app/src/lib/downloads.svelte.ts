@@ -7,7 +7,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { SvelteSet } from "svelte/reactivity";
 import { kindOf } from "./format";
-import { reloadPlan } from "./archive";
+import { reloadPlan, underway } from "./archive";
 import { copyText } from "./clipboard";
 import { Files } from "./files.svelte";
 import { updates } from "./updates.svelte";
@@ -22,7 +22,7 @@ import { applyMove, queueOrder, type Move, type Plan } from "./order";
 import { arrange, indexPacks, loadingParts, parsePacks, planRowDrop, planRows, possibleMoves, toRows, type Pack, type PackIndex } from "./packs";
 import { needsConfirm } from "./removal";
 import { byClick, byKey, markOnly, markState, NONE, pick, trim, type Mods, type Selection } from "./selection";
-import type { Added, BrowserJob, Duplicate, FileMode, Filter, GrabLink, GrabPackage, Item, NetStatus, PartProblem, Pending, Removed, SegView, Settings, Tick, ToastAction } from "./types";
+import type { Added, ArchiveJob, BrowserJob, Duplicate, FileMode, Filter, GrabLink, GrabPackage, Item, NetStatus, PartProblem, Pending, Removed, SegView, Settings, Tick, ToastAction } from "./types";
 
 export interface Live {
   speed: number;
@@ -111,7 +111,11 @@ class Downloads {
   settingsOpen = $state(false);
   /** Links, die gerade über den Browser geholt werden */
   browserJobs = $state<BrowserJob[]>([]);
-  /** `test`: gleich prüfen, statt auf „Entpacken“ zu warten */
+  /** Archive, die Velo entpackt oder anbietet */
+  archiveJobs = $state<ArchiveJob[]>([]);
+  /** Aufträge, bei denen „Abbrechen“ schon geklickt ist */
+  stopping = $state<number[]>([]);
+  /** Offenes Archiv-Fenster. `test`: gleich prüfen, statt auf „Entpacken“ zu warten */
   archiveOffers = $state<(Pick<Item, "id" | "filename"> & { test?: boolean })[]>([]);
   /** Befehle, die noch laufen: Knöpfe gesperrt, Zeile zeigt die Reaktion */
   pending = $state<Record<number, Pending>>({});
@@ -242,6 +246,8 @@ class Downloads {
       void this.refresh();
     });
     this.browserJobs = await invoke<BrowserJob[]>("browser_jobs");
+    await listen<ArchiveJob[]>("velo://archives", (e) => this.#showArchives(e.payload));
+    this.archiveJobs = await invoke<ArchiveJob[]>("archive_jobs");
     await this.files.init();
     await listen("velo://clicknload", () => this.#takeClicknLoad());
     await this.#takePending();
@@ -315,6 +321,7 @@ class Downloads {
     this.items = next;
     this.#byId = new Map(this.items.map((i) => [i.id, i]));
     this.#checkMenu();
+    this.archiveOffers = this.archiveOffers.filter((o) => this.#byId.has(o.id));
     for (const id of Object.keys(this.starting).map(Number)) {
       if (this.#byId.get(id)?.state !== "queued") delete this.starting[id];
     }
@@ -374,8 +381,6 @@ class Downloads {
     if (t.state === "done") {
       this.files.missing.delete(it.id);
       this.#announce("done", it.filename, describeFinished);
-      const archive = archiveToOffer(it, this.items);
-      if (archive) this.offerArchive(archive);
     } else if (t.state === "failed") {
       this.#announce("failed", { name: it.filename, error: t.error ?? tr("Fehler") }, describeFailed);
     }
@@ -536,13 +541,56 @@ class Downloads {
     return item.state === "done" && isArchive(item.filename);
   }
 
+  /** Offener Auftrag für das Archiv, zu dem dieser Eintrag gehört. Er trägt die Nummer von Teil 1. */
+  archiveJob(item: Item): ArchiveJob | undefined {
+    const ids = new Set([item.id, ...archiveParts(item, this.items).map((i) => i.id)]);
+    return this.archiveJobs.find((j) => j.status !== "done" && ids.has(j.id));
+  }
+
+  #showArchives(jobs: ArchiveJob[]) {
+    const old = new Map(this.archiveJobs.map((j) => [j.key, j.status]));
+    const now = new Map(jobs.map((j) => [j.key, j.status]));
+    this.archiveJobs = jobs;
+    this.stopping = this.stopping.filter((key) => now.get(key) === "running");
+    // Beim Aufräumen verschwinden Einträge, ohne dass ein Tick kommt. War es zu kurz, um es zu
+    // sehen, steht der Auftrag gleich auf „done“.
+    const cleaned = [...old].some(([key, s]) => s === "cleaning" && now.get(key) !== s);
+    if (cleaned || jobs.some((j) => j.status === "done" && old.get(j.key) !== "done")) void this.refresh().then(() => this.trimSelection());
+  }
+
+  /** `null`: alle Angebote */
+  async startArchives(keys: number[] | null) {
+    await this.#call("start_archives", { keys }, false);
+  }
+
+  /** Blendet aus oder bricht ab. `null`: alles, was weder läuft noch wartet */
+  async dismissArchives(keys: number[] | null) {
+    const running = this.archiveJobs.filter((j) => j.status === "running" && keys?.includes(j.key)).map((j) => j.key);
+    this.stopping = [...this.stopping, ...running];
+    if (!(await this.#call("dismiss_archives", { keys }, false))) this.stopping = this.stopping.filter((key) => !running.includes(key));
+  }
+
+  /** „Eingeben“ und „Ansehen“ */
+  openArchiveJob(job: ArchiveJob) {
+    const item = this.#byId.get(job.id);
+    if (!item) return;
+    if (this.canExtract(item)) this.offerArchive(item);
+    else this.toast("info", explain("Das Archiv wird erst nach Abschluss des Downloads entpackt."));
+  }
+
+  /** Öffnet das Fenster, immer nur auf Klick. Ist das Archiv schon dran, sagt das ein Hinweis. */
   offerArchive(item: Item, test = false) {
+    const job = this.archiveJob(item);
+    if (job && underway(job)) {
+      this.#announce("unpacking", null, () => ({ kind: "info", text: tr("Wird schon entpackt: {name}", { name: job.name }) }));
+      return;
+    }
     if (this.canExtract(item) && !this.archiveOffers.some((offer) => offer.id === item.id)) {
       this.archiveOffers.push({ id: item.id, filename: item.filename, test });
     }
   }
 
-  /** Genau diese Archivteile neu laden. Sind alle da, bietet Velo das Entpacken wieder an. */
+  /** Genau diese Archivteile neu laden. Sind alle da, macht die Warteschlange weiter. */
   async reloadParts(problems: PartProblem[]) {
     const { again, resume } = reloadPlan(problems);
     if (again.length) await this.#call("redownload_items", { ids: again }, false);
@@ -550,7 +598,7 @@ class Downloads {
     await this.refresh();
   }
 
-  /** „Entpacken …“ für einen Eintrag oder alle Teile eines Archivs: angeboten wird Teil 1. */
+  /** „Entpacken …“ für einen Eintrag oder alle Teile eines Archivs: Das Fenster zeigt Teil 1. */
   openArchive(ids: number[]) {
     const first = this.items.find((i) => i.id === ids[0]);
     const archive = first && (archiveToOffer(first, this.items) ?? (ids.length === 1 ? first : null));

@@ -110,11 +110,6 @@ pub async fn archive_passwords() -> Res<Vec<String>> {
 }
 
 #[tauri::command]
-pub async fn remember_archive_password(password: String) -> Res<()> {
-    with_vault(move |v| remember(v, &password)).await
-}
-
-#[tauri::command]
 pub async fn forget_archive_password(password: String) -> Res<()> {
     with_vault(move |v| forget(v, &password)).await
 }

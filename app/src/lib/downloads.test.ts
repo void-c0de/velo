@@ -1,7 +1,7 @@
 // Zustand der Oberfläche gegen ein nachgestelltes Backend.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { applyMove, queueOrder } from "./order";
-import type { Added, Item, Settings, Tick } from "./types";
+import type { Added, ArchiveJob, Item, Settings, Tick } from "./types";
 
 type Args = Record<string, unknown>;
 const api = vi.hoisted(() => ({
@@ -61,6 +61,7 @@ async function load(list: Item[]) {
     set_settings: () => ({ interface: null, ip: null, blocked: false }),
     net_status: () => ({ interface: null, ip: null, blocked: false }),
     browser_jobs: () => [],
+    archive_jobs: () => [],
     take_pending: () => [],
     take_clicknload: () => [],
     check_for_update: () => ({ current: "1", available: null }),
@@ -477,12 +478,118 @@ describe("Meldungen", () => {
     const t: Tick = { id: 1, state: "done", done: 100, total: 100, speed: 0, connections: 0, segments: null, error: null };
     api.channel!.onmessage([t]);
     expect(dl.toasts.map((x) => x.text)).toEqual(["Fertig: a.zip"]);
-    expect(dl.archiveOffers.map((o) => o.id)).toEqual([1]);
+    // Das Angebot kommt aus Rust, ein Fenster öffnet sich nie von selbst
+    expect(dl.archiveOffers).toEqual([]);
   });
 });
 
 describe("Archive", () => {
-  it("lädt beschädigte Teile neu und bietet das Archiv danach wieder an", async () => {
+  const job = (key: number, status: ArchiveJob["status"], x: Partial<ArchiveJob> = {}): ArchiveJob => ({
+    key, id: 1, name: "a.part1.rar", status, percent: 0, error: null, folder: null, note: null, ...x,
+  });
+  const show = async (...jobs: ArchiveJob[]) => {
+    api.events["velo://archives"]({ payload: jobs });
+    await flush();
+  };
+  const parts = () => [item(1, "done", "a.part1.rar"), item(2, "done", "a.part2.rar"), item(3, "done", "b.zip")];
+  const sent = (cmd: string) => api.calls.filter((c) => c.cmd === cmd).map((c) => c.args);
+
+  it("holt die Aufträge beim Start und folgt danach den Meldungen", async () => {
+    await load(parts());
+    api.handlers.archive_jobs = () => [job(1, "offered")];
+    const { dl } = await import("./downloads.svelte");
+    await dl.init();
+    expect(dl.archiveJobs.map((j) => j.status)).toEqual(["offered"]);
+    await show(job(1, "running", { percent: 7 }), job(2, "waiting", { id: 3 }));
+    expect(dl.archiveJobs.map((j) => [j.key, j.percent])).toEqual([[1, 7], [2, 0]]);
+  });
+
+  it("nach dem Aufräumen zeigt nichts mehr auf die entfernten Teile", async () => {
+    const { dl } = await load(parts());
+    await show(job(1, "cleaning"));
+    dl.trimSelection();
+    dl.click(dl.rows.find((r) => r.pack)!.id);
+    expect(dl.markedPack?.parts.map((i) => i.id).sort()).toEqual([1, 2]);
+    dl.menu = { x: 0, y: 0, ids: [1, 2], entries: [], order: [1, 2, 3] };
+    dl.archiveOffers = [{ id: 1, filename: "a.part1.rar" }];
+    rows = [parts()[2]];
+    await show(job(1, "done", { folder: "C:/a.entpackt" }));
+    expect([dl.items.map((i) => i.id), dl.rows.map((r) => r.id)]).toEqual([[3], [3]]);
+    expect([dl.selected, dl.marked.size, dl.markedPack, dl.menu, dl.archiveOffers]).toEqual([null, 0, null, null, []]);
+  });
+
+  it("die Liste kommt auch neu, wenn das Aufräumen zu kurz war, um es zu sehen", async () => {
+    const { dl } = await load(parts());
+    await show(job(1, "running"));
+    let before = count("list");
+    await show(job(1, "running", { percent: 50 }));
+    expect(count("list")).toBe(before);
+    rows = [parts()[2]];
+    await show(job(1, "done"));
+    expect(dl.items.map((i) => i.id)).toEqual([3]);
+    before = count("list");
+    await show(job(1, "done"));
+    expect(count("list")).toBe(before);
+    // Scheitert das Aufräumen, kann trotzdem schon etwas weg sein
+    await show(job(2, "cleaning"));
+    before = count("list");
+    await show(job(2, "problem"));
+    expect(count("list")).toBeGreaterThan(before);
+  });
+
+  it("was schon entpackt wird, öffnet kein Fenster, auch nicht über Teil 2", async () => {
+    const { dl } = await load(parts());
+    for (const status of ["waiting", "running", "cleaning"] as const) {
+      await show(job(1, status));
+      dl.offerArchive(dl.items[1]);
+      dl.offerArchive(dl.items[0], true);
+      dl.openArchive([1, 2]);
+    }
+    expect(dl.archiveOffers).toEqual([]);
+    expect(dl.toasts.map((t) => t.text)).toEqual(["Wird schon entpackt: a.part1.rar"]);
+    dl.offerArchive(dl.items[2]);
+    expect(dl.archiveOffers.map((o) => o.id)).toEqual([3]);
+  });
+
+  it("wartet ein Auftrag auf den Nutzer, öffnet sich das Fenster", async () => {
+    const { dl } = await load(parts());
+    for (const status of ["offered", "password", "problem", "done"] as const) {
+      await show(job(1, status));
+      dl.openArchiveJob(dl.archiveJobs[0]);
+      expect(dl.archiveOffers.map((o) => o.id)).toEqual([1]);
+      dl.dismissArchive(1);
+    }
+    expect(dl.toasts).toEqual([]);
+  });
+
+  it("lädt Teil 1 gerade neu, sagt „Ansehen“ das, statt nichts zu tun", async () => {
+    const { dl } = await load([item(1, "running", "a.part1.rar")]);
+    await show(job(1, "problem"));
+    dl.openArchiveJob(dl.archiveJobs[0]);
+    expect(dl.archiveOffers).toEqual([]);
+    expect(dl.toasts.map((t) => t.text)).toEqual(["Das Archiv wird erst nach Abschluss des Downloads entpackt."]);
+  });
+
+  it("Befehle gehen mit der Nummer des Auftrags hinaus, Fehler werden gezeigt", async () => {
+    const { dl } = await load(parts());
+    await show(job(7, "running"), job(8, "offered", { id: 3 }));
+    await dl.startArchives([8]);
+    await dl.startArchives(null);
+    expect(sent("start_archives")).toEqual([{ keys: [8] }, { keys: null }]);
+    await dl.dismissArchives([7]);
+    expect([sent("dismiss_archives"), dl.stopping]).toEqual([[{ keys: [7] }], [7]]);
+    await show(job(7, "running", { percent: 9 }));
+    expect(dl.stopping).toEqual([7]);
+    // Kam der Abbruch zu spät, darf ein neuer Versuch nicht nach Abbrechen aussehen
+    await show(job(7, "problem", { error: "x" }));
+    expect(dl.stopping).toEqual([]);
+    await show(job(7, "running"));
+    api.handlers.dismiss_archives = () => Promise.reject("geht nicht");
+    await dl.dismissArchives([7]);
+    expect([dl.stopping, dl.toasts.map((t) => t.text)]).toEqual([[], ["geht nicht"]]);
+  });
+
+  it("lädt beschädigte Teile neu und öffnet danach nichts von selbst", async () => {
     const parts = [item(1, "done", "a.part1.rar"), item(2, "done", "a.part2.rar"), item(3, "paused", "a.part3.rar")];
     const { dl } = await load(parts);
     dl.offerArchive(dl.items[0], true);
@@ -499,7 +606,8 @@ describe("Archive", () => {
     rows = parts.map((p) => ({ ...p, state: "done" as const }));
     await dl.reload();
     api.channel!.onmessage([{ id: 2, state: "done", done: 100, total: 100, speed: 0, connections: 0, segments: null, error: null }]);
-    expect(dl.archiveOffers.map((o) => o.id)).toEqual([1]);
+    expect(dl.toasts.map((t) => t.text)).toEqual(["Fertig: a.part2.rar"]);
+    expect(dl.archiveOffers).toEqual([]);
   });
 });
 

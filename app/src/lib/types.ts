@@ -181,6 +181,22 @@ export interface BrowserJob {
   page_first: boolean;
 }
 
+/** Archiv, das Velo entpackt oder zum Entpacken anbietet */
+export interface ArchiveJob {
+  /** Nummer des Auftrags. Die des Eintrags kann nach dem Aufräumen neu vergeben sein. */
+  key: number;
+  /** Eintrag von Teil 1 */
+  id: number;
+  name: string;
+  status: "offered" | "waiting" | "running" | "cleaning" | "password" | "problem" | "done";
+  percent: number;
+  /** Bei „password“ und „problem“. Ohne Text stimmt etwas mit den Teilen nicht. */
+  error: string | null;
+  /** Dort liegt das Entpackte */
+  folder: string | null;
+  note: string | null;
+}
+
 /** Teil eines Archivs, der dem Entpacken im Weg steht */
 export interface PartProblem {
   /** Eintrag in der Liste. Ohne ihn kann Velo den Teil nicht neu laden. */
