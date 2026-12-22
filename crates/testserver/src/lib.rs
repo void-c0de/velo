@@ -40,6 +40,8 @@ pub struct Config {
     /// Stoerungen, reihum: Anfrage `n` bekommt `faults[n % len]`. Die Ein-Byte-Abfrage vor dem
     /// Laden zaehlt mit, nur `Status` wirkt auch auf sie.
     pub faults: Vec<Fault>,
+    /// `Retry-After` bei [`Fault::Status`] und bei zu vielen Verbindungen
+    pub retry_after: Option<String>,
     pub size: u64,
     /// Beantwortet `Range`-Header mit 206.
     pub ranges: bool,
@@ -79,6 +81,7 @@ impl Config {
     pub fn new(size: u64) -> Self {
         Self {
             faults: vec![],
+            retry_after: None,
             size,
             ranges: true,
             throttle_bps: None,
@@ -303,6 +306,14 @@ impl Drop for ActiveGuard {
     }
 }
 
+fn busy(code: u16, cfg: &Config) -> Response<Body> {
+    let mut rb = Response::builder().status(code);
+    if let Some(v) = &cfg.retry_after {
+        rb = rb.header(header::RETRY_AFTER, v);
+    }
+    rb.body(Body::from("busy")).unwrap()
+}
+
 async fn serve_file(State(s): State<Arc<Inner>>, headers: HeaderMap) -> Response<Body> {
     let cfg = s.cfg.lock().unwrap().clone();
     let n = s.stats.requests.fetch_add(1, Ordering::SeqCst);
@@ -322,17 +333,14 @@ async fn serve_file(State(s): State<Arc<Inner>>, headers: HeaderMap) -> Response
     };
     if let Fault::Status(code) = fault {
         s.stats.rejected.fetch_add(1, Ordering::SeqCst);
-        return Response::builder().status(code).body(Body::from("busy")).unwrap();
+        return busy(code, &cfg);
     }
 
     let now = s.stats.active.fetch_add(1, Ordering::SeqCst) + 1;
     let guard = ActiveGuard(s.stats.clone(), cfg.release_delay);
     if cfg.max_conns.is_some_and(|max| now > max) {
         s.stats.rejected.fetch_add(1, Ordering::SeqCst);
-        return Response::builder()
-            .status(StatusCode::SERVICE_UNAVAILABLE)
-            .body(Body::from("busy"))
-            .unwrap();
+        return busy(503, &cfg);
     }
     s.stats.peak_active.fetch_max(now, Ordering::SeqCst);
 

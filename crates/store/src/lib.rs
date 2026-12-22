@@ -444,6 +444,12 @@ impl Store {
         Ok(())
     }
 
+    /// Hebt die Wartezeit auf.
+    pub fn undefer(&self, id: i64) -> Result<()> {
+        self.db.execute("UPDATE downloads SET retry_at = NULL WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
     pub fn set_path_and_info(&self, id: i64, path: &Path, info: &ProbeInfo) -> Result<()> {
         self.db.execute(
             "UPDATE downloads SET path = ?2, info = ?3 WHERE id = ?1",

@@ -1,0 +1,211 @@
+//! Server ausgelastet (429, 503 und Verwandte): warten statt scheitern.
+
+use super::*;
+use std::sync::atomic::Ordering;
+use velo_testserver::{Config, Fault, Page, TestServer, expected_sha256, sha256_file, spawn, spawn_pages};
+
+const TEXT: &str = "Der Server ist gerade ausgelastet. Velo versucht es von selbst weiter.";
+const SIZE: u64 = 64 * 1024;
+
+fn open(dir: &Path) -> Manager {
+    let s = Settings { max_parallel: 1, connections: 1, auto_parallel: false, ..Settings::new(dir.join("dl")) };
+    Manager::open(&dir.join("velo.db"), s).unwrap()
+}
+
+fn refuses(status: u16, retry_after: Option<&str>) -> Config {
+    Config { faults: vec![Fault::Status(status)], retry_after: retry_after.map(Into::into), ..Config::new(SIZE) }
+}
+
+fn asked(srv: &TestServer) -> usize {
+    srv.stats.requests.load(Ordering::SeqCst)
+}
+
+async fn until(m: &Manager, id: i64, pred: impl Fn(&Item) -> bool) -> Item {
+    let t = Instant::now();
+    loop {
+        m.tick(false);
+        let it = m.get(id).unwrap();
+        if pred(&it) {
+            return it;
+        }
+        assert!(t.elapsed() < Duration::from_secs(40), "{it:?}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Eintrag, dessen Start der Server mit `cfg` beantwortet hat
+async fn refused(m: &Manager, srv: &TestServer, cfg: Config) -> Item {
+    srv.set(Config::new(SIZE));
+    let it = m.add(&srv.url("/file"), AddOptions::default()).await.unwrap();
+    srv.set(cfg);
+    m.resume(it.id).await.unwrap();
+    m.fill_slots().await;
+    m.get(it.id).unwrap()
+}
+
+/// So viele Sekunden wartet der Eintrag noch, mit Spielraum fuers Runden
+fn waits(it: &Item, seconds: i64) -> bool {
+    let left = it.retry_at.unwrap_or(0) - unix_seconds();
+    (seconds - 5..=seconds + 1).contains(&left)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn genannte_wartezeit_gilt_auch_nach_neustart_und_belegt_keinen_platz() {
+    let (srv, other) = (spawn(Config::new(SIZE)).await, spawn(Config::new(SIZE)).await);
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    let it = refused(&m, &srv, refuses(503, Some("3600"))).await;
+    assert_eq!((it.state, it.error.as_deref()), (State::Queued, Some(TEXT)));
+    assert!(waits(&it, 3600), "{it:?}");
+    drop(m);
+
+    let m = open(dir.path());
+    let again = m.get(it.id).unwrap();
+    assert_eq!((again.state, again.retry_at, again.error.as_deref()), (State::Queued, it.retry_at, Some(TEXT)));
+    let before = asked(&srv);
+    let next = m.add(&other.url("/file"), AddOptions { start: true, ..Default::default() }).await.unwrap();
+    until(&m, next.id, |i| i.state == State::Done).await;
+    m.fill_slots().await;
+    assert_eq!(asked(&srv), before, "zu frueh gefragt");
+
+    // Von Hand geht es sofort weiter
+    srv.set(Config::new(SIZE));
+    m.resume(it.id).await.unwrap();
+    let done = until(&m, it.id, |i| i.state == State::Done).await;
+    assert_eq!((done.retry_at, done.error), (None, None));
+    assert_eq!(sha256_file(Path::new(&done.path)), expected_sha256(SIZE));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wartezeit_als_datum_und_hoechstens_ein_tag() {
+    let srv = spawn(Config::new(SIZE)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    for (header, seconds) in [("99999999999", 86_400), ("Fri, 31 Dec 2100 23:59:59 GMT", 86_400), ("Unsinn", 30), ("0", 0)] {
+        let it = refused(&m, &srv, refuses(429, Some(header))).await;
+        assert_eq!(it.state, State::Queued, "{header}: {it:?}");
+        assert!(waits(&it, seconds), "{header}: {it:?}");
+        m.remove(it.id, true).await.unwrap();
+        assert!(m.list().unwrap().is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ohne_angabe_waechst_der_abstand_bis_velo_aufgibt() {
+    let srv = spawn(Config::new(SIZE)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    for status in [429, 503, 500, 502, 504, 408] {
+        let mut it = refused(&m, &srv, refuses(status, None)).await;
+        let mut waited = Vec::new();
+        while it.state == State::Queued {
+            assert_eq!(it.error.as_deref(), Some(TEXT), "{status}");
+            waited.push(it.retry_at.unwrap() - unix_seconds());
+            assert!(waited.len() < 100, "{status}: gibt nie auf");
+            m.fill_slots_with_clock(|| unix_seconds() + 100_000).await;
+            it = m.get(it.id).unwrap();
+        }
+        assert!((25..=31).contains(&waited[0]) && (55..=61).contains(&waited[1]), "{status}: {waited:?}");
+        assert!((1795..=1801).contains(waited.last().unwrap()), "{status}: {waited:?}");
+        assert_eq!(waited.len(), 20, "{status}");
+        assert_eq!((it.state, it.retry_at), (State::Failed, None));
+        assert_eq!(it.error.as_deref(), Some("Der Server war bei jedem Versuch ausgelastet. Versuche es später noch einmal."));
+        // „Erneut versuchen“ zaehlt wieder von vorn
+        m.resume(it.id).await.unwrap();
+        m.fill_slots().await;
+        assert!(waits(&m.get(it.id).unwrap(), 30), "{status}");
+        m.remove(it.id, true).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn abgelehnte_links_bleiben_fehler() {
+    let srv = spawn(Config::new(SIZE)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    for status in [401, 403, 404, 410] {
+        let it = refused(&m, &srv, refuses(status, Some("60"))).await;
+        assert_eq!((it.state, it.retry_at), (State::Failed, None), "{status}: {it:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pausiert_und_fortgesetzt_startet_sofort() {
+    let srv = spawn(Config::new(SIZE)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    let it = refused(&m, &srv, refuses(429, Some("3600"))).await;
+    m.pause(it.id).await.unwrap();
+    let paused = m.get(it.id).unwrap();
+    assert_eq!((paused.state, paused.error, paused.retry_at), (State::Paused, None, None));
+    srv.set(Config::new(SIZE));
+    m.resume(it.id).await.unwrap();
+    until(&m, it.id, |i| i.state == State::Done).await;
+}
+
+/// Eine vom Hoster verlangte Wartezeit laesst sich dagegen nicht ueberspringen.
+#[tokio::test(flavor = "multi_thread")]
+async fn frist_des_hosters_gilt_auch_beim_fortsetzen() {
+    let srv = spawn(Config::new(SIZE)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    let at = unix_seconds() + 600;
+    let it = m.add(&srv.url("/file"), AddOptions { start: true, scheduled_at: Some(at), ..Default::default() }).await.unwrap();
+    m.inner.store.lock().unwrap().defer(it.id, at).unwrap();
+    m.schedule(it.id, None).await.unwrap();
+    m.resume(it.id).await.unwrap();
+    m.fill_slots().await;
+    assert_eq!(m.get(it.id).unwrap().retry_at, Some(at));
+    assert_eq!(asked(&srv), 0);
+}
+
+/// Mitten im Laden: Das Geladene bleibt, und die Versuche zaehlen von vorn.
+#[tokio::test(flavor = "multi_thread")]
+async fn unterwegs_ausgelastet_behaelt_das_geladene() {
+    let size = 2 << 20;
+    let slow = Config { throttle_bps: Some(512 * 1024), ..Config::new(size) };
+    let srv = spawn(slow.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    let it = m.add(&srv.url("/file"), AddOptions::default()).await.unwrap();
+    m.inner.retries.lock().unwrap().insert(it.id, Retry { at: Instant::now(), tries: 0, busy: 15 });
+    // Nach 300 KB reisst die Antwort ab, danach lehnt der Server jede weitere ab
+    srv.set(Config { faults: vec![Fault::Drop(300 * 1024)], ..slow });
+    m.inner.store.lock().unwrap().set_state(it.id, State::Queued, None).unwrap();
+    m.fill_slots().await;
+    srv.set(Config { faults: vec![Fault::Status(503)], retry_after: Some("3600".into()), ..Config::new(size) });
+    let row = until(&m, it.id, |i| i.state != State::Running).await;
+    assert_eq!((row.state, row.error.as_deref()), (State::Queued, Some(TEXT)));
+    assert!(waits(&row, 3600), "{row:?}");
+    assert_eq!(m.inner.retries.lock().unwrap()[&it.id].busy, 1, "neue Daten setzen den Zaehler zurueck");
+    let row = until(&m, it.id, |i| i.done > 0).await;
+    assert!(row.done >= 200 * 1024, "{row:?}");
+
+    srv.set(Config::new(size));
+    let before = srv.stats.starts.lock().unwrap().len();
+    m.resume(it.id).await.unwrap();
+    let done = until(&m, it.id, |i| i.state == State::Done).await;
+    assert!(srv.stats.starts.lock().unwrap()[before..].iter().all(|s| *s > 0), "von vorn geladen");
+    assert_eq!(sha256_file(Path::new(&done.path)), expected_sha256(size));
+}
+
+/// Seiten bekannter Hoster ohne Zeitangabe: derselbe Weg, nicht „Keine Verbindung“.
+#[tokio::test(flavor = "multi_thread")]
+async fn ausgelasteter_hoster_ohne_zeitangabe_wartet() {
+    let srv = spawn_pages(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    m.override_hoster("https://pixeldrain.com", &srv.url(""));
+    let at = unix_seconds() + 600;
+    for status in [429, 502, 503] {
+        srv.set(vec![Page::json("/api/file/voll/info", "{}").status(status)]);
+        let url = "https://pixeldrain.com/u/voll";
+        let it = m.add(url, AddOptions { start: true, scheduled_at: Some(at), ..Default::default() }).await.unwrap();
+        m.schedule(it.id, None).await.unwrap();
+        m.fill_slots().await;
+        let row = m.get(it.id).unwrap();
+        assert_eq!((row.state, row.error.as_deref()), (State::Queued, Some(TEXT)), "{status}");
+        assert!(waits(&row, 30), "{status}: {row:?}");
+        m.remove(it.id, true).await.unwrap();
+    }
+}

@@ -46,11 +46,8 @@ pub async fn probe(client: &reqwest::Client, url: &str, headers: &HeaderMap) -> 
         .send()
         .await?;
     let st = resp.status().as_u16();
-    if st == 429 || st == 503 {
-        return Err(Error::Throttled(st));
-    }
     if !resp.status().is_success() {
-        return Err(Error::Status(st));
+        return Err(Error::refused(&resp));
     }
     let h = resp.headers();
     let get = |k: header::HeaderName| h.get(k).and_then(|v| v.to_str().ok()).map(str::to_string);

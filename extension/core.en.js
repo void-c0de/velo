@@ -133,6 +133,8 @@ export const CORE_EN = {
   "Der Download startet erst im Browser. Velo holt die Datei über deinen Browser.": "This download only starts in a browser. Velo will get the file through your browser.",
   "Link enthält {n} Dateien: bitte im LinkGrabber einzeln hinzufügen": "This link contains {n} files: please add them individually in the LinkGrabber",
   "Keine Verbindung. Velo versucht es von selbst weiter.": "No connection. Velo will keep retrying automatically.",
+  "Der Server ist gerade ausgelastet. Velo versucht es von selbst weiter.": "The server is busy right now. Velo will keep retrying automatically.",
+  "Der Server war bei jedem Versuch ausgelastet. Versuche es später noch einmal.": "The server was busy on every attempt. Try again later.",
   "Der Hoster liefert eine Webseite statt der Datei.": "The file host returned a web page instead of the file.",
   "Hoster liefert eine Webseite statt der Datei": "The file host returned a web page instead of the file",
   "Wartet auf Netzwerkschnittstelle „{}“": "Waiting for network adapter “{}”",

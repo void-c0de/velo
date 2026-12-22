@@ -111,6 +111,8 @@ export function waitingText(
 ): string {
   const at = deadline(item, now);
   if (at !== null && at <= MAX_DATE) {
+    // Der Kern nennt einen Grund: Dann ist der Server nur ausgelastet
+    if (at === item.retry_at && item.error) return explain(item.error);
     const time = new Date(at * 1000).toLocaleString(i18n.locale);
     return tr(at === item.retry_at ? "Hoster-Wartezeit bis {time}" : "Start geplant für {time}", { time });
   }

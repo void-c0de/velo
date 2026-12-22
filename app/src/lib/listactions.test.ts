@@ -30,6 +30,9 @@ describe("canStartNow", () => {
     expect(canStartNow({ state: "queued", scheduled_at: 200 }, 100)).toBe(true);
     expect(canStartNow({ state: "running" }, 100)).toBe(false);
   });
+  it("ist nur der Server ausgelastet, geht es von Hand sofort", () => {
+    expect(canStartNow({ state: "queued", retry_at: 200, error: "Der Server ist gerade ausgelastet. Velo versucht es von selbst weiter." }, 100)).toBe(true);
+  });
 });
 
 describe("neighbor", () => {

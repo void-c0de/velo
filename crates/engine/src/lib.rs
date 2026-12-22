@@ -20,6 +20,6 @@ pub mod probe;
 mod version;
 
 pub use download::{Download, Engine, EngineConfig, Progress, Request, SegView, mark_sparse, part_path};
-pub use error::{Error, Result};
+pub use error::{Error, Refusal, Result};
 pub use fault::Step;
 pub use probe::ProbeInfo;

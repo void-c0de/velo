@@ -132,6 +132,12 @@ describe("waitingText", () => {
     expect(waitingText(it_(1, { scheduled_at: 200 }), opts)).toBe(`Start geplant für ${when}`);
     expect(waitingText(it_(1, { retry_at: 200, scheduled_at: 150 }), { ...opts, blocked: "Mullvad" })).toBe(`Hoster-Wartezeit bis ${when}`);
   });
+  it("ist der Server ausgelastet, steht der Grund dort und nicht nur eine Uhrzeit", () => {
+    const busy = "Der Server ist gerade ausgelastet. Velo versucht es von selbst weiter.";
+    expect(waitingText(it_(1, { retry_at: 200, error: busy }), opts)).toBe(busy);
+    const when = new Date(300_000).toLocaleString("de-DE");
+    expect(waitingText(it_(1, { retry_at: 200, scheduled_at: 300, error: busy }), opts)).toBe(`Start geplant für ${when}`);
+  });
   it("abgelaufene Termine zählen nicht mehr", () => {
     expect(waitingText(it_(1, { scheduled_at: 99 }), opts)).toBe("Wartet · Platz 3");
   });

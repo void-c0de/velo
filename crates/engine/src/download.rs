@@ -26,6 +26,7 @@ const BUF: usize = 1 << 20;
 /// So viele 429 in Folge gelten bei einer bewaehrten Verbindung als voruebergehend.
 pub(crate) const TRANSIENT_THROTTLES: u32 = 3;
 const MAX_RETRIES: u32 = 8;
+const MAX_PAUSE: Duration = Duration::from_secs(15);
 /// So oft wird bei fremden Kennungen der Inhalt verglichen. Passt er jedes Mal, taugen die ETags
 /// dieses Servers nichts (manche nennen in jeder Antwort einen neuen), nach ebenso vielen
 /// weiteren Vergleichen auch sein Datum nicht.
@@ -711,8 +712,16 @@ async fn run_ranged(sh: Arc<Shared>, conns: usize) -> Result<()> {
 }
 
 pub(crate) fn backoff(fails: u32) -> Duration {
-    let base = 300u64.saturating_mul(1 << fails.min(6)).min(15_000);
+    let base = 300u64.saturating_mul(1 << fails.min(6)).min(MAX_PAUSE.as_millis() as u64);
     Duration::from_millis(base / 2 + fastrand::u64(0..=base / 2))
+}
+
+/// Pause vor dem naechsten Versuch, `None`: aufgeben. Eine kurze Absage beim Segmentwechsel ist
+/// normal, erst danach zaehlt die genannte Wartezeit. Eine lange wartet der Aufrufer ab.
+fn pause(fails: u32, e: &Error) -> Option<Duration> {
+    let named = e.refusal().and_then(|r| r.retry_after).filter(|_| fails >= TRANSIENT_THROTTLES);
+    let named = Duration::from_secs(named.unwrap_or(0));
+    (fails <= MAX_RETRIES && named <= MAX_PAUSE).then(|| backoff(fails).max(named))
 }
 
 async fn worker(sh: Arc<Shared>) -> Result<()> {
@@ -780,12 +789,10 @@ async fn worker(sh: Arc<Shared>) -> Result<()> {
                     }
                 }
                 fails += 1;
-                if fails > MAX_RETRIES {
-                    return Err(e);
-                }
+                let Some(pause) = pause(fails, &e) else { return Err(e) };
                 tokio::select! {
                     _ = sh.cancel.cancelled() => return Ok(()),
-                    _ = tokio::time::sleep(backoff(fails)) => {}
+                    _ = tokio::time::sleep(pause) => {}
                 }
             }
         }
@@ -858,8 +865,7 @@ async fn fetch(sh: &Arc<Shared>, job: Job) -> Result<()> {
                 continue;
             }
             200 | 206 => return Err(Error::RangeMismatch),
-            s @ (429 | 503) => return Err(Error::Throttled(s)),
-            s => return Err(Error::Status(s)),
+            _ => return Err(Error::refused(&resp)),
         }
         if let Some(slot) = sh.accept(&version) {
             break (resp, slot);
@@ -941,12 +947,10 @@ async fn run_single(sh: Arc<Shared>) -> Result<()> {
                     return Err(Error::WrongSize);
                 }
                 fails += 1;
-                if fails > MAX_RETRIES {
-                    return Err(e);
-                }
+                let Some(pause) = pause(fails, &e) else { return Err(e) };
                 tokio::select! {
                     _ = sh.cancel.cancelled() => return Err(Error::Cancelled),
-                    _ = tokio::time::sleep(backoff(fails)) => {}
+                    _ = tokio::time::sleep(pause) => {}
                 }
             }
         }
@@ -957,12 +961,8 @@ async fn single_attempt(sh: &Arc<Shared>) -> Result<()> {
     sh.file.set_len(0)?;
     sh.single_done.store(0, Ordering::Relaxed);
     let resp = sh.send(sh.client.get(&sh.url).headers(sh.headers.clone())).await?;
-    let st = resp.status().as_u16();
-    if st == 429 || st == 503 {
-        return Err(Error::Throttled(st));
-    }
     if !resp.status().is_success() {
-        return Err(Error::Status(st));
+        return Err(Error::refused(&resp));
     }
     if resp.content_length().zip(sh.total).is_some_and(|(now, then)| now != then) {
         return Err(Error::Changed);

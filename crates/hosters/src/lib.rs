@@ -8,7 +8,7 @@
 pub mod generic;
 
 use std::sync::LazyLock;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use base64::Engine as _;
 use regex::Regex;
@@ -66,6 +66,19 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl Error {
+    /// Der Hoster hat geantwortet, kann aber gerade nicht: spaeter noch einmal versuchen
+    pub fn is_busy(&self) -> bool {
+        match self {
+            Error::Limited { .. } => true,
+            Error::Network(m) => {
+                m.strip_prefix("HTTP ").and_then(|s| s.parse().ok()).is_some_and(velo_engine::error::is_busy)
+            }
+            _ => false,
+        }
+    }
+}
+
 impl From<velo_engine::reqwest::Error> for Error {
     fn from(e: velo_engine::reqwest::Error) -> Self {
         // Ohne Adresse: darin stehen oft Zugangsschluessel
@@ -78,22 +91,9 @@ const TOO_SLOW: &str = "Der Hoster antwortet zu langsam.";
 pub type Result<T> = std::result::Result<T, Error>;
 
 fn check_limit(response: &Response) -> Result<()> {
-    let headers = response.headers();
-    let retry_after = headers.get(header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| {
-            let value = value.trim();
-            value.parse::<u64>().ok().or_else(|| {
-                let retry_at = httpdate::parse_http_date(value).ok()?;
-                let now = headers.get(header::DATE)
-                    .and_then(|date| date.to_str().ok())
-                    .and_then(|date| httpdate::parse_http_date(date).ok())
-                    .unwrap_or_else(SystemTime::now);
-                Some(retry_at.duration_since(now).unwrap_or_default().as_secs())
-            })
-        });
+    let retry_after = velo_engine::error::retry_after(response.headers());
     if response.status() == StatusCode::TOO_MANY_REQUESTS
-        || (response.status() == StatusCode::SERVICE_UNAVAILABLE && retry_after.is_some())
+        || (velo_engine::error::is_busy(response.status().as_u16()) && retry_after.is_some())
     {
         return Err(Error::Limited { retry_after });
     }
