@@ -475,13 +475,17 @@ async fn voller_server_wird_nicht_mit_allen_wartenden_abgefragt() {
 #[tokio::test(flavor = "multi_thread")]
 async fn eine_abgelehnte_datei_haelt_die_anderen_nicht_auf() {
     let dir = tempfile::tempdir().unwrap();
-    let (srv, m, _a) = occupied(dir.path(), 1).await;
+    let t = Instant::now();
+    let (srv, m, a) = occupied(dir.path(), 1).await;
     let slow = Config { throttle_bps: Some(512 * 1024), ..Config::new(24 << 20) };
     srv.set(Config { max_per_file: Some(1), ..slow });
     let ids = waiting(&m, &srv, &["a", "x", "y"].map(String::from)).await;
+    let begun = t.elapsed();
     m.fill_slots().await;
     let state = |i: usize| m.get(ids[i]).unwrap().state;
-    assert_eq!([state(0), state(1), state(2)], [State::Queued, State::Running, State::Running]);
+    let a = m.get(a).unwrap();
+    let why = format!("A {:?} mit {} Bytes, abgelehnt {}, {begun:?} bis {:?}", a.state, a.done, srv.stats.rejected.load(Ordering::SeqCst), t.elapsed());
+    assert_eq!([state(0), state(1), state(2)], [State::Queued, State::Running, State::Running], "{why}");
     m.pause_all().await.unwrap();
 }
 
