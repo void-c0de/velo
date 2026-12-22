@@ -2303,7 +2303,7 @@ impl Manager {
                 let last_received = dl.progress_with(false).received;
                 running.insert(row.id, Running { dl, path, serial, last_received, last_at: Instant::now(), speed: 0.0 });
                 starting.remove(&row.id);
-                self.has_room(row.id, host);
+                self.has_room(row.id, &row.url, host);
                 drop(busy);
                 return Ok(());
             }

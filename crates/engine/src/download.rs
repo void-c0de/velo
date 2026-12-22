@@ -289,20 +289,21 @@ impl Engine {
                 tokio::time::sleep(FIRST_ANSWER).await;
             }
             let is_ours = ours();
-            let (gives, freed, others) = {
-                let h = host.lock().unwrap();
+            let (gives, freed) = {
+                let mut h = host.lock().unwrap();
                 if is_ours {
                     crowd.get_or_insert((name, h.left));
+                    h.refused_at = Some(std::time::Instant::now());
                 }
                 // Machen sie schon fuer eine andere Anfrage Platz, reicht er vielleicht auch fuer diese.
                 // Nennt der Server selbst eine Zeit, liegt es nicht an eben beendeten Verbindungen
                 let freed = refusal.retry_after.is_none() && h.just_freed();
-                (h.can_give() || h.has_guests(), freed, h.serving().max(1))
+                (h.can_give() || h.has_guests(), freed)
             };
             let long = fails >= TRANSIENT_THROTTLES && refusal.retry_after.is_some_and(|s| s > MAX_PAUSE.as_secs());
             if fails > PROBE_RETRIES || long || !gives && !freed && guest.is_none() {
                 return Err(match crowd {
-                    Some((host, left)) => Error::Crowded(Crowd { refusal, host, left, others }),
+                    Some((host, left)) => Error::Crowded(Crowd { refusal, host, left }),
                     None => Error::Throttled(refusal),
                 });
             }
@@ -357,9 +358,9 @@ impl Engine {
         self.hosts.lock().unwrap().get(host).map_or(0, |h| h.lock().unwrap().left)
     }
 
-    /// So viele Downloads bedient dieser Server gerade.
-    pub fn serving(&self, host: &str) -> usize {
-        self.hosts.lock().unwrap().get(host).map_or(0, |h| h.lock().unwrap().serving())
+    /// Lehnte dieser Server innerhalb von `time` eine Anfrage ab, waehrend Velo dort selbst lud?
+    pub fn refused_within(&self, host: &str, time: Duration) -> bool {
+        self.hosts.lock().unwrap().get(host).is_some_and(|h| h.lock().unwrap().refused_at.is_some_and(|t| t.elapsed() < time))
     }
 
     /// Wartet dort ein Download noch auf seine erste Antwort?
