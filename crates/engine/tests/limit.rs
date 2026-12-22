@@ -290,3 +290,60 @@ async fn nach_dem_ende_eines_anderen_bleibt_keiner_bei_einer_verbindung() {
     until("B bekommt den Platz von A", || b.progress().connections == 2 || b.is_finished()).await;
     assert!(!b.is_finished(), "B blieb bei einer Verbindung");
 }
+
+/// Der zweite fragt erst an, wenn der erste schon alle Plaetze hat: Auch dafuer gibt der einen ab.
+#[tokio::test(flavor = "multi_thread")]
+async fn voller_server_beantwortet_auch_die_erste_anfrage() {
+    let size = 24 * MB;
+    let srv = spawn(limited(size, 4, MB)).await;
+    let eng = engine(Duration::from_secs(600));
+    let dir = tempfile::tempdir().unwrap();
+    let info = probe(&eng, &srv).await;
+    let (pa, pb) = (dir.path().join("a"), dir.path().join("b"));
+    let a = start(&eng, &info, &pa, 4);
+    until("A belegt alle Plaetze", || srv.stats.active.load(Ordering::SeqCst) == 4).await;
+
+    let info = eng.probe(&srv.url("/file?b"), &Default::default()).await.expect("abgelehnt");
+    let b = start(&eng, &info, &pb, 4);
+    until("beide laden", || a.progress().connections == 2 && b.progress().connections == 2 || a.is_finished()).await;
+    assert!(!a.is_finished(), "B kam nicht zum Zug");
+    finish(a, &pa, size).await;
+    finish(b, &pb, size).await;
+}
+
+/// Kommt der zweite nach der Anfrage doch nicht, laedt der erste bald wieder mit allem.
+#[tokio::test(flavor = "multi_thread")]
+async fn nach_einer_blossen_anfrage_gehoert_wieder_alles_dem_ersten() {
+    let size = 40 * MB;
+    let srv = spawn(limited(size, 3, MB)).await;
+    let eng = engine(Duration::from_secs(600));
+    let dir = tempfile::tempdir().unwrap();
+    let info = probe(&eng, &srv).await;
+    let pa = dir.path().join("a");
+    let a = start(&eng, &info, &pa, 3);
+    until("A belegt alle Plaetze", || srv.stats.active.load(Ordering::SeqCst) == 3).await;
+    eng.probe(&srv.url("/file?b"), &Default::default()).await.expect("abgelehnt");
+    until("A gibt ab", || a.progress().connections == 2).await;
+    until("A hat wieder alle", || a.progress().connections == 3 || a.is_finished()).await;
+    assert!(!a.is_finished());
+    a.cancel();
+}
+
+/// Eine einzige Verbindung kann niemand abgeben: Der Fehler sagt, dass Velo selbst sie belegt.
+#[tokio::test(flavor = "multi_thread")]
+async fn einziger_platz_belegt_nennt_velo_selbst_als_grund() {
+    let srv = spawn(limited(6 * MB, 1, MB)).await;
+    let eng = engine(Duration::from_secs(600));
+    let dir = tempfile::tempdir().unwrap();
+    let info = probe(&eng, &srv).await;
+    let a = start(&eng, &info, &dir.path().join("a"), 1);
+    until("A laedt", || srv.stats.active.load(Ordering::SeqCst) == 1).await;
+    let e = eng.probe(&srv.url("/file?b"), &Default::default()).await.unwrap_err();
+    assert!(e.is_throttle() && e.is_crowded(), "{e:?}");
+    drop(a);
+    srv.set(limited(MB, 0, MB));
+    until("A ist weg", || srv.stats.active.load(Ordering::SeqCst) == 0).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let e = eng.probe(&srv.url("/file?b"), &Default::default()).await.unwrap_err();
+    assert!(e.is_throttle() && !e.is_crowded(), "{e:?}");
+}

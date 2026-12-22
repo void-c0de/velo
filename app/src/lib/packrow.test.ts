@@ -46,6 +46,32 @@ describe("Paketzeile", () => {
     for (const label of ["Teile anzeigen", "Pausieren", "Erneut versuchen", "Im Ordner zeigen", "Entfernen"]) expect(h).toContain(`aria-label="${label}"`);
   });
 
+  it("abgelaufene Links: Zeile und Detailfeld sagen, wie es weitergeht", () => {
+    const click = "Der Link ist abgelaufen. Mit „Fortsetzen“ öffnet Velo die Seite, dort klickst du den Download noch einmal an.";
+    dl.items = [part(1, "done"), part(2, "paused", { error: click }), part(3, "paused", { error: click })];
+    const row = text(html(DownloadList));
+    expect(row).toContain(`1 von 3 fertig · ${click}`);
+    expect(row).toContain("2 Teile brauchen einen neuen Link");
+    dl.click(id);
+    const panel = text(html(DetailPanel));
+    expect(panel).toContain("2 Teile brauchen einen neuen Link");
+    expect(panel.split(click)).toHaveLength(2);
+    // Lädt daneben noch etwas, bleibt der Hinweis
+    dl.items = [part(1, "running"), part(2, "paused", { error: click }), part(3, "failed", { error: "Fehler im Test" })];
+    expect(text(html(DownloadList))).toContain("Fehler bei 1 Teil · 1 Teil braucht einen neuen Link");
+    expect(html(DownloadList)).toContain(`title="Fehler im Test\n${click}"`);
+  });
+
+  it("wer auf einen frischen Link wartet, hat einen Pausenknopf", () => {
+    const waits = "Der Link ist abgelaufen. Velo wartet auf einen frischen aus dem Browser.";
+    dl.items = [part(7, "paused", { error: waits, filename: "y.bin" })];
+    expect(html(DownloadList)).toContain('aria-label="Pausieren"');
+    dl.click(7);
+    expect(text(html(DetailPanel))).toContain("Pausieren");
+    dl.items = [part(7, "paused", { filename: "y.bin" })];
+    expect(html(DownloadList)).not.toContain('aria-label="Pausieren"');
+  });
+
   it("aufgeklappt: die Teile stehen eingerückt darunter", () => {
     dl.toggleFold(id);
     const h = html(DownloadList);

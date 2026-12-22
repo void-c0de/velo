@@ -350,3 +350,67 @@ async fn serverfehler_des_hosters_mit_zeitangabe_ist_keine_frist() {
         m.remove(it.id, true).await.unwrap();
     }
 }
+
+fn open_many(dir: &Path, connections: u32) -> Manager {
+    let s = Settings { max_parallel: 4, connections, auto_parallel: false, ..Settings::new(dir.join("dl")) };
+    Manager::open(&dir.join("velo.db"), s).unwrap()
+}
+
+/// Server mit `max` Plaetzen, die ein Download alle belegt
+async fn occupied(dir: &Path, max: usize) -> (TestServer, Manager, i64) {
+    let srv = spawn(Config { max_conns: Some(max), throttle_bps: Some(512 * 1024), ..Config::new(24 << 20) }).await;
+    let m = open_many(dir, max as u32);
+    let opts = AddOptions { start: true, filename: Some("a.bin".into()), ..Default::default() };
+    let a = m.add(&srv.url("/file?a"), opts).await.unwrap().id;
+    let t = Instant::now();
+    while m.tick(false).iter().find(|t| t.id == a).is_none_or(|t| t.connections < max)
+        || srv.stats.active.load(Ordering::SeqCst) < max
+    {
+        assert!(t.elapsed() < Duration::from_secs(40), "A belegt nicht alle Plaetze");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    (srv, m, a)
+}
+
+/// Velo belegt den Server selbst: Der naechste Download bekommt trotzdem gleich seinen Teil.
+#[tokio::test(flavor = "multi_thread")]
+async fn eigene_downloads_geben_dem_naechsten_plaetze_ab() {
+    let dir = tempfile::tempdir().unwrap();
+    let (srv, m, a) = occupied(dir.path(), 4).await;
+    let opts = AddOptions { start: true, filename: Some("b.bin".into()), ..Default::default() };
+    let b = m.add(&srv.url("/file?b"), opts).await.unwrap().id;
+    let t = Instant::now();
+    loop {
+        let ticks = m.tick(false);
+        let conns = |id| ticks.iter().find(|t| t.id == id).map_or(0, |t| t.connections);
+        if conns(a) >= 1 && conns(b) >= 2 {
+            break;
+        }
+        assert_ne!(m.get(b).unwrap().error.as_deref(), Some(TEXT), "wartet auf den Server");
+        assert!(t.elapsed() < Duration::from_secs(20), "{:?}", m.get(b));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    m.pause_all().await.unwrap();
+}
+
+/// Gibt es nur einen Platz, wartet der naechste, bis er frei ist. Das zaehlt nicht als Fehlversuch,
+/// und die Abstaende wachsen nicht.
+#[tokio::test(flavor = "multi_thread")]
+async fn hinter_dem_eigenen_download_wartet_velo_ohne_aufzugeben() {
+    let dir = tempfile::tempdir().unwrap();
+    let (srv, m, a) = occupied(dir.path(), 1).await;
+    let opts = AddOptions { start: true, filename: Some("b.bin".into()), ..Default::default() };
+    let b = m.add(&srv.url("/file?b"), opts).await.expect("gehoert in die Liste").id;
+    for _ in 0..3 {
+        let row = m.get(b).unwrap();
+        assert_eq!((row.state, row.error.as_deref()), (State::Queued, Some(TEXT)));
+        assert!(waits(&row, EXTRA_RETRY as i64), "{row:?}");
+        m.fill_slots_with_clock(|| unix_seconds() + 100).await;
+        assert!(m.inner.retries.lock().unwrap().get(&b).is_none_or(|r| r.busy == 0));
+    }
+    m.pause(a).await.unwrap();
+    srv.set(Config::new(SIZE));
+    m.resume(b).await.unwrap();
+    let done = until(&m, b, |i| i.state == State::Done).await;
+    assert_eq!((done.filename.as_str(), sha256_file(Path::new(&done.path))), ("b.bin", expected_sha256(SIZE)));
+}

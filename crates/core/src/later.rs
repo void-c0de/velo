@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use velo_store::{DownloadRow, State, Store};
 
-use crate::{Manager, Result};
+use crate::{Manager, Result, retry_deadline};
 
 const EVERY: Duration = Duration::from_secs(1);
 
@@ -50,6 +50,11 @@ impl Later {
 impl End {
     pub fn new(id: i64, state: State, error: Option<&str>) -> Self {
         Self { id, loaded: Loaded::Keep, state: Some((state, error.map(Into::into))), retry_at: None }
+    }
+
+    /// Wartet noch so viele Sekunden.
+    pub fn later(id: i64, seconds: u64, why: Option<&str>) -> Self {
+        Self { retry_at: Some(retry_deadline(seconds)), ..Self::new(id, State::Queued, why) }
     }
 
     /// Was `old` schon wusste und dieser Stand offen laesst

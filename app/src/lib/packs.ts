@@ -3,7 +3,7 @@
 
 import { bytes, eta, percent } from "./format";
 import { tr, trn } from "./i18n.svelte";
-import { archiveKey } from "./listactions";
+import { archiveKey, pausable, resumable } from "./listactions";
 import { finishedText, sortItems, type Sort, type Sortable } from "./listview";
 import { MOVES, planDrop, planMove, type Move, type Plan } from "./order";
 import type { DlState, Item } from "./types";
@@ -152,7 +152,7 @@ export function toRows(visible: Item[], index: PackIndex, open: ReadonlySet<stri
 // Drei Teile, damit neue Bytes in der Zeile nicht auch die Zähler neu rechnen.
 
 /** Zähler, ändern sich nur mit dem Zustand */
-export function packCounts<T extends Pick<Item, "id" | "state">>(parts: T[], isMissing: (item: T) => boolean) {
+export function packCounts<T extends Pick<Item, "id" | "state"> & { error?: string | null }>(parts: T[], isMissing: (item: T) => boolean) {
   const n = (...states: DlState[]) => parts.filter((i) => states.includes(i.state)).length;
   return {
     count: parts.length,
@@ -160,10 +160,13 @@ export function packCounts<T extends Pick<Item, "id" | "state">>(parts: T[], isM
     failed: n("failed"),
     /** fertig, aber die Datei ist weg */
     missing: parts.filter(isMissing).length,
-    pausable: n("running", "queued"),
-    resumable: n("paused", "failed"),
+    pausable: parts.filter(pausable).length,
+    resumable: parts.filter(resumable).length,
   };
 }
+
+/** Angehaltene Teile, deren Link abgelaufen ist. Die Meldung sagt, wie es weitergeht. */
+export const needLink = <T extends Pick<Item, "state" | "error">>(parts: T[]): T[] => parts.filter((i) => i.state === "paused" && i.error);
 
 export function packBytes(parts: Pick<Item, "state" | "size" | "done">[]) {
   let loaded = 0, size = 0, unknown = 0, sum = 0;
@@ -215,7 +218,7 @@ export function packText(
   state: DlState,
   { count, done, missing }: Pick<ReturnType<typeof packCounts>, "count" | "done" | "missing">,
   size: Bytes,
-  { total, speed, waiting, finished, clock }: { total: number; speed: number; waiting: string; finished: (number | null | undefined)[]; clock: number },
+  { total, speed, waiting, hint, finished, clock }: { total: number; speed: number; waiting: string; hint?: string; finished: (number | null | undefined)[]; clock: number },
 ): string {
   const hidden = count < total;
   const ready = tr("{done} von {n} fertig", { done, n: count });
@@ -226,7 +229,7 @@ export function packText(
         return [ready, loadedText(size), rest && tr("noch {rest}", { rest })];
       }
       case "queued": return [ready, waiting];
-      case "paused": return [tr("Pausiert"), ready, loadedText(size)];
+      case "paused": return hint ? [ready, hint] : [tr("Pausiert"), ready, loadedText(size)];
       case "failed": return [ready, loadedText(size)];
       case "done": {
         if (missing) return [trn(missing, "{n} Datei nicht mehr da", "{n} Dateien nicht mehr da")];

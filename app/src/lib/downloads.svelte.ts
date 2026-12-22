@@ -14,7 +14,7 @@ import { updates } from "./updates.svelte";
 import { grabber } from "./linkgrabber.svelte";
 import { rowToPick } from "./keys";
 import { LatestWriter } from "./latest";
-import { archiveKey, archiveParts, archivePick, archiveToOffer, canStartNow, isArchive, survivor, tally } from "./listactions";
+import { archiveKey, archiveParts, archivePick, archiveToOffer, canStartNow, isArchive, pausable, resumable, survivor, tally } from "./listactions";
 import { matchesWords, nextSort, parseSort, queuePlaces, searchWords, type Sort, type SortKey } from "./listview";
 import { emptyMenu, menuFor, type Entry } from "./menu";
 import { capToasts, describeAdded, describeFailed, describeFinished, describeNotRemoved, type Notice } from "./notices";
@@ -1094,9 +1094,6 @@ export const FILTERS: Filter[] = [
   "all", "active", "queued", "done", "failed",
   "video", "audio", "archive", "program", "document", "image", "other",
 ];
-
-const pausable = (i: Item) => i.state === "running" || i.state === "queued";
-const resumable = (i: Item) => i.state === "paused" || i.state === "failed";
 
 function matches(it: Item, f: Filter): boolean {
   switch (f) {

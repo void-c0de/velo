@@ -3,9 +3,9 @@
   import { num, tr, trn } from "$lib/i18n.svelte";
   import { dl } from "$lib/downloads.svelte";
   import { bytes, eta, kindOf, percent, speed, STATE_LABEL } from "$lib/format";
-  import { archiveParts, archivePick, archiveToOffer, canStartNow } from "$lib/listactions";
+  import { archiveParts, archivePick, archiveToOffer, canStartNow, pausable } from "$lib/listactions";
   import { gsap } from "$lib/motion";
-  import { loadedText, packBytes, packCounts, packSpeed, packState } from "$lib/packs";
+  import { loadedText, needLink, packBytes, packCounts, packSpeed, packState } from "$lib/packs";
   import { formatLocalTime, parseFutureLocalTime } from "$lib/schedule";
   import { selectedText, summarize } from "$lib/selection";
   import ChecksumCheck from "./ChecksumCheck.svelte";
@@ -112,6 +112,7 @@
       {@const size = packBytes(parts)}
       {@const total = packSpeed(parts, dl.live)}
       {@const failed = parts.filter((i) => i.state === "failed")}
+      {@const expired = needLink(parts)}
       {@const busy = dl.bulk !== null}
       <div class="head">
         <FileIcon kind="archive" size={46} />
@@ -146,6 +147,15 @@
               <li><span class="part">{part.filename}</span><span class="err">{part.error ? explain(part.error) : tr("Fehler")}</span></li>
             {/each}
             {#if failed.length > MAX_ERRORS}<li>{tr("und {n} weitere", { n: failed.length - MAX_ERRORS })}</li>{/if}
+          </ul>
+        </section>
+      {/if}
+
+      {#if expired.length}
+        <section>
+          <div class="label">{trn(expired.length, "{n} Teil braucht einen neuen Link", "{n} Teile brauchen einen neuen Link")}</div>
+          <ul class="failed">
+            {#each new Set(expired.map((i) => explain(i.error))) as hint (hint)}<li>{hint}</li>{/each}
           </ul>
         </section>
       {/if}
@@ -235,6 +245,9 @@
           <button class="btn" disabled={locked} onclick={() => dl.pause(it.id)}><Icon name="pause" />{tr("Pausieren")}</button>
         {:else if it.state !== "done"}
           <button class="btn primary" disabled={locked} onclick={() => dl.resume(it.id)}><Icon name={it.state === "failed" ? "retry" : "play"} />{tr(it.state === "failed" ? "Erneut" : "Fortsetzen")}</button>
+          {#if pausable(it)}
+            <button class="btn" disabled={locked} onclick={() => dl.pause(it.id)}><Icon name="pause" />{tr("Pausieren")}</button>
+          {/if}
         {:else if !missing}
           <button class="btn primary" onclick={() => dl.openFile(it.id)}><Icon name="open" />{tr("Öffnen")}</button>
         {/if}

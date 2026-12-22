@@ -963,6 +963,15 @@ describe("Kontextmenü", () => {
     expect(dl.marked.size).toBe(4);
   });
 
+  it("Pausieren trifft auch Teile, die auf einen frischen Link warten", async () => {
+    const waits = { ...item(5, "paused"), error: "Der Link ist abgelaufen. Velo wartet auf einen frischen aus dem Browser." };
+    const { dl } = await load([...list(), waits, item(6, "paused")]);
+    await dl.pauseItems([2, 5, 6]);
+    await dl.pauseItems([5]);
+    const cmds = api.calls.filter((c) => /^pause/.test(c.cmd)).map((c) => [c.cmd, c.args]);
+    expect(cmds).toEqual([["pause_items", { ids: [2, 5] }], ["pause", { id: 5 }]]);
+  });
+
   it("Pausieren und Fortsetzen treffen die Einträge des Menüs", async () => {
     const { dl } = await load(list());
     await dl.pauseItems([2, 3, 4]);

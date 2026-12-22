@@ -459,11 +459,13 @@ impl Manager {
                 if let Some((_, h)) = starting.remove(&t.id) {
                     h.abort();
                 }
-                let run = running.remove(&t.id);
-                let free = !self.inner.busy.lock().unwrap().contains_key(&t.id);
-                if run.is_some() || free {
+                if let Some((run, busy)) = self.take_off(&mut running, t.id) {
                     t.job.active.store(true, SeqCst);
-                    return Ok((run, self.busy(t.id)));
+                    return Ok((Some(run), busy));
+                }
+                if !self.inner.busy.lock().unwrap().contains_key(&t.id) {
+                    t.job.active.store(true, SeqCst);
+                    return Ok((None, self.busy(t.id)));
                 }
             }
             tokio::time::sleep(Duration::from_millis(5)).await;

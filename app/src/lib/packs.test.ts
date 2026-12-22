@@ -117,6 +117,10 @@ describe("Stand eines Pakets", () => {
       { 1: { speed: 7 }, 4: { speed: 99 } }, (i) => i.id === 3);
     expect(s).toEqual({ count: 5, done: 1, failed: 1, missing: 1, pausable: 2, resumable: 2, loaded: 160, size: 500, unknown: 0, rest: 150, pct: 32, speed: 7 });
   });
+  it("wartet ein Teil auf einen frischen Link, lässt sich das Paket anhalten", () => {
+    const waits = { ...part(1, "paused", 50), error: "Der Link ist abgelaufen. Velo wartet auf einen frischen aus dem Browser." };
+    expect(packCounts([waits, part(2, "paused", 0), part(3, "done", 100)], never)).toMatchObject({ pausable: 1, resumable: 2 });
+  });
   it("unbekannte Größe: Mittel der Teile und keine Restzeit", () => {
     const s = packStats([part(1, "done", 80, null), part(2, "running", 50), part(3, "queued", 0, null)], {}, never);
     expect([s.loaded, s.size, s.unknown, s.rest, s.pct]).toEqual([130, 180, 1, null, 50]);

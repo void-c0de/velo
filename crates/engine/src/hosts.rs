@@ -70,7 +70,20 @@ impl Host {
         self.downloads.iter().any(|d| d.id == id && d.served)
     }
 
-    fn accepted(&self) -> usize {
+    /// Diesem Download hat der Server geantwortet, ohne dass dafuer etwas weiterlaeuft.
+    pub fn answered(&mut self, id: u64) {
+        if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
+            d.served = true;
+        }
+    }
+
+    /// Hat ein laufender Download mehr als eine Verbindung, von denen er abgeben koennte?
+    pub fn can_give(&self) -> bool {
+        self.downloads.iter().any(|d| d.accepted > 1)
+    }
+
+    /// Verbindungen aller Downloads, die der Server gerade angenommen hat
+    pub fn accepted(&self) -> usize {
         self.downloads.iter().map(|d| d.accepted).sum()
     }
 
@@ -197,6 +210,14 @@ impl Member {
         h.next_id += 1;
         h.downloads.push(Entry { id, want, accepted: 0, served: false });
         Self { host: host.clone(), id }
+    }
+
+    pub fn answered(&self) {
+        self.host.lock().unwrap().answered(self.id);
+    }
+
+    pub fn refuse(&self, firm: bool, relearn: Duration) {
+        self.host.lock().unwrap().refuse(self.id, firm, relearn);
     }
 }
 

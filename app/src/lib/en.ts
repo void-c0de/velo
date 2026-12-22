@@ -199,6 +199,8 @@ export const EN: Record<string, string> = {
   "Teile ausblenden": "Hide parts",
   "Fehler bei {n} Teil": "{n} part failed",
   "Fehler bei {n} Teilen": "{n} parts failed",
+  "{n} Teil braucht einen neuen Link": "{n} part needs a new link",
+  "{n} Teile brauchen einen neuen Link": "{n} parts need a new link",
   "{done} von {n} fertig": "{done} of {n} finished",
   "{shown} von {n} Teilen sichtbar": "{shown} of {n} parts visible",
   "{n} Datei nicht mehr da": "{n} file no longer there",
