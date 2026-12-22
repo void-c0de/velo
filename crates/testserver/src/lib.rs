@@ -79,7 +79,7 @@ pub struct Config {
     pub link_bytes: Option<u64>,
     /// Antwort eines abgelaufenen Links. 200: eine Webseite statt der Datei
     pub expired: u16,
-    /// Nur die Ein-Byte-Abfrage klappt, alles andere gilt als abgelaufen
+    /// Der Link sieht gueltig aus, liefert aber nie ein Stueck der Datei (`Range`)
     pub probe_only: bool,
 }
 
@@ -152,7 +152,7 @@ pub struct Stats {
     pub peers: Mutex<Vec<IpAddr>>,
     /// Anfangsstelle jeder Anfrage (0 ohne `Range`), ohne die Ein-Byte-Abfrage
     pub starts: Mutex<Vec<u64>>,
-    /// Aufrufe von `/hoster`, zugleich die Nummer des letzten Links
+    /// Aufrufe von `/hoster` ohne die Ein-Byte-Abfrage, zugleich die Nummer des letzten Links
     pub pages: AtomicUsize,
     /// Gelieferte Bytes je Link
     pub links: Mutex<HashMap<String, u64>>,
@@ -205,8 +205,9 @@ pub async fn spawn(cfg: Config) -> TestServer {
     });
     let app = Router::new()
         .route("/file", get(serve_file))
-        .route("/hoster", get(|State(s): State<Arc<Inner>>| async move {
-            let n = s.stats.pages.fetch_add(1, Ordering::SeqCst) + 1;
+        .route("/hoster", get(|State(s): State<Arc<Inner>>, headers: HeaderMap| async move {
+            let probe = headers.contains_key(header::RANGE);
+            let n = s.stats.pages.fetch_add(!probe as usize, Ordering::SeqCst) + 1;
             Response::builder()
                 .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
                 .body(Body::from(format!("<h1>Film.bin</h1> 8 MB <a id=\"downloadButton\" href=\"/file?link={n}\">Download</a>")))
@@ -341,7 +342,7 @@ async fn serve_file(State(s): State<Arc<Inner>>, RawQuery(link): RawQuery, heade
     }
     let link = link.unwrap_or_default();
     let probe = headers.get(header::RANGE).is_some_and(|v| v == "bytes=0-0");
-    if cfg.link_bytes.is_some_and(|max| s.stats.sent_by(&link) >= max) || cfg.probe_only && !probe {
+    if cfg.link_bytes.is_some_and(|max| s.stats.sent_by(&link) >= max) || cfg.probe_only && !probe && headers.contains_key(header::RANGE) {
         return Response::builder()
             .status(cfg.expired)
             .header(header::CONTENT_TYPE, "text/html; charset=utf-8")

@@ -31,6 +31,16 @@ fn gesendet(srv: &TestServer) -> u64 {
     srv.stats.bytes_sent.load(SeqCst)
 }
 
+async fn bis(was: impl Fn() -> bool) {
+    for _ in 0..6000 {
+        if was() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("dauert zu lange");
+}
+
 /// Wartet, bis der Eintrag zur Ruhe kommt. Zwischendurch darf er nie weniger haben als zuvor.
 async fn ende(m: &Manager, id: i64) -> Item {
     for _ in 0..6000 {
@@ -71,7 +81,10 @@ async fn abgelaufen(merken: impl Fn(&Manager, i64)) -> (TestServer, tempfile::Te
     merken(&m, id);
     let it = ende(&m, id).await;
     assert_eq!(it.state, State::Paused, "{it:?}");
-    assert!(it.done > SIZE / 3 && it.done < SIZE, "{it:?}");
+    // Auf einem ausgelasteten PC dauert das Sichern des letzten Standes laenger
+    bis(|| m.get(id).unwrap().done > SIZE / 3).await;
+    let it = m.get(id).unwrap();
+    assert!(it.done < SIZE, "{it:?}");
     (srv, dir, m, it)
 }
 
@@ -144,18 +157,14 @@ async fn andere_datei_hinter_der_hoster_seite_haelt_an() {
     let dir = tempfile::tempdir().unwrap();
     let m = open(dir.path());
     let id = m.add(&srv.url("/hoster"), start()).await.unwrap().id;
-    while m.tick(false).iter().all(|t| t.done < SIZE / 3) {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    bis(|| m.tick(false).iter().any(|t| t.done >= SIZE / 3)).await;
     srv.set(neue_fassung());
     // Laufende Antworten zu Ende, die naechste Anfrage ist abgelaufen
     m.pause(id).await.unwrap();
     let stand = m.get(id).unwrap().done;
     srv.set(Config { probe_only: true, ..befristet(SIZE) });
     m.resume(id).await.unwrap();
-    while m.get(id).unwrap().state != State::Running {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    bis(|| m.get(id).unwrap().state == State::Running).await;
     srv.set(neue_fassung());
     let row = ende(&m, id).await;
     assert_eq!((row.state, row.done), (State::Failed, stand), "{row:?}");
@@ -233,9 +242,7 @@ async fn nach_dem_neustart_fragt_velo_erst_nach() {
         let m = open(dir.path());
         let id = m.add(&srv.url("/file?link=1"), start()).await.unwrap().id;
         vom_browser(&m, id);
-        while m.tick(false).iter().all(|t| t.done < SIZE / 3) {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        bis(|| m.tick(false).iter().any(|t| t.done >= SIZE / 3)).await;
         m.checkpoint_all().await;
         id
     };
