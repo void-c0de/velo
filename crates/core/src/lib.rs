@@ -74,6 +74,9 @@ pub enum Error {
     /// Ob der frische Link zum Geladenen gehoert, laesst sich nicht belegen
     #[error("Der frische Link passt nicht sicher zu dem, was schon geladen ist. Es bleibt erhalten, „Neu laden“ beginnt von vorn.")]
     NotSame,
+    /// Beim Hinzufuegen antwortete der Server nicht, erst jetzt ist klar: Die Datei gibt es schon
+    #[error("{THERE}")]
+    There,
     /// Download startet erst im Browser (JavaScript, Captcha, Anmeldung)
     #[error("{}", browser_hint(*.captcha))]
     Browser { captcha: bool },
@@ -504,6 +507,7 @@ const OFFLINE: &str = "Keine Verbindung. Velo versucht es von selbst weiter.";
 /// So oft ohne ein einziges neues Byte, zusammen etwa vier Stunden. Danach gilt es als Fehler.
 const MAX_TRIES: u32 = 50;
 
+const THERE: &str = "Diese Datei gibt es hier schon. Mit „Fortsetzen“ lädt Velo sie trotzdem noch einmal.";
 const BUSY: &str = "Der Server ist gerade ausgelastet. Velo versucht es von selbst weiter.";
 const STILL_BUSY: &str = "Der Server war bei jedem Versuch ausgelastet. Versuche es später noch einmal.";
 /// So oft lehnt ein Server ohne ein neues Byte ab, ohne Zeitangabe zusammen etwa sieben Stunden.
@@ -1212,6 +1216,7 @@ impl Manager {
         {
             return self.reuse(row, url, &opts);
         }
+        let unseen = reuse && info.is_none() && opts.scheduled_at.is_none();
         let info = info.unwrap_or_else(|| ProbeInfo {
             final_url: String::new(),
             filename: opts.filename.clone().unwrap_or_default(),
@@ -1236,16 +1241,7 @@ impl Manager {
         let mut done = None;
         if reuse {
             let size = info.size.filter(|s| *s > 0);
-            let same = |r: &DownloadRow| {
-                let version = same_version(&r.info.etag, &r.info.last_modified, &info);
-                // Bis 0.5.3 blieben tarnende Zeichen im Namen
-                let is_name = |n: &str| n == name || velo_engine::filename::sanitize(n) == name;
-                let named = is_name(&r.info.filename) || r.path.file_name().and_then(|n| n.to_str()).is_some_and(is_name);
-                // Ohne Groesse muss die Kennung uebereinstimmen
-                let known_url = r.url == url && r.state == State::Done && (info.size.is_some() || version == Some(true));
-                r.info.size == info.size && version != Some(false) && (known_url || named && size.is_some())
-            };
-            if let Some(row) = self.find_known(same)? {
+            if let Some(row) = self.find_known(|r| is_same(r, url, &name, &info))? {
                 // Wartet der Eintrag auf einen frischen Link, muss auch der Inhalt passen. Sonst
                 // wird es ein eigener Download, und der alte Stand bleibt.
                 let l = Located { headers: headers.unwrap_or_default(), filename: None, info: info.clone() };
@@ -1257,14 +1253,7 @@ impl Manager {
             }
             // Frueher geladen und nur aus der Liste entfernt
             if let Some(size) = size {
-                let is_it = |path: &Path, known: &str| is_finished(known, size, &info) && file_len(path) == Some(size);
-                let path = dir.join(&name);
-                let known = self.inner.store.lock().unwrap().get_kv(&finished_key(&path))?;
-                done = match known {
-                    Some(known) if is_it(&path, &known) => Some(path),
-                    _ => self.disguised(&dir, &name)?.into_iter().find(|(p, known)| is_it(p, known)).map(|(p, _)| p),
-                }
-                .map(|p| (p, size));
+                done = self.finished_before(&dir, &name, size, &info)?.map(|p| (p, size));
             }
             // Fertig, aber die Datei ist weg: denselben Eintrag neu laden statt eines zweiten am selben Ort
             if done.is_none() && opts.start && opts.scheduled_at.is_none() && retry_at.is_none() {
@@ -1358,6 +1347,9 @@ impl Manager {
                 st.delete_kv(&finished_key(&path))?;
                 tidy::done(st, &path)?;
                 let id = st.insert(&new)?;
+                if unseen {
+                    st.set_kv(&unseen_key(id), "1")?;
+                }
                 if crowded.is_some() && opts.start {
                     st.set_state(id, State::Queued, Some(BUSY))?;
                 }
@@ -1382,6 +1374,34 @@ impl Manager {
             self.launch(unix_seconds());
         }
         Ok((self.get(id)?, Added::New))
+    }
+
+    /// Diese Datei, frueher geladen und nur aus der Liste entfernt
+    fn finished_before(&self, dir: &Path, name: &str, size: u64, info: &ProbeInfo) -> Result<Option<PathBuf>> {
+        let is_it = |path: &Path, known: &str| is_finished(known, size, info) && file_len(path) == Some(size);
+        let path = dir.join(name);
+        let known = self.inner.store.lock().unwrap().get_kv(&finished_key(&path))?;
+        Ok(match known {
+            Some(known) if is_it(&path, &known) => Some(path),
+            _ => self.disguised(dir, name)?.into_iter().find(|(p, known)| is_it(p, known)).map(|(p, _)| p),
+        })
+    }
+
+    /// Holt nach, was `add_or_reuse` ohne Antwort des Servers nicht pruefen konnte: Gibt es die
+    /// Datei schon, haelt der Eintrag einmal an, statt sie von selbst doppelt zu laden.
+    fn check_unseen(&self, row: &DownloadRow, l: &Located) -> Result<()> {
+        let key = unseen_key(row.id);
+        if self.inner.store.lock().unwrap().get_kv(&key)?.is_none() {
+            return Ok(());
+        }
+        let known = Some(&row.info.filename).filter(|n| !n.is_empty()).or(l.filename.as_ref()).unwrap_or(&l.info.filename);
+        let name = velo_engine::filename::sanitize(known);
+        let mut there = self.find_known(|r| r.id != row.id && is_same(r, &row.url, &name, &l.info))?.is_some();
+        if let (false, Some(size), Some(dir)) = (there, l.info.size.filter(|s| *s > 0), row.path.parent()) {
+            there = self.finished_before(dir, &name, size, &l.info)?.is_some();
+        }
+        self.inner.store.lock().unwrap().delete_kv(&key)?;
+        if there { Err(Error::There) } else { Ok(()) }
     }
 
     /// Aus der Liste entfernte Dateien, die ohne ihre tarnenden Zeichen `name` hiessen, mit Vermerk.
@@ -1750,6 +1770,7 @@ impl Manager {
             self.inner.no_space.lock().unwrap().remove(&row.id);
             self.inner.refresh.lock().unwrap().forget(|id| id == row.id);
             refresh::forget_unsure(&st, row.id)?;
+            st.delete_kv(&unseen_key(row.id))?;
             if row.state == State::Done || target.is_some() {
                 st.reset(row.id)?;
             } else {
@@ -2072,6 +2093,7 @@ impl Manager {
             }
             let end = match e {
                 Error::HosterWait(_) => self.postpone(row.id, &e),
+                Error::There => Some(End::new(row.id, State::Paused, Some(THERE))),
                 _ if crowded => Some(End::later(row.id, busy.flatten().unwrap_or(0).max(EXTRA_RETRY), Some(BUSY))),
                 // VPN waehrend des Starts weggefallen: wartet, bis es wieder da ist
                 _ if self.net_guard().is_err() => None,
@@ -2162,11 +2184,13 @@ impl Manager {
         // Hoster-Links bei jedem Start neu aufloesen (abgelaufene Direktlinks)
         // Ist schon alles da, fehlt nur das Umbenennen: dafuer braucht es keinen Server.
         let complete = cp.as_ref().is_some_and(Vec::is_empty);
-        let Located { headers: dheaders, filename: hoster_name, info: fresh } = if complete {
+        let located = if complete {
             Located { headers: row.headers.clone(), filename: None, info: row.info.clone() }
         } else {
             self.locate(&row.url, &row.headers, true).await?
         };
+        self.check_unseen(row, &located)?;
+        let Located { headers: dheaders, filename: hoster_name, info: fresh } = located;
         // Die Engine startet am letzten Probe-Ziel. Zugangsdaten dafür neu eingrenzen.
         let headers = self.download_headers(&fresh.final_url, &dheaders);
         // Neue Fassung derselben Datei: von vorn. Eine ganz andere Datei: lieber anhalten.
@@ -2516,6 +2540,7 @@ fn drop_row(st: &Store, row: DownloadRow, delete: impl Fn(bool) -> bool) -> Resu
     }
     relocate::forget(st, row.id)?;
     refresh::forget_unsure(st, row.id)?;
+    st.delete_kv(&unseen_key(row.id))?;
     st.delete(row.id)?;
     Ok(Gone { path: row.path, finished, delete, started: row.done_bytes > 0 })
 }
@@ -2553,6 +2578,22 @@ fn same_version(etag: &Option<String>, date: &Option<String>, info: &ProbeInfo) 
         (Some(a), Some(b)) => Some(a.trim_start_matches("W/") == b.trim_start_matches("W/")),
         _ => Some(date.as_ref()? == info.last_modified.as_ref()?),
     }
+}
+
+/// Ist die Datei, die der Server unter `url` als `name` nennt, die dieses Eintrags?
+fn is_same(r: &DownloadRow, url: &str, name: &str, info: &ProbeInfo) -> bool {
+    let version = same_version(&r.info.etag, &r.info.last_modified, info);
+    // Bis 0.5.3 blieben tarnende Zeichen im Namen
+    let is_name = |n: &str| n == name || velo_engine::filename::sanitize(n) == name;
+    let named = is_name(&r.info.filename) || r.path.file_name().and_then(|n| n.to_str()).is_some_and(is_name);
+    // Ohne Groesse muss die Kennung uebereinstimmen
+    let known_url = r.url == url && r.state == State::Done && (info.size.is_some() || version == Some(true));
+    r.info.size == info.size && version != Some(false) && (known_url || named && info.size.is_some_and(|s| s > 0))
+}
+
+/// Vermerk fuer `check_unseen`
+fn unseen_key(id: i64) -> String {
+    format!("unbesehen:{id}")
 }
 
 /// Windows unterscheidet bei Pfaden keine Gross- und Kleinschreibung.

@@ -484,3 +484,42 @@ async fn eine_abgelehnte_datei_haelt_die_anderen_nicht_auf() {
     assert_eq!([state(0), state(1), state(2)], [State::Queued, State::Running, State::Running]);
     m.pause_all().await.unwrap();
 }
+
+/// Antwortet der Server beim Hinzufuegen nicht, faellt erst beim Start auf, dass es die Datei
+/// schon gibt. Dann fragt der Eintrag nach, statt sie noch einmal zu laden.
+#[tokio::test(flavor = "multi_thread")]
+async fn schon_geladenes_wird_auch_hinter_dem_eigenen_download_erkannt() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = spawn(Config::new(SIZE)).await;
+    let m = open_many(dir.path(), 1);
+    let named = |n: &str| AddOptions { start: true, filename: Some(n.into()), ..Default::default() };
+    let f = m.add(&srv.url("/file?token=1"), named("f.bin")).await.unwrap().id;
+    until(&m, f, |i| i.state == State::Done).await;
+    let g = m.add(&srv.url("/file?g"), named("g.bin")).await.unwrap().id;
+    until(&m, g, |i| i.state == State::Done).await;
+    m.remove(g, false).await.unwrap(); // nur aus der Liste
+
+    srv.set(Config { max_conns: Some(1), throttle_bps: Some(512 * 1024), ..Config::new(24 << 20) });
+    let a = m.add(&srv.url("/file?a"), named("a.bin")).await.unwrap().id;
+    let t = Instant::now();
+    while m.get(a).unwrap().state != State::Running || srv.stats.active.load(Ordering::SeqCst) < 1 {
+        assert!(t.elapsed() < Duration::from_secs(40));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut again = Vec::new();
+    for (url, name) in [("/file?token=2", "f.bin"), ("/file?g2", "g.bin"), ("/file?neu", "neu.bin")] {
+        let (it, how) = m.add_or_reuse(&srv.url(url), named(name)).await.unwrap();
+        assert_eq!((it.state, how), (State::Queued, Added::New));
+        again.push(it.id);
+    }
+    srv.set(Config::new(SIZE));
+    m.pause(a).await.unwrap();
+    until(&m, again[2], |i| i.state == State::Done).await;
+    for id in &again[..2] {
+        let row = until(&m, *id, |i| !matches!(i.state, State::Queued | State::Running)).await;
+        assert_eq!((row.state, row.done, row.error.as_deref()), (State::Paused, 0, Some(THERE)), "{row:?}");
+        // Der Nutzer will sie trotzdem
+        m.resume(*id).await.unwrap();
+        until(&m, *id, |i| i.state == State::Done).await;
+    }
+}
