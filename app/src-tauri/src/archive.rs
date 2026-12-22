@@ -366,7 +366,8 @@ pub fn format_of(archive: &Path, password: Option<&str>) -> Result<&'static str,
 /// Inhalt auflisten. Auch mit Fehlern, solange sich das Archiv mit dem Passwort oeffnen laesst.
 fn list(binary: &Path, archive: &Path, format: &str, password: Option<&str>, watch: Watch) -> Result<(Finished, String), String> {
     let done = run(binary, archive, format, "l", &["-ba".into(), "-slt".into()], password, watch)?;
-    if done.stderr.to_ascii_lowercase().contains("password") {
+    // Nicht nur nach dem Wort suchen: 7-Zip nennt auch den Dateinamen. Ein „?“ kommt darin nie vor.
+    if done.stderr.lines().map(str::trim).any(|l| l.ends_with("Wrong password?") || l.starts_with("ERROR: Wrong password")) {
         return Err(PASSWORD.into());
     }
     let text = std::str::from_utf8(&done.stdout).map_err(|e| e.to_string())?.to_string();
@@ -470,15 +471,25 @@ pub fn unlock(binary: &Path, archive: &Path, passwords: &[String], watch: Watch)
     // also nicht klappen, sonst muss das ganze Archiv herhalten.
     let missed = run(binary, archive, format, "t", &only, None, watch)?.ok;
     let (switches, checked) = if missed { (&[][..], &entries[..]) } else { (&only[..], std::slice::from_ref(probe)) };
-    for p in passwords {
-        let done = run(binary, archive, format, "t", switches, Some(p), watch)?;
-        if done.ok {
-            return Ok(Some(p.clone()));
+    // Bei winzigen Dateien passt die Pruefsumme auch mal zufaellig, bei einem Byte jedes 256. Mal.
+    // Dann muss noch eine groessere aufgehen.
+    let larger = entries.iter().filter(|e| e.encrypted && e.size >= 4).min_by_key(|e| e.cost);
+    let second = larger.filter(|_| !missed && probe.size < 4).map(|e| (["-spd".into(), format!("-i!{}", e.path).into()], e));
+    let mut checks = vec![(switches, checked)];
+    checks.extend(second.as_ref().map(|(only, e)| (&only[..], std::slice::from_ref(*e))));
+    'next: for p in passwords {
+        for (switches, checked) in &checks {
+            let done = run(binary, archive, format, "t", switches, Some(p), watch)?;
+            if done.ok {
+                continue;
+            }
+            let f = faults(&done.stderr, format, checked);
+            if !f.password && !f.doubt {
+                return Err(failure(&f, &done.stderr, Some(p)));
+            }
+            continue 'next;
         }
-        let f = faults(&done.stderr, format, checked);
-        if !f.password && !f.doubt {
-            return Err(failure(&f, &done.stderr, Some(p)));
-        }
+        return Ok(Some(p.clone()));
     }
     Err(PASSWORD.into())
 }
@@ -842,6 +853,34 @@ mod tests {
             let input = pack(dir.path(), "n.zip", &["-mem=AES256"], &[(file, b"abc")]);
             assert_eq!(opened_by(&input, &["falsch", "Richtig"]).unwrap().as_deref(), Some("Richtig"), "{file}");
         }
+    }
+
+    /// Ohne Kompression gepackt: eins.txt hat ein Byte, zwei.txt zwanzig. Bei „Zufall492“ stimmt die
+    /// Pruefsumme von eins.txt trotz des falschen Passworts.
+    #[test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    fn winzige_datei_beweist_kein_passwort() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("winzig.7z");
+        fs::write(&input, include_bytes!("../tests/fixtures/winzig.7z")).unwrap();
+        let watch = Watch { cancelled: &IDLE, progress: &|_| {} };
+        let only = ["-spd".into(), "-i!eins.txt".into()];
+        assert!(run(&tool(), &input, "7z", "t", &only, Some("Zufall492"), watch).unwrap().ok, "die Falle gibt es");
+        assert_eq!(opened_by(&input, &["Zufall492", "Richtig"]).unwrap().as_deref(), Some("Richtig"));
+        assert_eq!(opened_by(&input, &["Zufall492"]).unwrap_err(), PASSWORD);
+    }
+
+    #[test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    fn password_im_dateinamen_verdeckt_keinen_schaden() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = pack(dir.path(), "passwords.7z", &[], &[("a.txt", &[1; 300])]);
+        let data = fs::read(&input).unwrap();
+        fs::write(&input, &data[..data.len() - 20]).unwrap();
+        for e in [opened_by(&input, &["Richtig"]).unwrap_err(), unpack(&input, Some("Richtig")).unwrap_err()] {
+            assert!(e != PASSWORD && e.starts_with("7-Zip: "), "{e}");
+        }
+        assert!(!tested(&input, Some("Richtig")).unwrap().clean());
     }
 
     /// Einen Zeilenumbruch zeigt 7-Zip in der Liste als „_“. Dann trifft der Name nichts, und 7-Zip meldet Erfolg.
