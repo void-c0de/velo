@@ -543,3 +543,63 @@ async fn ungepruefter_link_bleibt_auch_nach_neustart_ungeprueft() {
         }
     }
 }
+
+/// Der angehaltene Eintrag `file`, und ein anderer Download belegt den einzigen Platz des Servers.
+async fn abgelaufen_und_belegt() -> (TestServer, tempfile::TempDir, Manager, Item, i64) {
+    let (srv, dir, m, it) = abgelaufen(vom_klick).await;
+    srv.set(Config { max_conns: Some(1), throttle_bps: Some(MB / 4), ..Config::new(SIZE) });
+    let opts = AddOptions { filename: Some("a.bin".into()), connections: Some(1), ..start() };
+    let a = m.add(&srv.url("/file?a"), opts).await.unwrap().id;
+    bis(|| m.get(a).unwrap().state == State::Running && srv.stats.active.load(SeqCst) == 1).await;
+    (srv, dir, m, it, a)
+}
+
+/// Der Nutzer klickt noch einmal, waehrend Velo den Server selbst belegt: Der alte Eintrag wartet
+/// mit dem frischen Link und laedt danach nur den Rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn klick_bei_selbst_belegtem_server_setzt_den_alten_eintrag_fort() {
+    let (srv, _dir, m, it, a) = abgelaufen_und_belegt().await;
+    let url = srv.url("/file?link=2");
+    assert!(m.refresh_any(&[it.id], &url, &[], Some("anders.bin")).await.is_err(), "ohne Groesse zaehlt nur der Name");
+    assert_eq!(m.get(it.id).unwrap().url, it.url);
+
+    let row = m.refresh_any(&[it.id], &url, &[], Some("file")).await.unwrap().expect("zugeordnet");
+    assert_eq!((row.id, row.state, row.done, &row.url), (it.id, State::Queued, it.done, &url));
+    assert!(row.error.unwrap().contains("ausgelastet"));
+    m.pause(a).await.unwrap();
+    srv.set(Config::new(SIZE));
+    let vorher = gesendet(&srv);
+    assert_eq!(ende(&m, it.id).await.state, State::Done);
+    assert_eq!(sha256_file(Path::new(&it.path)), expected_sha256(SIZE));
+    assert!(gesendet(&srv) - vorher < SIZE, "von vorn geladen");
+}
+
+/// Zugeordnet war nur nach dem Namen. War es doch eine andere Datei, wartet der alte Eintrag
+/// weiter auf seinen Klick, und der Download wird ein eigener.
+#[tokio::test(flavor = "multi_thread")]
+async fn falsch_zugeordneter_klick_wird_doch_ein_eigener_download() {
+    for neustart in [false, true] {
+        let (srv, dir, mut m, it, a) = abgelaufen_und_belegt().await;
+        let url = srv.url("/file?link=2");
+        m.refresh_any(&[it.id], &url, &[], Some("file")).await.unwrap().expect("zugeordnet");
+        // Zuerst: Sobald der Platz frei ist, geht es los
+        srv.set(Config { link_bytes: None, throttle_bps: None, ..neue_fassung() });
+        if neustart {
+            m.pause_all().await.unwrap();
+        } else {
+            m.pause(a).await.unwrap();
+        }
+        if neustart {
+            drop(m);
+            m = open(dir.path());
+            m.resume(it.id).await.unwrap();
+        }
+        let row = ende(&m, it.id).await;
+        assert_eq!((row.state, row.done, &row.url, &row.error), (State::Paused, it.done, &it.url, &it.error), "{neustart}");
+        assert_eq!(m.to_click().unwrap().len(), 1);
+        bis(|| m.list().unwrap().len() == 3).await;
+        let neu = m.list().unwrap().into_iter().find(|i| i.url == url).unwrap();
+        assert_eq!(ende(&m, neu.id).await.state, State::Done);
+        assert_eq!(sha256_file(Path::new(&neu.path)), expected_sha256_of(SIZE, 3));
+    }
+}

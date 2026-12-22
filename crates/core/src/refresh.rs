@@ -13,7 +13,7 @@ use velo_engine::Download;
 use velo_store::{DownloadRow, State, Store};
 
 use crate::later::End;
-use crate::{Error, Item, Located, Manager, Result, has_data, swapped, unix_seconds};
+use crate::{AddOptions, Error, Item, Located, Manager, Result, has_data, swapped, unix_seconds};
 
 const WAITS: &str = "Der Link ist abgelaufen. Velo wartet auf einen frischen aus dem Browser.";
 const GAVE_UP: &str = "Der Link ist abgelaufen. Mit „Fortsetzen“ holt Velo über den Browser einen frischen.";
@@ -41,6 +41,18 @@ struct Tries {
 struct Before {
     url: String,
     headers: Vec<(String, String)>,
+    /// Vom Nutzer angeklickt und nur ueber den Namen zugeordnet: die Meldung davor
+    #[serde(default)]
+    guess: Option<String>,
+}
+
+/// Angeklickter Download, der doch nicht zum Eintrag gehoert
+pub(crate) struct Rejected {
+    url: String,
+    opts: AddOptions,
+    page: Option<String>,
+    /// So wartet der Eintrag weiter auf seinen Klick
+    pub text: String,
 }
 
 const UNSURE: &str = "frisch:";
@@ -278,16 +290,34 @@ impl Manager {
         Ok(())
     }
 
-    /// Der ungeprueft uebernommene Link passt nicht: Es gilt wieder die Quelle davor.
-    pub(crate) fn take_back(&self, id: i64) {
+    /// Der ungeprueft uebernommene Link passt nicht: Es gilt wieder die Quelle davor. War er nur
+    /// vermutet, ist er ein eigener Download, siehe `add_rejected`.
+    pub(crate) fn take_back(&self, id: i64) -> Option<Rejected> {
         let st = self.inner.store.lock().unwrap();
-        let before = self.inner.refresh.lock().unwrap().unsure.remove(&id);
-        if let Some(b) = before {
-            let _ = st.batch(|st| {
-                st.set_source(id, &b.url, &b.headers)?;
-                forget_unsure(st, id)
-            });
-        }
+        let b = self.inner.refresh.lock().unwrap().unsure.remove(&id)?;
+        let row = st.get(id).ok()?;
+        let _ = st.batch(|st| {
+            st.set_source(id, &b.url, &b.headers)?;
+            forget_unsure(st, id)
+        });
+        let opts = AddOptions {
+            start: true,
+            dir: row.path.parent().map(Into::into),
+            filename: Some(row.info.filename).filter(|n| !n.is_empty()),
+            headers: row.headers,
+            ..Default::default()
+        };
+        Some(Rejected { url: row.url, opts, page: st.click_page(id).ok().flatten(), text: b.guess? })
+    }
+
+    pub(crate) fn add_rejected(&self, r: Rejected) {
+        let me = self.clone();
+        tokio::spawn(async move {
+            match me.add_or_reuse(&r.url, r.opts).await {
+                Ok((it, _)) => drop(r.page.map(|p| me.set_click_page(it.id, &p))),
+                Err(e) => crate::trace::tell(|| format!("angeklickter Download nicht angelegt: {e}")),
+            }
+        });
     }
 
     /// Frische Adresse aus dem Browser: weiter an derselben Stelle. Passt sie nicht, haelt der
@@ -324,7 +354,17 @@ impl Manager {
         if rows.is_empty() {
             return Ok(None);
         }
-        let l = self.locate(url, headers, false).await?;
+        let l = match self.locate(url, headers, false).await {
+            Ok(l) => l,
+            // Keine Antwort, solange Velo den Server selbst belegt oder der Hoster eine Frist
+            // nennt: Dann zaehlt nur der Name, und der Start prueft, ob es dieselbe Datei ist.
+            Err(e) if e.crowded().is_some() || matches!(e, Error::HosterWait(_)) => {
+                let name = name.map(Into::into).or_else(|| velo_engine::filename::from_url(url));
+                let Some(row) = name.and_then(|n| pick(&rows, &[&n], None)) else { return Err(e) };
+                return self.adopt(row, url, headers, true, Some(&e)).await.map(Some);
+            }
+            Err(e) => return Err(e),
+        };
         let names = [name, l.filename.as_deref(), Some(&l.info.filename)];
         let Some(row) = pick(&rows, &names.into_iter().flatten().collect::<Vec<_>>(), l.info.size) else { return Ok(None) };
         match self.fits(row, &l).await {
@@ -371,7 +411,10 @@ impl Manager {
             // Wartet schon ein ungeprueftes, gilt weiter die Quelle davor
             let before = busy.is_some().then(|| {
                 let known = self.inner.refresh.lock().unwrap().unsure.get(&row.id).cloned();
-                known.unwrap_or(Before { url: now.url, headers: now.headers })
+                let text = known.as_ref().and_then(|b| b.guess.clone()).or(now.error.clone().filter(|_| needs_link(&now)));
+                let guess = clicked.then(|| text.unwrap_or_else(|| GAVE_UP.into()));
+                let before = known.unwrap_or(Before { url: now.url.clone(), headers: now.headers.clone(), guess: None });
+                Before { guess, ..before }
             });
             st.batch(|st| {
                 st.set_source(row.id, url, headers)?;

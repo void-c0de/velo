@@ -2044,6 +2044,7 @@ impl Manager {
 
     async fn start_one(&self, row: DownloadRow, serial: u64) {
         let Err(e) = self.start_row(&row, serial).await else { return };
+        let mut rejected = None;
         {
             let mut starting = self.inner.starting.lock().unwrap();
             if starting.get(&row.id).is_none_or(|(n, _)| *n != serial) {
@@ -2088,10 +2089,13 @@ impl Manager {
                     // „Erneut versuchen“ macht dort weiter, wo es aufgehoert hat
                     self.inner.anew.lock().unwrap().remove(&row.id);
                     if e.is_other_file() {
-                        self.take_back(row.id);
+                        rejected = self.take_back(row.id);
                     }
                     let text = if busy.is_some() { STILL_BUSY.into() } else { e.to_string() };
-                    Some(End::new(row.id, State::Failed, Some(&text)))
+                    Some(match &rejected {
+                        Some(r) => End::new(row.id, State::Paused, Some(&r.text)),
+                        None => End::new(row.id, State::Failed, Some(&text)),
+                    })
                 }
             };
             // Wartet weiter, ohne dass der Link etwas nuetzen konnte
@@ -2101,6 +2105,9 @@ impl Manager {
             if let Some(end) = end {
                 let _ = self.save_end(&mut self.inner.store.lock().unwrap(), end);
             }
+        }
+        if let Some(r) = rejected {
+            self.add_rejected(r);
         }
         self.launch(unix_seconds());
     }
