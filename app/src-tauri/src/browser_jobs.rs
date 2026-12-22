@@ -83,6 +83,8 @@ pub struct JobView {
     pub status: Status,
     /// Wartet, bis ein Download-Platz frei wird
     pub no_slot: bool,
+    /// Der Platz ist fuer eine Seite vergeben, die noch offen ist
+    pub page_first: bool,
 }
 
 /// Eintrag der Liste: Nummer und `created_at`, denn Nummern werden neu vergeben.
@@ -94,17 +96,17 @@ pub struct Slots {
     pub free: usize,
     /// Geloeste Downloads, die noch auf ihren Start warten
     pub solved: usize,
-    /// Laedt gerade einer, der aus dem Browser kam?
-    pub loading: bool,
+    /// Kommt alles, was gerade laedt, aus dem Browser?
+    pub all_browser: bool,
     /// `Jobs::arriving`, als die Liste gelesen wurde
     pub arriving: usize,
 }
 
 impl Slots {
-    /// So viele Seiten duerfen offen oder geloest sein. Belegen normale Downloads alles, ist es
-    /// trotzdem eine, sonst kaeme der Browser nie dran.
+    /// So viele Seiten duerfen offen oder geloest sein. Ist alles belegt, auch durch normale
+    /// Downloads, ist es trotzdem eine: Sonst bekaemen die jeden frei werdenden Platz.
     fn room(&self) -> usize {
-        if self.free == 0 && !self.loading { 1 } else { self.free }
+        if self.free == 0 && !self.all_browser { 1 } else { self.free }
     }
 }
 
@@ -117,6 +119,8 @@ pub struct Jobs {
     pub arriving: usize,
     /// Beim letzten Nachsehen fehlte ein Download-Platz
     no_slot: bool,
+    /// ... und zwar nur wegen offener Seiten
+    page_first: bool,
 }
 
 /// Nur echte Webseiten ohne Zugangsdaten in der Adresse.
@@ -169,7 +173,7 @@ impl Jobs {
     /// `online`: false, solange das gewaehlte VPN fehlt. Dann bleibt alles in der Schlange.
     /// Geloeste Links laufen ab: Die Seite geht erst auf, wenn ihre Datei bald laden kann.
     pub fn next_page(&mut self, now: Instant, online: bool, slots: Slots) -> Option<String> {
-        self.no_slot = false;
+        (self.no_slot, self.page_first) = (false, false);
         if !online {
             return None;
         }
@@ -178,9 +182,14 @@ impl Jobs {
         if hosts.len() >= MAX_OPEN {
             return None;
         }
-        self.no_slot = hosts.len() + slots.solved + self.arriving.max(slots.arriving) >= slots.room();
+        // Auch beim Selbstklicken ist der Tab noch offen, und sein Download kann jederzeit kommen
+        let pages = hosts.len() + self.list.iter().filter(|j| j.status == Status::Manual).count();
+        let solved = slots.solved + self.arriving.max(slots.arriving);
+        self.no_slot = pages + solved >= slots.room();
+        self.page_first = self.no_slot && solved < slots.room();
         let ready = |j: &Job| j.status == Status::Waiting && !hosts.contains(&site(&j.url));
-        let urgent = self.list.iter().position(|j| j.urgent && ready(j));
+        // Vom Nutzer verlangt: Dann zaehlt nur die Hoechstzahl der Tabs
+        let urgent = self.list.iter().position(|j| j.urgent && j.status == Status::Waiting);
         let i = urgent.or_else(|| self.list.iter().position(ready).filter(|_| !self.no_slot))?;
         let j = &mut self.list[i];
         j.status = Status::Open;
@@ -374,6 +383,7 @@ impl Jobs {
                 host: j.url.host_str().unwrap_or_default().into(),
                 status: j.status,
                 no_slot: self.no_slot && j.status == Status::Waiting,
+                page_first: self.page_first && j.status == Status::Waiting,
             })
             .collect()
     }
@@ -398,15 +408,15 @@ mod tests {
         }
     }
 
-    fn slots(free: usize, solved: usize, loading: bool) -> Slots {
-        Slots { free, solved, loading, arriving: 0 }
+    fn slots(free: usize, solved: usize, all_browser: bool) -> Slots {
+        Slots { free, solved, all_browser, arriving: 0 }
     }
 
     const THREE: [&str; 3] = ["https://a.example/1", "https://b.example/2", "https://c.example/3"];
 
     #[test]
     fn seiten_gehen_nur_auf_wenn_die_datei_bald_laden_kann() {
-        for (free, solved, loading, arriving, pages) in [
+        for (free, solved, all_browser, arriving, pages) in [
             (4, 0, false, 0, 2), // Hoechstzahl der Tabs
             (1, 0, false, 0, 1),
             (2, 1, true, 0, 1),
@@ -415,12 +425,12 @@ mod tests {
             (0, 0, false, 0, 1), // alles mit normalen Downloads belegt
             (0, 1, false, 0, 0),
             (0, 0, false, 1, 0),
-            (0, 0, true, 0, 0), // einer aus dem Browser laedt, danach geht es weiter
+            (0, 0, true, 0, 0), // alles mit Downloads aus dem Browser belegt
         ] {
             let (mut j, t) = jobs(&THREE);
             j.arriving = arriving;
-            let opened = (0..3).filter(|_| j.next_page(t, true, slots(free, solved, loading)).is_some()).count();
-            assert_eq!(opened, pages, "frei {free}, geloest {solved}, laedt {loading}, unterwegs {arriving}");
+            let opened = (0..3).filter(|_| j.next_page(t, true, slots(free, solved, all_browser)).is_some()).count();
+            assert_eq!(opened, pages, "frei {free}, geloest {solved}, nur Browser {all_browser}, unterwegs {arriving}");
         }
     }
 
@@ -460,6 +470,50 @@ mod tests {
         j.list.retain(|j| j.token == c);
         j.retry(&c, t).unwrap();
         assert!(j.next_page(t, true, full).is_none());
+    }
+
+    /// Niemand ist am PC: Der Tab bleibt offen, also geht nicht die naechste Seite auf Vorrat auf.
+    #[test]
+    fn eine_seite_zum_selbstklicken_belegt_ihren_platz() {
+        for stuck in [false, true] {
+            let (mut j, mut t) = jobs(&THREE);
+            let full = slots(0, 0, false);
+            let first = token_of(&j.next_page(t, true, full).unwrap());
+            if stuck {
+                assert!(j.event(&first, "claim", t) && j.event(&first, "stuck", t));
+            }
+            for _ in 0..3 {
+                t += WORK_TIMEOUT;
+                j.expire(t);
+                assert_eq!(j.views()[0].status, Status::Manual);
+                assert_eq!(j.next_page(t, true, full), None);
+                assert_eq!(j.views().iter().map(|v| v.page_first).collect::<Vec<_>>(), [false, true, true]);
+            }
+            assert_eq!(j.next_page(t, true, slots(0, 1, false)), None);
+            assert!(j.views()[1].no_slot && !j.views()[1].page_first, "hier fehlt wirklich ein Platz");
+            // Mit genug Plaetzen haelt sie niemanden auf, auch nicht als einer der zwei Tabs
+            assert!(j.next_page(t, true, slots(3, 0, false)).is_some());
+            assert!(j.next_page(t, true, slots(3, 0, false)).is_some());
+            // Der Nutzer hat geladen oder abgebrochen: weiter
+            let (mut j, t) = jobs(&THREE);
+            let first = token_of(&j.next_page(t, true, full).unwrap());
+            j.expire(t + CLAIM_TIMEOUT);
+            assert_eq!(j.next_page(t, true, full), None);
+            j.remove(&first);
+            assert!(j.next_page(t, true, full).is_some());
+        }
+    }
+
+    #[test]
+    fn erneut_oeffnen_geht_auch_neben_einem_tab_desselben_hosters() {
+        let (mut j, t) = jobs(&["https://host.example/1", "https://host.example/2", "https://c.example/3"]);
+        let first = token_of(&j.next_to_open(t, true).unwrap());
+        assert!(j.event(&first, "claim", t) && j.event(&first, "stuck", t));
+        assert!(j.next_to_open(t, true).unwrap().starts_with("https://host.example/2#"));
+        j.retry_now(&first, t).unwrap();
+        let url = j.next_page(t, true, slots(0, 0, false)).unwrap();
+        assert!(url.starts_with("https://host.example/1#"), "{url}");
+        assert_eq!(j.next_to_open(t, true), None, "zwei Tabs sind offen");
     }
 
     /// Zwei Eintraege derselben Seite neu laden: Jeder braucht seinen eigenen Link.

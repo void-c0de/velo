@@ -15,6 +15,8 @@
     manual: "Bitte im Browser selbst auf Download klicken",
     paused: "wartet seit dem letzten Start",
   };
+  const status = (j: BrowserJob) =>
+    j.page_first ? tr("wartet auf die offene Seite") : j.no_slot ? tr("wartet auf einen freien Download-Platz") : tr(TEXT[j.status]);
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const anim = { duration: reduced ? 0 : 180 };
 
@@ -47,7 +49,7 @@
         <span class="dot"></span>
         <span class="name" title={j.name}>{j.name}</span>
         <span class="host">{j.host}</span>
-        <span class="status" aria-live="polite">{j.no_slot ? tr("wartet auf einen freien Download-Platz") : tr(TEXT[j.status])}</span>
+        <span class="status" aria-live="polite">{status(j)}</span>
         {#if j.status === "manual"}
           <button onclick={() => call("retry_browser_job", j.id)}>{tr("Erneut öffnen")}</button>
         {:else if j.status === "paused"}

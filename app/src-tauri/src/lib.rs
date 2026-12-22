@@ -777,6 +777,7 @@ pub fn run() {
             if let Ok(Some(saved)) = mgr.note(BROWSER_KEY) {
                 browser.lock().unwrap().restore(&saved, Instant::now());
             }
+            browser_queue::restore(&mgr, &browser);
             activity::watch(app.handle().clone(), mgr.clone(), browser.clone(), app.state::<ArchiveJob>().inner().clone());
             moves::watch(app.handle().clone(), mgr.clone());
             let (h, m, b) = (app.handle().clone(), mgr.clone(), browser.clone());
