@@ -350,6 +350,9 @@ impl Manager {
             {
                 self.save_end(&mut st, end)?;
             }
+            if let Some(e) = busy.filter(|_| go) {
+                self.note_crowd(row.id, e);
+            }
             let mut r = self.inner.refresh.lock().unwrap();
             r.carried.remove(&row.id);
             r.strict.insert(row.id);

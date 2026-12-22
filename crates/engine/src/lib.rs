@@ -23,6 +23,6 @@ mod version;
 pub mod zone;
 
 pub use download::{Download, Engine, EngineConfig, Progress, Request, SegView, mark_sparse, part_path, unmark_sparse};
-pub use error::{Error, Refusal, Result};
+pub use error::{Crowd, Error, Refusal, Result};
 pub use fault::Step;
 pub use probe::ProbeInfo;

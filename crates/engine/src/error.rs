@@ -11,6 +11,15 @@ pub struct Refusal {
     pub retry_after: Option<u64>,
 }
 
+/// Absage, waehrend Velo selbst Plaetze bei diesem Server belegt
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Crowd {
+    pub refusal: Refusal,
+    pub host: String,
+    /// Stand von [`Engine::left`](crate::Engine::left) dabei. Ist er spaeter hoeher, wurde ein Platz frei.
+    pub left: u64,
+}
+
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.status.fmt(f)
@@ -45,8 +54,8 @@ pub enum Error {
     #[error("Server ausgelastet oder Verbindungslimit erreicht (Status {0})")]
     Throttled(Refusal),
     /// Dasselbe, aber andere Downloads von Velo belegen dort Plaetze
-    #[error("Server ausgelastet oder Verbindungslimit erreicht (Status {0})")]
-    Crowded(Refusal),
+    #[error("Server ausgelastet oder Verbindungslimit erreicht (Status {})", .0.refusal)]
+    Crowded(Crowd),
     /// Ueberlastet oder kurz gestoert (408, 500, 502, 504)
     #[error("Server antwortet mit Status {0}")]
     Busy(Refusal),
@@ -97,7 +106,8 @@ impl Error {
     /// Absage, nach der ein spaeterer Versuch lohnt
     pub fn refusal(&self) -> Option<Refusal> {
         match self {
-            Error::Throttled(r) | Error::Crowded(r) | Error::Busy(r) => Some(*r),
+            Error::Throttled(r) | Error::Busy(r) => Some(*r),
+            Error::Crowded(c) => Some(c.refusal),
             _ => None,
         }
     }
@@ -108,8 +118,15 @@ impl Error {
     }
 
     /// Abgelehnt, waehrend Velo selbst Plaetze bei diesem Server belegt.
+    pub fn crowd(&self) -> Option<&Crowd> {
+        match self {
+            Error::Crowded(c) => Some(c),
+            _ => None,
+        }
+    }
+
     pub fn is_crowded(&self) -> bool {
-        matches!(self, Error::Crowded(_))
+        self.crowd().is_some()
     }
 
     /// So antworten Server auf einen abgelaufenen Link.

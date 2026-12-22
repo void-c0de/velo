@@ -15,7 +15,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::crew::{Crew, Hand};
-use crate::error::{Error, Result};
+use crate::error::{Crowd, Error, Result};
 use crate::fault::{Fault, Faults, Step};
 use crate::hosts::{Member, SharedHost};
 use crate::limiter::RateLimiter;
@@ -252,6 +252,8 @@ impl Engine {
         // Belegt Velo den Server selbst, meldet sich die Anfrage dort wie ein Download an: Dann
         // geben die anderen einen Platz ab.
         let mut guest: Option<Member> = None;
+        // Seit der ersten Ablehnung, bei der Velo selbst Plaetze belegte
+        let mut crowd: Option<(String, u64)> = None;
         let mut fails = 0;
         loop {
             let ask = probe::ask(&client, url, headers);
@@ -272,18 +274,22 @@ impl Engine {
             fails += 1;
             // Nach einer Weiterleitung zaehlt der Server, der wirklich abgelehnt hat
             let host = self.host(resp.url());
+            let name = resp.url().host_str().unwrap_or_default().to_string();
             drop(resp);
             // Machen sie schon fuer eine andere Anfrage Platz, reicht er vielleicht auch fuer diese
-            let (own, can_give) = {
+            let room_soon = {
                 let h = host.lock().unwrap();
-                (h.accepted() > 0, h.can_give() || h.has_guests())
+                if h.accepted() > 0 {
+                    crowd.get_or_insert((name, h.left));
+                }
+                h.can_give() || h.has_guests() || h.just_left()
             };
-            if !own && guest.is_none() {
-                return Err(Error::Throttled(refusal));
-            }
             let long = fails >= TRANSIENT_THROTTLES && refusal.retry_after.is_some_and(|s| s > MAX_PAUSE.as_secs());
-            if fails > PROBE_RETRIES || long || !can_give && guest.is_none() {
-                return Err(Error::Crowded(refusal));
+            if fails > PROBE_RETRIES || long || !room_soon && guest.is_none() {
+                return Err(match crowd {
+                    Some((host, left)) => Error::Crowded(Crowd { refusal, host, left }),
+                    None => Error::Throttled(refusal),
+                });
             }
             let guest = guest.get_or_insert_with(|| Member::guest(&host));
             guest.refuse(fails >= TRANSIENT_THROTTLES, self.cfg.lock().unwrap().relearn);
@@ -325,6 +331,11 @@ impl Engine {
         };
         let r = compare.run(&loaded(total, missing), &[old_version], &new_version, &mut Vec::new()).await?;
         Ok(r == Content::Same)
+    }
+
+    /// So viele Downloads von diesem Server sind schon zu Ende, egal wie.
+    pub fn left(&self, host: &str) -> u64 {
+        self.hosts.lock().unwrap().get(host).map_or(0, |h| h.lock().unwrap().left)
     }
 
     pub fn learned_limit(&self, host: &str) -> Option<usize> {

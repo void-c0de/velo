@@ -68,6 +68,8 @@ pub(crate) struct Host {
     peak_at: Option<Instant>,
     /// Zuletzt endete da ein Download
     left_at: Option<Instant>,
+    /// So viele Downloads sind hier schon zu Ende
+    pub left: u64,
     before: Option<Before>,
     /// Laufende Downloads und Anfragen, aelteste zuerst
     downloads: Vec<Entry>,
@@ -98,6 +100,11 @@ impl Host {
     /// Machen die Downloads gerade fuer eine Anfrage Platz?
     pub fn has_guests(&self) -> bool {
         self.downloads.iter().any(|d| d.guest)
+    }
+
+    /// Endete eben ein Download, zaehlt der Server dessen Verbindungen vielleicht noch mit.
+    pub fn just_left(&self) -> bool {
+        self.left_at.is_some_and(|t| t.elapsed() < LINGER)
     }
 
     /// Verbindungen aller Downloads, die der Server gerade angenommen hat
@@ -136,9 +143,7 @@ impl Host {
     /// Der Server lehnt eine Verbindung dieses Downloads ab, bei `firm` schon laenger. Wie viele
     /// darf der Download jetzt noch haben?
     pub fn refuse(&mut self, id: u64, firm: bool, relearn: Duration) -> usize {
-        // Endete eben ein anderer, zaehlt der Server dessen Verbindungen vielleicht noch mit
-        let just_left = self.left_at.is_some_and(|t| t.elapsed() < LINGER);
-        let wait = if just_left { relearn / NEXT_STEP } else { relearn };
+        let wait = if self.just_left() { relearn / NEXT_STEP } else { relearn };
         // Andere belegen auch dann Plaetze, wenn Velo gerade keine zaehlt (zwischen zwei Stuecken)
         let alone = self.downloads.len() < 2;
         for l in [&mut self.each, &mut self.total].into_iter().flatten() {
@@ -276,7 +281,11 @@ impl Drop for Member {
         let mut h = self.host.lock().unwrap();
         let Some(i) = h.downloads.iter().position(|d| d.id == self.id) else { return };
         let me = h.downloads.remove(i);
-        h.left_at = Some(Instant::now());
+        // Eine Anfrage hat beim Server nichts belegt
+        if !me.guest {
+            h.left_at = Some(Instant::now());
+            h.left += 1;
+        }
         if !h.has_guests() {
             h.guests_left();
         }

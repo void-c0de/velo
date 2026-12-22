@@ -9,6 +9,7 @@
 
 mod access;
 mod auto;
+mod crowd;
 mod refresh;
 mod relocate;
 mod room;
@@ -368,6 +369,8 @@ struct Inner {
     /// „Neu laden“ gewaehlt. Das Geladene verfaellt erst, wenn der Server die Datei liefert.
     /// Zuletzt sperren.
     anew: Mutex<HashSet<i64>>,
+    /// Wartet, weil Velo den Server selbst belegt. Darin nichts anderes sperren.
+    crowd: Mutex<HashMap<i64, crowd::Waits>>,
     /// Abgelaufene Links. Zuletzt sperren.
     refresh: Mutex<refresh::Refresh>,
     free: Mutex<room::FreeSpace>,
@@ -457,7 +460,8 @@ fn is_html(info: &ProbeInfo) -> bool {
 fn maybe_page(first: &velo_engine::Result<ProbeInfo>) -> bool {
     match first {
         Ok(info) => is_html(info),
-        Err(velo_engine::Error::Status(400..=499) | velo_engine::Error::Throttled(Refusal { status: 503, .. }) | velo_engine::Error::Crowded(Refusal { status: 503, .. })) => true,
+        Err(velo_engine::Error::Status(400..=499) | velo_engine::Error::Throttled(Refusal { status: 503, .. })) => true,
+        Err(velo_engine::Error::Crowded(c)) => c.refusal.status == 503,
         Err(_) => false,
     }
 }
@@ -605,6 +609,7 @@ impl Manager {
                 pixeldrain_auth: Default::default(),
                 offered: Default::default(),
                 anew: Default::default(),
+                crowd: Default::default(),
                 refresh: Mutex::new(refresh::Refresh::new(carried)),
                 free: Mutex::new(Arc::new(velo_engine::disk::free_space)),
                 no_space: Default::default(),
@@ -1176,7 +1181,7 @@ impl Manager {
         }
         // Hoster: echte Adresse holen; gespeichert wird die Hoster-Seite (Direktlinks laufen ab)
         let mut retry_at = opts.retry_at.filter(|at| *at > unix_seconds() && velo_hosters::supports(url));
-        let mut crowded = false;
+        let mut crowded = None;
         let mut hoster_name = None;
         let mut headers = None;
         let mut info = None;
@@ -1193,7 +1198,7 @@ impl Manager {
                 }
                 Err(Error::HosterWait(seconds)) => retry_at = Some(retry_deadline(seconds)),
                 Err(e) if let Some(seconds) = e.crowded() => {
-                    crowded = true;
+                    crowded = Some(e);
                     retry_at = Some(retry_deadline(seconds));
                 }
                 Err(e) => return Err(e),
@@ -1343,7 +1348,7 @@ impl Manager {
             category: opts.category.as_deref(),
             headers: &opts.headers,
             // Ohne Start gilt die kurze Wartezeit nicht: Bis der Nutzer startet, ist sie vorbei
-            retry_at: retry_at.filter(|_| opts.start || !crowded),
+            retry_at: retry_at.filter(|_| opts.start || crowded.is_none()),
             scheduled_at: opts.scheduled_at,
         };
         let saved = {
@@ -1352,7 +1357,7 @@ impl Manager {
                 st.delete_kv(&finished_key(&path))?;
                 tidy::done(st, &path)?;
                 let id = st.insert(&new)?;
-                if crowded && opts.start {
+                if crowded.is_some() && opts.start {
                     st.set_state(id, State::Queued, Some(BUSY))?;
                 }
                 Ok::<_, velo_store::Error>(id)
@@ -1370,6 +1375,9 @@ impl Manager {
             }
         };
         if opts.start {
+            if let Some(e) = &crowded {
+                self.note_crowd(id, e);
+            }
             self.launch(unix_seconds());
         }
         Ok((self.get(id)?, Added::New))
@@ -1576,6 +1584,7 @@ impl Manager {
                     self.forget_moves(&ids);
                     self.inner.offered.lock().unwrap().retain(|id, _| !ids.contains(id));
                     self.inner.anew.lock().unwrap().retain(|id| !ids.contains(id));
+                    self.inner.crowd.lock().unwrap().retain(|id, _| !ids.contains(id));
                     self.inner.refresh.lock().unwrap().forget(|id| ids.contains(&id));
                     self.inner.ended.lock().unwrap().retain(|t| !ids.contains(&t.id));
                     self.inner.retries.lock().unwrap().retain(|id, _| !ids.contains(id));
@@ -2004,6 +2013,7 @@ impl Manager {
         if free == 0 {
             return;
         }
+        self.wake_crowd();
         let Ok(rows) = self.ready_rows(now, |id| active.contains(&id)) else { return };
         for row in rows.into_iter().take(free) {
             let serial = self.inner.serial.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2025,6 +2035,8 @@ impl Manager {
         rows.retain(|r| !held.contains(&r.id));
         let retries = self.inner.retries.lock().unwrap();
         rows.retain(|r| Some(r.id) == first || retries.get(&r.id).is_none_or(|t| t.at <= Instant::now()));
+        let full = self.full_hosts(now);
+        rows.retain(|r| Some(r.id) == first || !crowd::is_from(r, &full));
         Ok(rows)
     }
 
@@ -2036,6 +2048,7 @@ impl Manager {
                 return; // inzwischen pausiert, entfernt oder neu gestartet
             }
             starting.remove(&row.id);
+            self.note_crowd(row.id, &e);
             let crowded = matches!(&e, Error::Engine(e) if e.is_throttle()) && {
                 let running = self.inner.running.lock().unwrap().len();
                 self.extra_throttled(running)
@@ -2119,7 +2132,10 @@ impl Manager {
 
     fn has_waiting(&self) -> bool {
         let (now, held) = (unix_seconds(), self.held_back());
-        let waits = |r: &DownloadRow| due(r, now) && !held.contains(&r.id) && !self.is_moving(r.id);
+        let full = self.full_hosts(now);
+        let waits = |r: &DownloadRow| {
+            due(r, now) && !held.contains(&r.id) && !self.is_moving(r.id) && !crowd::is_from(r, &full)
+        };
         self.inner.store.lock().unwrap().list().is_ok_and(|rows| rows.iter().any(waits))
     }
 
@@ -2212,6 +2228,7 @@ impl Manager {
         }
         self.inner.store.lock().unwrap().set_info(row.id, &info)?;
 
+        let host = crowd::host(&info.final_url);
         let mut req = Request::new(info, &path);
         req.headers = headers;
         req.connections = row.connections as usize;
@@ -2228,6 +2245,7 @@ impl Manager {
                 let last_received = dl.progress_with(false).received;
                 running.insert(row.id, Running { dl, path, serial, last_received, last_at: Instant::now(), speed: 0.0 });
                 starting.remove(&row.id);
+                self.has_room(row.id, host);
                 drop(busy);
                 return Ok(());
             }

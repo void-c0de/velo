@@ -414,3 +414,73 @@ async fn hinter_dem_eigenen_download_wartet_velo_ohne_aufzugeben() {
     let done = until(&m, b, |i| i.state == State::Done).await;
     assert_eq!((done.filename.as_str(), sha256_file(Path::new(&done.path))), ("b.bin", expected_sha256(SIZE)));
 }
+
+/// Wartende Eintraege, die noch nie beim Server waren
+async fn waiting(m: &Manager, srv: &TestServer, names: &[String]) -> Vec<i64> {
+    let at = unix_seconds() + 600;
+    let mut ids = Vec::new();
+    for n in names {
+        let opts = AddOptions { start: true, filename: Some(format!("{n}.bin")), scheduled_at: Some(at), ..Default::default() };
+        ids.push(m.add(&srv.url(&format!("/file?{n}")), opts).await.unwrap().id);
+    }
+    let st = m.inner.store.lock().unwrap();
+    ids.iter().for_each(|id| st.schedule(*id, None).unwrap());
+    ids
+}
+
+/// Endet der eigene Download, geht es gleich weiter, auch wenn der Server ihn noch kurz mitzaehlt.
+#[tokio::test(flavor = "multi_thread")]
+async fn wird_der_eigene_platz_frei_startet_der_naechste_sofort() {
+    let dir = tempfile::tempdir().unwrap();
+    let (srv, m, a) = occupied(dir.path(), 1).await;
+    let opts = AddOptions { start: true, filename: Some("b.bin".into()), ..Default::default() };
+    let b = m.add(&srv.url("/file?b"), opts).await.unwrap().id;
+    m.fill_slots().await;
+    assert!(waits(&m.get(b).unwrap(), EXTRA_RETRY as i64), "{:?}", m.get(b));
+    srv.set(Config { max_conns: Some(1), release_delay: Some(Duration::from_millis(1000)), ..Config::new(24 << 20) });
+    m.pause(a).await.unwrap();
+    let t = Instant::now();
+    while m.get(b).unwrap().state == State::Queued {
+        assert!(t.elapsed() < Duration::from_secs(20), "wartet noch: {:?}", m.get(b));
+        m.tick(false);
+        m.launch(unix_seconds());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    until(&m, b, |i| i.state == State::Done).await;
+}
+
+/// Ein voller Server wird nicht mit der ganzen Warteschlange abgefragt.
+#[tokio::test(flavor = "multi_thread")]
+async fn voller_server_wird_nicht_mit_allen_wartenden_abgefragt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (srv, m, a) = occupied(dir.path(), 1).await;
+    let names: Vec<_> = (0..20).map(|n| format!("n{n}")).collect();
+    let ids = waiting(&m, &srv, &names).await;
+    let before = asked(&srv);
+    m.fill_slots().await;
+    let first = asked(&srv) - before;
+    m.fill_slots().await;
+    let more = asked(&srv) - before - first;
+    println!("{first} Anfragen, danach {more}");
+    assert!((1..=12).contains(&first) && more == 0, "{first} Anfragen, danach {more}");
+    // Jeder bleibt in der Schlange, und wird der Platz frei, laedt einer
+    assert!(ids.iter().all(|id| m.get(*id).unwrap().state == State::Queued));
+    m.pause(a).await.unwrap();
+    m.fill_slots().await;
+    assert!(ids.iter().any(|id| m.get(*id).unwrap().state == State::Running));
+    m.pause_all().await.unwrap();
+}
+
+/// Lehnt der Server nur eine einzelne Datei ab, laden die anderen von dort weiter.
+#[tokio::test(flavor = "multi_thread")]
+async fn eine_abgelehnte_datei_haelt_die_anderen_nicht_auf() {
+    let dir = tempfile::tempdir().unwrap();
+    let (srv, m, _a) = occupied(dir.path(), 1).await;
+    let slow = Config { throttle_bps: Some(512 * 1024), ..Config::new(24 << 20) };
+    srv.set(Config { max_per_file: Some(1), ..slow });
+    let ids = waiting(&m, &srv, &["a", "x", "y"].map(String::from)).await;
+    m.fill_slots().await;
+    let state = |i: usize| m.get(ids[i]).unwrap().state;
+    assert_eq!([state(0), state(1), state(2)], [State::Queued, State::Running, State::Running]);
+    m.pause_all().await.unwrap();
+}
