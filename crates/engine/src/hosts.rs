@@ -152,4 +152,17 @@ mod tests {
         assert_eq!((h.limit(), h.share(0)), (Some(3), 2));
         assert!(h.retry_at.unwrap() <= Instant::now() + LONG / NEXT_STEP, "nach Erfolg schneller weiter");
     }
+
+    #[test]
+    fn strengerer_server_senkt_das_limit_erst_nach_der_frist() {
+        let mut h = Host { downloads: vec![(0, 8)], ..Default::default() };
+        (0..4).for_each(|_| h.accept(LONG));
+        (0..3).for_each(|_| h.release());
+        h.learn(LONG);
+        assert_eq!(h.limit(), Some(4), "eben waren es noch vier");
+
+        std::thread::sleep(Duration::from_millis(20));
+        h.learn(Duration::from_millis(10));
+        assert_eq!(h.limit(), Some(1), "die vier sind zu lange her");
+    }
 }

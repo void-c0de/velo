@@ -139,3 +139,18 @@ async fn downloads_teilen_sich_die_plaetze() {
     finish(b, &pb, size).await;
     assert_eq!(eng.learned_limit(HOST), Some(4));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mehr_downloads_als_plaetze_kommen_alle_an() {
+    let size = 3 * MB;
+    let srv = spawn(limited(size, 2, MB)).await;
+    let eng = engine(Duration::from_secs(1));
+    let dir = tempfile::tempdir().unwrap();
+    let info = probe(&eng, &srv).await;
+    let paths: Vec<_> = (0..4).map(|i| dir.path().join(i.to_string())).collect();
+    let all: Vec<_> = paths.iter().map(|p| start(&eng, &info, p, 8)).collect();
+    for (d, p) in all.into_iter().zip(&paths) {
+        finish(d, p, size).await;
+    }
+    assert!(eng.learned_limit(HOST).is_none_or(|l| l <= 2), "mehr gelernt, als der Server hergibt");
+}
