@@ -32,6 +32,8 @@ struct Piece {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Before {
     pieces: Vec<Piece>,
+    /// Was laut Archiv im Zielordner liegen muss: Pfad darin und Groesse
+    pub content: Vec<(PathBuf, u64)>,
     /// Deshalb bleibt alles liegen
     pub doubt: Option<&'static str>,
 }
@@ -63,7 +65,7 @@ impl Before {
             entry: entry_of(&p.path, items).filter(|i| p.id() == Some(i.id)).map(identity),
         };
         let doubt = (!parts::in_step(all)).then_some("die Teile sind verschieden benannt");
-        Self { pieces: all.iter().map(piece).collect(), doubt }
+        Self { pieces: all.iter().map(piece).collect(), content: Vec::new(), doubt }
     }
 
     /// Meldung ueber alles, was noch daliegt
@@ -125,7 +127,10 @@ fn safe(folder: &Path, mode: FileMode, before: &Before) -> Res<bool> {
             return Ok(false);
         }
     };
-    if let Some(doubt) = before.doubt.or(found.is_empty().then_some("nichts entpackt")) {
+    // 7-Zip meldete Erfolg, aber etwa ein Virenscanner kann gleich danach etwas weggenommen haben
+    let complete = || before.content.iter().all(|(path, size)| stat(&folder.join(path)).is_some_and(|(n, _)| n == *size));
+    let doubt = before.doubt.or(found.is_empty().then_some("nichts entpackt"));
+    if let Some(doubt) = doubt.or_else(|| (!complete()).then_some("Entpacktes ist nicht vollstaendig da")) {
         logbook::error("Entpacken", format!("Archivteile bleiben liegen: {doubt}"));
         return Ok(false);
     }
@@ -135,8 +140,8 @@ fn safe(folder: &Path, mode: FileMode, before: &Before) -> Res<bool> {
             logbook::error("Entpacken", format!("Archivteile bleiben liegen, Entpacktes nicht gesichert: {e}"));
             return Ok(false);
         }
-        // Das kann Minuten dauern. Fehlt danach etwas, war etwa ein Virenscanner am Werk.
-        if !look()?.is_ok_and(|now| now.len() >= found.len()) {
+        // Das kann Minuten dauern
+        if !look()?.is_ok_and(|now| now.len() >= found.len()) || !complete() {
             logbook::error("Entpacken", "Archivteile bleiben liegen, Entpacktes fehlt inzwischen");
             return Ok(false);
         }
@@ -390,6 +395,23 @@ mod tests {
             fs::remove_dir_all(c.path("fertig")).unwrap();
             assert_eq!(c.clean(c.before()).await, Err(GONE.into()));
             c.all_there();
+        }
+    }
+
+    /// Etwa weil ein Virenscanner gleich nach dem Entpacken eine Datei wegnimmt
+    #[tokio::test]
+    async fn fehlt_etwas_vom_entpackten_bleibt_alles() {
+        for mode in [FileMode::Delete, FileMode::Trash] {
+            let c = Case::three(mode).await;
+            let content = |film, name: &str| vec![(PathBuf::from("tief\\film.txt"), film), (name.into(), 0)];
+            for wrong in [content(4, "setup.exe"), content(5, "leer.txt")] {
+                assert_eq!(c.clean(Before { content: wrong, ..c.before() }).await, left(3), "{mode:?}");
+                c.all_there();
+            }
+            // Selbst dazugelegtes stoert nicht
+            fs::write(c.path("fertig/notiz.txt"), "x").unwrap();
+            assert_eq!(c.clean(Before { content: content(4, "leer.txt"), ..c.before() }).await, Ok(None));
+            assert_eq!((c.files(&PARTS), c.ids()), (vec![false; 3], vec![]), "{mode:?}");
         }
     }
 

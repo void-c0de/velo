@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{Emitter as _, State};
 use velo_core::{FileMode, Item, Manager, NotRemoved, Removed, State as Stand, Unpack};
 
-use crate::archive::{self, Watch};
+use crate::archive::{self, Extracted, Watch};
 use crate::archive_cleanup::{self as cleanup, Before, Trash};
 use crate::archive_jobs::{self, ArchiveJob, READING};
 use crate::waiting::blocking;
@@ -634,7 +634,7 @@ struct SevenZip {
     tool: Arc<dyn Fn() -> Res<PathBuf> + Send + Sync>,
     /// Gemerkte Passwoerter lesen und eines nach oben holen
     known: fn() -> Res<Vec<String>>,
-    keep: fn(&str) -> Res<()>,
+    keep: fn(&str, bool) -> Res<()>,
     notice: Arc<dyn Fn(String) + Send + Sync>,
     trash: Trash,
 }
@@ -652,8 +652,8 @@ impl SevenZip {
         }
     }
 
-    /// Zielordner und das Passwort, das gepasst hat
-    fn unpack(&self, task: &Task, archive: &Path, watch: Watch) -> Res<(PathBuf, Option<String>)> {
+    /// Das Entpackte und das Passwort, das gepasst hat
+    fn unpack(&self, task: &Task, archive: &Path, watch: Watch) -> Res<(Extracted, Option<String>)> {
         let tool = (self.tool)()?;
         let known = (self.known)().unwrap_or_else(|e| {
             logbook::error("Entpacken", format!("Gemerkte Passwoerter nicht lesbar: {e}"));
@@ -680,9 +680,11 @@ impl SevenZip {
             (self.notice)(format!("Der Zwischenordner „{}“ ließ sich nicht löschen. Velo versucht es beim nächsten Start noch einmal.", dir.display()));
         }
         let done = done?;
-        // Erst nach Erfolg, damit keine falschen Passwoerter in der Liste landen
-        if let Some(p) = password.as_ref().filter(|p| task.remember || known.contains(p))
-            && let Err(e) = (self.keep)(p)
+        // Erst nach Erfolg, damit keine falschen Passwoerter in der Liste landen. Neu merken nur das
+        // eingegebene: Ein gemerktes kann der Nutzer inzwischen geloescht haben.
+        let new = task.remember && password == task.password;
+        if let Some(p) = password.as_ref().filter(|p| new || known.contains(p))
+            && let Err(e) = (self.keep)(p, new)
         {
             logbook::error("Entpacken", format!("Passwort nicht gemerkt: {e}"));
         }
@@ -719,12 +721,13 @@ impl Worker for SevenZip {
         }
         let archive = parts::first(&all, &task.item);
         match self.unpack(task, &archive, watch) {
-            Ok((folder, _)) if self.mgr.settings().after_unpack == FileMode::Keep => End::Done(folder),
-            Ok((folder, password)) => {
+            Ok((done, _)) if self.mgr.settings().after_unpack == FileMode::Keep => End::Done(done.folder),
+            Ok((done, password)) => {
                 if !self.read_all(&archive, password.as_deref(), all.len(), watch) {
                     before.doubt = before.doubt.or(Some("7-Zip hat nicht alles gelesen"));
                 }
-                End::Clean(folder, before)
+                before.content = done.content;
+                End::Clean(done.folder, before)
             }
             Err(e) if e == archive::CANCELLED => End::Stopped,
             Err(e) if e == archive::PASSWORD => End::Password,
@@ -1418,7 +1421,7 @@ pub mod tests {
         assert!(q.not_reading(1).is_ok() && m.get(1).is_ok() && dir.path().join("1.zip").exists());
     }
 
-    fn seven_zip(mgr: &Manager, known: fn() -> Res<Vec<String>>, keep: fn(&str) -> Res<()>) -> SevenZip {
+    fn seven_zip(mgr: &Manager, known: fn() -> Res<Vec<String>>, keep: fn(&str, bool) -> Res<()>) -> SevenZip {
         let tool = PathBuf::from(std::env::var_os("VELO_7ZIP").expect("VELO_7ZIP setzen"));
         SevenZip { mgr: mgr.clone(), tool: Arc::new(move || Ok(tool.clone())), known, keep, notice: Arc::new(|t| panic!("{t}")), trash: Arc::new(|_| panic!("kein Papierkorb")) }
     }
@@ -1441,18 +1444,19 @@ pub mod tests {
     #[tokio::test]
     #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
     async fn findet_ein_gemerktes_passwort_und_holt_es_nach_oben() {
-        static KEPT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        static KEPT: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
         let (dir, m, q) = example();
-        let w = seven_zip(&m, || Ok(vec!["nein".into(), "Testkennwort".into()]), |p| {
-            KEPT.lock().unwrap().push(p.into());
+        let w = seven_zip(&m, || Ok(vec!["nein".into(), "Testkennwort".into()]), |p, new| {
+            KEPT.lock().unwrap().push((p.into(), new));
             Ok(())
         });
-        q.request(&m, 1, Some("auch nicht".into()), false, false).unwrap();
+        q.request(&m, 1, Some("auch nicht".into()), true, false).unwrap();
         assert!(q.turn(&w).await);
         let folder = dir.path().join("beispiel.7z.entpackt");
         assert_eq!(q.views()[0].folder.as_deref(), Some(folder.as_path()));
         assert!(folder.is_dir());
-        assert_eq!(*KEPT.lock().unwrap(), ["Testkennwort"]);
+        // „Merken“ galt dem eingegebenen, nicht dem gefundenen
+        assert_eq!(*KEPT.lock().unwrap(), [("Testkennwort".to_string(), false)]);
         assert_eq!(names(&dir), ["beispiel.7z", "beispiel.7z.entpackt"]);
     }
 
@@ -1460,7 +1464,7 @@ pub mod tests {
     #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
     async fn falsches_passwort_fragt_nach_und_wird_nicht_gemerkt() {
         let (dir, m, q) = example();
-        let w = seven_zip(&m, || Err("Speicher zu".into()), |_| panic!("nichts zu merken"));
+        let w = seven_zip(&m, || Err("Speicher zu".into()), |_, _| panic!("nichts zu merken"));
         q.request(&m, 1, None, false, false).unwrap();
         assert!(q.turn(&w).await);
         assert_eq!((kinds(&q), q.views()[0].error.clone()), (vec![(1, Kind::Password)], None));
@@ -1477,7 +1481,8 @@ pub mod tests {
         static KEPT: Mutex<Vec<String>> = Mutex::new(Vec::new());
         let (dir, m, q) = example();
         m.set_free_space(|_| Some(velo_core::RESERVE));
-        let w = seven_zip(&m, || Ok(Vec::new()), |p| {
+        let w = seven_zip(&m, || Ok(Vec::new()), |p, new| {
+            assert!(new);
             KEPT.lock().unwrap().push(p.into());
             Ok(())
         });
@@ -1503,7 +1508,7 @@ pub mod tests {
             std::fs::write(p, &film[n]).unwrap();
         }
         let m = manager(&paths.each_ref().map(|p| (p.as_path(), Stand::Done)));
-        let (q, w) = (Queue::default(), seven_zip(&m, || Ok(Vec::new()), |_| Ok(())));
+        let (q, w) = (Queue::default(), seven_zip(&m, || Ok(Vec::new()), |_, _| Ok(())));
         q.request(&m, 1, None, false, false).unwrap();
         assert!(q.turn(&w).await);
         assert_eq!((kinds(&q), q.views()[0].error.clone()), (vec![(1, Kind::Problem)], None));
@@ -1532,7 +1537,7 @@ pub mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (_, m) = film(&dir);
         after(&m, FileMode::Delete).await;
-        let (q, w) = (Queue::default(), seven_zip(&m, || Ok(Vec::new()), |_| Ok(())));
+        let (q, w) = (Queue::default(), seven_zip(&m, || Ok(Vec::new()), |_, _| Ok(())));
         q.request(&m, 1, None, false, true).unwrap();
         assert!(q.turn(&w).await);
         until(|| kinds(&q)[0].1 != Kind::Cleaning).await;
@@ -1554,7 +1559,7 @@ pub mod tests {
         let all: Vec<_> = paths.iter().chain([&extra]).map(|p| (p.as_path(), Stand::Done)).collect();
         let m = manager(&all);
         after(&m, FileMode::Delete).await;
-        let (q, w) = (Queue::default(), seven_zip(&m, || Ok(Vec::new()), |_| Ok(())));
+        let (q, w) = (Queue::default(), seven_zip(&m, || Ok(Vec::new()), |_, _| Ok(())));
         q.request(&m, 1, None, false, true).unwrap();
         assert!(q.turn(&w).await);
         until(|| kinds(&q)[0].1 != Kind::Cleaning).await;
@@ -1573,7 +1578,7 @@ pub mod tests {
         let m = manager(&[(&path, Stand::Done)]);
         std::fs::write(&path, include_bytes!("../tests/fixtures/beispiel.7z")).unwrap();
         after(&m, FileMode::Delete).await;
-        let (q, w) = (Queue::default(), seven_zip(&m, || Ok(vec!["Testkennwort".into()]), |_| Ok(())));
+        let (q, w) = (Queue::default(), seven_zip(&m, || Ok(vec!["Testkennwort".into()]), |_, _| Ok(())));
         q.request(&m, 1, None, false, true).unwrap();
         assert!(q.turn(&w).await);
         until(|| kinds(&q)[0].1 != Kind::Cleaning).await;
@@ -1595,7 +1600,7 @@ pub mod tests {
                 std::fs::write(&path, data.repeat(times)).unwrap();
                 let m = manager(&[(&path, Stand::Done)]);
                 after(&m, FileMode::Delete).await;
-                let (q, w) = (Queue::default(), seven_zip(&m, || Ok(vec!["Testkennwort".into()]), |_| Ok(())));
+                let (q, w) = (Queue::default(), seven_zip(&m, || Ok(vec!["Testkennwort".into()]), |_, _| Ok(())));
                 q.request(&m, 1, None, false, false).unwrap();
                 assert!(q.turn(&w).await);
                 until(|| kinds(&q)[0].1 != Kind::Cleaning).await;
@@ -1619,7 +1624,7 @@ pub mod tests {
         assert!(pack.status().unwrap().success());
         let m = manager(&[(&paths[1], Stand::Done), (&paths[2], Stand::Done)]);
         after(&m, FileMode::Delete).await;
-        let (q, w) = (Queue::default(), seven_zip(&m, || Ok(Vec::new()), |_| Ok(())));
+        let (q, w) = (Queue::default(), seven_zip(&m, || Ok(Vec::new()), |_, _| Ok(())));
         q.request(&m, 2, None, false, false).unwrap();
         assert!(q.turn(&w).await);
         until(|| kinds(&q)[0].1 != Kind::Cleaning).await;
@@ -1633,7 +1638,7 @@ pub mod tests {
     async fn gescheitertes_entpacken_loescht_nichts() {
         let (dir, m, q) = example();
         after(&m, FileMode::Delete).await;
-        let w = seven_zip(&m, || Ok(Vec::new()), |_| Ok(()));
+        let w = seven_zip(&m, || Ok(Vec::new()), |_, _| Ok(()));
         // Falsches Passwort, dann zu wenig Platz, dann Schaden
         q.request(&m, 1, Some("falsch".into()), false, true).unwrap();
         assert!(q.turn(&w).await);

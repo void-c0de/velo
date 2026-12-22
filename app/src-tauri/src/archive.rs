@@ -524,6 +524,13 @@ pub fn vacant(archive: &Path) -> Result<PathBuf, String> {
     Ok(target)
 }
 
+#[derive(Debug, PartialEq)]
+pub struct Extracted {
+    pub folder: PathBuf,
+    /// Dateien laut Archiv: Pfad im Ordner und Groesse
+    pub content: Vec<(PathBuf, u64)>,
+}
+
 /// `room` erfaehrt vor dem ersten Schreiben die entpackte Groesse und kann ablehnen.
 /// `staged` erfaehrt den Zwischenordner, bevor etwas darin liegt. Er wird am Ende immer geloescht,
 /// ausser Velo endet vorher oder Windows sperrt eine Datei.
@@ -534,7 +541,7 @@ pub fn extract(
     watch: Watch,
     room: &dyn Fn(u64) -> Result<(), String>,
     staged: &dyn Fn(&Path),
-) -> Result<PathBuf, String> {
+) -> Result<Extracted, String> {
     let format = format_of(archive, password)?;
     vacant(archive)?;
     let entries = contents(binary, archive, format, password, watch)?;
@@ -566,7 +573,7 @@ pub fn extract(
     let target = vacant(archive)?;
     fs::rename(&contents, &target)
         .map_err(|e| format!("Zielordner konnte nicht angelegt werden: {e}"))?;
-    Ok(target)
+    Ok(Extracted { folder: target, content: entries.into_iter().map(|e| (e.path.into(), e.size)).collect() })
 }
 
 #[cfg(test)]
@@ -581,7 +588,7 @@ mod tests {
     }
 
     fn unpack(archive: &Path, password: Option<&str>) -> Result<PathBuf, String> {
-        extract(&tool(), archive, password, Watch { cancelled: &IDLE, progress: &|_| {} }, &|_| Ok(()), &|_| {})
+        extract(&tool(), archive, password, Watch { cancelled: &IDLE, progress: &|_| {} }, &|_| Ok(()), &|_| {}).map(|e| e.folder)
     }
 
     fn opened_by(archive: &Path, passwords: &[&str]) -> Result<Option<String>, String> {
@@ -884,6 +891,25 @@ mod tests {
             assert!(e != PASSWORD && e.starts_with("7-Zip: "), "{e}");
         }
         assert!(!tested(&input, Some("Richtig")).unwrap().clean());
+    }
+
+    /// Das Aufraeumen vergleicht damit, ob wirklich alles da ist.
+    #[test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    fn nennt_das_entpackte_so_wie_es_auf_der_platte_liegt() {
+        for name in ["a.zip", "a.7z"] {
+            let dir = tempfile::tempdir().unwrap();
+            fs::create_dir(dir.path().join("tief")).unwrap();
+            let input = pack(dir.path(), name, &[], &[("tief/ä €.txt", b"abc"), ("leer.txt", b""), ("c[1].txt", &[7; 900])]);
+            let watch = Watch { cancelled: &IDLE, progress: &|_| {} };
+            let done = extract(&tool(), &input, Some("Richtig"), watch, &|_| Ok(()), &|_| {}).unwrap();
+            let mut sizes: Vec<u64> = done.content.iter().map(|(_, size)| *size).collect();
+            sizes.sort();
+            assert_eq!(sizes, [0, 3, 900]);
+            for (path, size) in &done.content {
+                assert_eq!(done.folder.join(path).metadata().unwrap().len(), *size, "{name}: {path:?}");
+            }
+        }
     }
 
     /// Einen Zeilenumbruch zeigt 7-Zip in der Liste als „_“. Dann trifft der Name nichts, und 7-Zip meldet Erfolg.

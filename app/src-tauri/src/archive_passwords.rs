@@ -38,6 +38,11 @@ fn remember(v: &impl Vault, password: &str) -> Res<()> {
     store(v, &old, &new)
 }
 
+/// Holt das Passwort nach oben. Hat der Nutzer es inzwischen geloescht, bleibt es weg.
+fn raise(v: &impl Vault, password: &str) -> Res<()> {
+    if load(v)?.iter().any(|p| p == password) { remember(v, password) } else { Ok(()) }
+}
+
 fn forget(v: &impl Vault, password: &str) -> Res<()> {
     let old = load(v)?;
     let new: Vec<String> = old.iter().filter(|p| *p != password).cloned().collect();
@@ -99,9 +104,10 @@ pub fn known() -> Res<Vec<String>> {
     in_vault(load)
 }
 
-/// Merkt das Passwort oder bringt es nach oben. Blockiert, nur fuer den Hintergrund.
-pub fn keep(password: &str) -> Res<()> {
-    in_vault(|v| remember(v, password))
+/// Bringt ein gemerktes Passwort nach oben, mit `new` merkt es sich auch ein neues. Blockiert, nur
+/// fuer den Hintergrund.
+pub fn keep(password: &str, new: bool) -> Res<()> {
+    in_vault(|v| if new { remember(v, password) } else { raise(v, password) })
 }
 
 #[tauri::command]
@@ -142,6 +148,19 @@ mod tests {
             remember(&v, p).unwrap();
         }
         assert_eq!(load(&v).unwrap(), ["a", "c", "b"]);
+    }
+
+    #[test]
+    fn vergessenes_taucht_beim_benutzen_nicht_wieder_auf() {
+        let v = Memory::default();
+        for p in ["a", "b", "c"] {
+            remember(&v, p).unwrap();
+        }
+        raise(&v, "a").unwrap();
+        assert_eq!(load(&v).unwrap(), ["a", "c", "b"]);
+        forget(&v, "a").unwrap();
+        raise(&v, "a").unwrap();
+        assert_eq!(load(&v).unwrap(), ["c", "b"]);
     }
 
     #[test]
