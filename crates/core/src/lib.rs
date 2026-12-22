@@ -1297,6 +1297,9 @@ impl Manager {
                 return Err(Error::Schedule("Der Download läuft bereits oder ist abgeschlossen.".into()));
             }
             validate_schedule_order(scheduled_at, row.pause_at)?;
+            if scheduled_at.is_some() {
+                self.wake(&row);
+            }
             store.schedule(id, scheduled_at)?;
             if let Some((_, h)) = starting.remove(&id) {
                 h.abort();
@@ -1334,7 +1337,7 @@ impl Manager {
         if let Some((run, _busy)) = self.stop(id).await? {
             self.settle(id, run.dl, Some(State::Paused), None).await?;
         }
-        Ok(())
+        self.stop_asking(|n| n == id)
     }
 
     /// Nimmt einen Download aus dem Betrieb. Laeuft er noch nicht, ist er danach pausiert.
@@ -1528,7 +1531,7 @@ impl Manager {
         for (id, run, _busy) in runs {
             result = result.and(self.settle(id, run.dl, Some(State::Paused), None).await);
         }
-        result
+        result.and(self.stop_asking(wanted))
     }
 
     /// Laedt Eintraege von vorn, egal in welchem Zustand. Eine fertige alte Datei bleibt liegen,

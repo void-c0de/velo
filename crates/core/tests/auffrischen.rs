@@ -281,3 +281,119 @@ async fn nach_dem_neustart_fragt_velo_erst_nach() {
     assert_eq!(ende(&m, id).await.state, State::Paused);
     assert_eq!(m.take_stale(), [(id, false)]);
 }
+
+/// Auch ohne Daten: Unter dem Namen des Eintrags darf keine fremde Datei landen.
+#[tokio::test(flavor = "multi_thread")]
+async fn andere_datei_auch_ohne_geladenes_abgelehnt() {
+    let srv = spawn(Config::new(MB)).await;
+    let andere = spawn(Config::new(MB + 1)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    let it = m.add(&srv.url("/file?link=1"), AddOptions::default()).await.unwrap();
+    vom_browser(&m, it.id);
+    let e = m.refresh_from(it.id, &andere.url("/file?link=2"), &[]).await.unwrap_err();
+    assert!(e.is_other_file(), "{e}");
+    assert_eq!(m.get(it.id).unwrap().url, it.url);
+}
+
+/// Der frische Link wartet auf einen Platz und laeuft dabei ab: Das war kein Versuch.
+#[tokio::test(flavor = "multi_thread")]
+async fn in_der_warteschlange_abgelaufener_link_wird_noch_einmal_geholt() {
+    let (srv, _dir, m, it) = abgelaufen(vom_browser).await;
+    m.set_settings(Settings { max_parallel: 1, ..m.settings() }).await.unwrap();
+    let voll = spawn(Config { throttle_bps: Some(50_000), ..Config::new(20 * MB) }).await;
+    let b = m.add(&voll.url("/file"), start()).await.unwrap().id;
+    bis(|| m.get(b).unwrap().state == State::Running).await;
+    let mut geholt = 0;
+    loop {
+        assert_eq!(m.take_stale(), [(it.id, false)]);
+        geholt += 1;
+        assert!(geholt < 10, "Endlosschleife");
+        srv.set(Config::new(SIZE));
+        let row = m.refresh_from(it.id, &srv.url(&format!("/file?link=n{geholt}")), &[]).await.unwrap();
+        assert_eq!(row.state, State::Queued);
+        srv.set(befristet(0));
+        m.pause(b).await.unwrap();
+        let row = ende(&m, it.id).await;
+        assert_eq!(row.done, it.done);
+        if row.state == State::Failed {
+            break;
+        }
+        m.resume(b).await.unwrap();
+        bis(|| m.get(b).unwrap().state == State::Running).await;
+    }
+    assert!(geholt > 1, "schon der erste zaehlte");
+}
+
+/// Die Meldung verspricht, dass das Geladene bleibt. Das gilt auch nach einem Neustart.
+#[tokio::test(flavor = "multi_thread")]
+async fn unpassender_link_verwirft_auch_nach_neustart_nichts() {
+    let (srv, dir, m, it) = abgelaufen(vom_browser).await;
+    srv.set(neue_fassung());
+    m.refresh_from(it.id, &srv.url("/file?link=2"), &[]).await.unwrap_err();
+    drop(m);
+    srv.set(Config { link_bytes: None, ..neue_fassung() });
+    for geplant in [false, true] {
+        let m = open(dir.path());
+        if geplant {
+            m.schedule(it.id, Some(unix() + 1)).await.unwrap();
+        } else {
+            m.resume(it.id).await.unwrap();
+        }
+        let row = ende(&m, it.id).await;
+        assert_eq!((row.state, row.done), (State::Failed, it.done), "{geplant}: {row:?}");
+        assert!(row.error.unwrap().contains("passt nicht sicher"));
+    }
+}
+
+fn unix() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+}
+
+/// Wer pausiert, will Ruhe: kein neuer Tab, und der frische Link startet nichts.
+#[tokio::test(flavor = "multi_thread")]
+async fn pause_gilt_auch_beim_warten_auf_den_browser() {
+    let (srv, _dir, m, it) = abgelaufen(vom_browser).await;
+    m.pause_all().await.unwrap();
+    assert_eq!(m.take_stale(), [], "Vermerk von vorher");
+    assert_eq!(m.get(it.id).unwrap().error, None);
+
+    // Der Tab war schon offen
+    srv.set(Config::new(SIZE));
+    let url = srv.url("/file?link=2");
+    m.refresh_from(it.id, &url, &[]).await.unwrap();
+    m.fill_slots().await;
+    let row = m.get(it.id).unwrap();
+    assert_eq!((row.state, row.done, &row.url), (State::Paused, it.done, &url));
+
+    let vorher = gesendet(&srv);
+    m.resume(it.id).await.unwrap();
+    assert_eq!(ende(&m, it.id).await.state, State::Done);
+    assert_eq!(sha256_file(Path::new(&it.path)), expected_sha256(SIZE));
+    assert!(gesendet(&srv) - vorher < SIZE, "von vorn geladen");
+}
+
+/// „Neu laden“ faengt bei 0 an, auch wenn dafuer erst ein frischer Link kommen muss.
+#[tokio::test(flavor = "multi_thread")]
+async fn neu_laden_mit_abgelaufenem_link_beginnt_von_vorn() {
+    for klick in [true, false] {
+        let (srv, _dir, m, it) = abgelaufen(if klick { vom_klick } else { vom_browser }).await;
+        m.take_stale();
+        m.redownload_items(&[it.id]).await.unwrap();
+        let row = ende(&m, it.id).await;
+        assert_eq!((row.state, row.done), (State::Paused, it.done), "bis dahin bleibt der Stand: {row:?}");
+
+        srv.set(Config { link_bytes: None, throttle_bps: None, ..neue_fassung() });
+        let vorher = gesendet(&srv);
+        let url = srv.url("/file?link=2");
+        if klick {
+            m.refresh_any(&[it.id], &url, &[], None).await.unwrap().unwrap();
+        } else {
+            m.refresh_from(it.id, &url, &[]).await.unwrap();
+        }
+        let row = ende(&m, it.id).await;
+        assert_eq!((row.state, row.error), (State::Done, None), "{klick}");
+        assert!(gesendet(&srv) - vorher >= SIZE, "{klick}: nur der Rest");
+        assert_eq!(sha256_file(Path::new(&it.path)), expected_sha256_of(SIZE, 3));
+    }
+}
