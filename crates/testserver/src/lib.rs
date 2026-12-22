@@ -4,6 +4,7 @@
 //! und kann Range-Support, Drosselung pro Verbindung, Verbindungsabbrueche,
 //! ein Verbindungslimit (503) und Redirects simulieren.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -12,7 +13,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, Uri, header};
 use axum::routing::get;
 use axum::serve::ListenerExt;
 use bytes::Bytes;
@@ -47,6 +48,8 @@ pub struct Config {
     pub throttle_bps: Option<u64>,
     /// Mehr gleichzeitige Verbindungen werden mit 503 abgelehnt.
     pub max_conns: Option<usize>,
+    /// Dasselbe pro Adresse samt Query (`/file?a`, `/file?b`): Server, die pro Datei begrenzen
+    pub max_per_file: Option<usize>,
     /// Wie echte Server (z. B. Hetzner): ein Platz wird erst so lange nach dem Ende
     /// einer Antwort wieder frei.
     pub release_delay: Option<std::time::Duration>,
@@ -83,6 +86,7 @@ impl Config {
             ranges: true,
             throttle_bps: None,
             max_conns: None,
+            max_per_file: None,
             release_delay: None,
             drop_after: 0,
             drops: 0,
@@ -147,7 +151,11 @@ struct Inner {
     cfg: Arc<Mutex<Config>>,
     stats: Arc<Stats>,
     drops_left: AtomicU32,
+    /// Laufende Antworten pro Adresse
+    per_file: PerFile,
 }
+
+type PerFile = Arc<Mutex<HashMap<String, usize>>>;
 
 pub struct TestServer {
     pub addr: SocketAddr,
@@ -181,6 +189,7 @@ pub async fn spawn(cfg: Config) -> TestServer {
         drops_left: AtomicU32::new(cfg.drops),
         cfg: shared.clone(),
         stats: stats.clone(),
+        per_file: Default::default(),
     });
     let app = Router::new()
         .route("/file", get(serve_file))
@@ -303,7 +312,15 @@ impl Drop for ActiveGuard {
     }
 }
 
-async fn serve_file(State(s): State<Arc<Inner>>, headers: HeaderMap) -> Response<Body> {
+/// Belegt einen Platz fuer eine Adresse.
+struct FileGuard(PerFile, String);
+impl Drop for FileGuard {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap().get_mut(&self.1).unwrap() -= 1;
+    }
+}
+
+async fn serve_file(State(s): State<Arc<Inner>>, uri: Uri, headers: HeaderMap) -> Response<Body> {
     let cfg = s.cfg.lock().unwrap().clone();
     let n = s.stats.requests.fetch_add(1, Ordering::SeqCst);
     if let Some(c) = &cfg.require_cookie
@@ -326,8 +343,14 @@ async fn serve_file(State(s): State<Arc<Inner>>, headers: HeaderMap) -> Response
     }
 
     let now = s.stats.active.fetch_add(1, Ordering::SeqCst) + 1;
-    let guard = ActiveGuard(s.stats.clone(), cfg.release_delay);
-    if cfg.max_conns.is_some_and(|max| now > max) {
+    let same_file = {
+        let mut all = s.per_file.lock().unwrap();
+        let n = all.entry(uri.to_string()).or_default();
+        *n += 1;
+        *n
+    };
+    let guard = (ActiveGuard(s.stats.clone(), cfg.release_delay), FileGuard(s.per_file.clone(), uri.to_string()));
+    if cfg.max_conns.is_some_and(|max| now > max) || cfg.max_per_file.is_some_and(|max| same_file > max) {
         s.stats.rejected.fetch_add(1, Ordering::SeqCst);
         return Response::builder()
             .status(StatusCode::SERVICE_UNAVAILABLE)
