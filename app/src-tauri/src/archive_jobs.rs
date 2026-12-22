@@ -174,11 +174,6 @@ fn ready(s: &AppState, id: i64) -> Res<(Item, Vec<Item>)> {
     Ok((item, items))
 }
 
-/// 7-Zip braucht immer den ersten Teil.
-fn first(all: &[Part], item: &Item) -> PathBuf {
-    all.iter().find(|p| p.number == 1 && p.path.is_file()).map_or_else(|| PathBuf::from(&item.path), |p| p.path.clone())
-}
-
 fn tool(app: &tauri::AppHandle) -> Res<PathBuf> {
     let bundled = app.path().resolve("archive/7z.exe", tauri::path::BaseDirectory::Resource).ok();
     Ok(archive::find_tool(bundled).ok_or(
@@ -229,7 +224,7 @@ pub async fn test_archive(
     run(&job, &s.mgr, ids, on_progress, move |watch| {
         let all = parts::parts(&item, &items);
         let look = parts::check(&all);
-        let t = archive::test(&tool, &first(&all, &item), password.as_deref(), watch)?;
+        let t = archive::test(&tool, &parts::first(&all, &item), password.as_deref(), watch)?;
         let problems = all_problems(&all, look.clone(), &t, watch)?;
         Ok(TestResult { parts: all.len(), files: t.files, damaged: t.damaged, doubt: t.doubt, problems, look })
     })
@@ -248,7 +243,7 @@ pub async fn extract_archive(
     let ((item, items), tool, mgr) = (ready(&s, id)?, tool(&app)?, s.mgr.clone());
     let ids = parts::siblings(&item, &items);
     run(&job, &s.mgr, ids, on_progress, move |watch| {
-        let path = first(&parts::parts(&item, &items), &item);
+        let path = parts::first(&parts::parts(&item, &items), &item);
         let staging = OnceCell::new();
         let staged = |dir: &Path| {
             leftovers::remember(&mgr, dir);
@@ -362,7 +357,7 @@ mod tests {
     fn entpackt_wird_ab_dem_ersten_teil() {
         let dir = tempfile::tempdir().unwrap();
         let items = listed(dir.path(), &[("a.part1.rar", b"123"), ("a.part2.rar", b"4"), ("b.zip", b"PK")]);
-        let of = |i: usize| first(&parts::parts(&items[i], &items), &items[i]);
+        let of = |i: usize| parts::first(&parts::parts(&items[i], &items), &items[i]);
         assert_eq!(of(1), Path::new(&items[0].path));
         assert_eq!(of(2), Path::new(&items[2].path));
         std::fs::remove_file(&items[0].path).unwrap();

@@ -353,11 +353,14 @@ fn format_of(archive: &Path, password: Option<&str>) -> Result<&'static str, Str
     if !archive.is_file() {
         return Err("Die Archivdatei fehlt.".into());
     }
+    let is_zip = archive.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
     let mut header = Vec::new();
     File::open(archive)
         .and_then(|file| file.take(8).read_to_end(&mut header))
         .map_err(|e| e.to_string())?;
-    Ok(archive_type(archive, &header).ok_or("Das Archiv ist keine unterstützte ZIP-, 7z- oder RAR-Datei.")?)
+    // Bei x.z01, x.z02 … x.zip steht der Anfang des Archivs in der .z01
+    let split = || (is_zip && archive.with_extension("z01").is_file()).then_some("zip");
+    Ok(archive_type(archive, &header).or_else(split).ok_or("Das Archiv ist keine unterstützte ZIP-, 7z- oder RAR-Datei.")?)
 }
 
 /// Inhalt auflisten. Auch mit Fehlern, solange sich das Archiv mit dem Passwort oeffnen laesst.
@@ -592,6 +595,43 @@ mod tests {
             fs::write(dir.join(format!("Film.part{}.rar", i + 1)), p).unwrap();
         }
         dir.join("Film.part1.rar")
+    }
+
+    /// Eine Datei ohne Kompression, verteilt auf x.z01 und x.zip
+    fn split_zip(dir: &Path, data: &[u8]) -> PathBuf {
+        let crc = {
+            let mut c = !0u32;
+            for b in data {
+                c ^= u32::from(*b);
+                (0..8).for_each(|_| c = if c & 1 == 1 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 });
+            }
+            !c
+        };
+        let le2 = |v: &[usize]| v.iter().flat_map(|n| (*n as u16).to_le_bytes()).collect::<Vec<u8>>();
+        let le4 = |v: &[usize]| v.iter().flat_map(|n| (*n as u32).to_le_bytes()).collect::<Vec<u8>>();
+        let name = b"a.txt";
+        let common = [le2(&[20, 0, 0, 0, 0x21]), le4(&[crc as usize, data.len(), data.len()]), le2(&[name.len(), 0])].concat();
+        let half = data.len() / 2;
+        let first = [b"PK\x07\x08PK\x03\x04", &common[..], name, &data[..half]].concat();
+        // Verweist auf Teil 0, Stelle 4
+        let list = [b"PK\x01\x02\x14\x00", &common[..], &le2(&[0, 0, 0]), &le4(&[0, 4]), name].concat();
+        let end = [b"PK\x05\x06", &le2(&[1, 1, 1, 1])[..], &le4(&[list.len(), data.len() - half]), &le2(&[0])].concat();
+        fs::write(dir.join("x.z01"), first).unwrap();
+        fs::write(dir.join("x.zip"), [&data[half..], &list, &end].concat()).unwrap();
+        dir.join("x.zip")
+    }
+
+    #[test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    fn entpackt_alte_zip_reihen() {
+        let temp = tempfile::tempdir().unwrap();
+        let zip = split_zip(temp.path(), b"erste Haelfte, zweite Haelfte");
+        let out = unpack(&zip, None).unwrap();
+        assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"erste Haelfte, zweite Haelfte");
+        fs::remove_dir_all(out).unwrap();
+        fs::remove_file(temp.path().join("x.z01")).unwrap();
+        assert!(unpack(&zip, None).is_err());
+        assert_eq!(names(temp.path()), ["x.zip"]);
     }
 
     #[test]

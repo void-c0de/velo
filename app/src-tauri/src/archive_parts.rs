@@ -70,10 +70,28 @@ fn part_of(name: &str) -> Option<(String, u32)> {
     if ext.len() == 3 && digits(ext) && [".7z", ".zip", ".rar"].iter().any(|e| stem.ends_with(e)) {
         return Some((format!("{stem}.001"), ext.parse().ok()?));
     }
+    let of_zip = |n: &&str| n.len() == 2 && digits(n);
+    if let Some(n) = ext.strip_prefix('z').filter(of_zip) {
+        return Some((format!("{stem}.zip"), n.parse().ok()?));
+    }
     // Alte Zaehlung: x.rar, x.r00 … x.r99, x.s00 …
     let (letter, n) = ext.split_at_checked(1)?;
     let hundreds = ["r", "s", "t"].iter().position(|l| *l == letter)? as u32;
     (n.len() == 2 && digits(n)).then(|| Some((format!("{stem}.rar"), hundreds * 100 + n.parse::<u32>().ok()? + 2)))?
+}
+
+/// Wie `part_of`, aber mit jeder .zip: Sie ist der letzte Teil von x.z01, x.z02 … x.zip. Ob es die
+/// anderen gibt, sagt ihr Name nicht.
+fn set_of(name: &str) -> Option<(String, u32)> {
+    part_of(name).or_else(|| is_zip(name).then(|| (name.to_lowercase(), u32::MAX)))
+}
+
+fn is_zip(name: &str) -> bool {
+    name.to_lowercase().ends_with(".zip")
+}
+
+fn folder_key(p: &Path) -> String {
+    p.parent().unwrap_or(p).to_string_lossy().replace('/', "\\").to_lowercase()
 }
 
 /// So hiesse Teil `n`, wenn ein anderer Teil `like` heisst.
@@ -81,6 +99,9 @@ fn name_like(like: &str, n: u32) -> String {
     let (stem, ext) = like.rsplit_once('.').unwrap_or((like, ""));
     if ext.bytes().all(|b| b.is_ascii_digit()) {
         return format!("{stem}.{n:03}");
+    }
+    if ext.starts_with(['z', 'Z']) {
+        return format!("{stem}.z{n:02}");
     }
     let lower = stem.to_lowercase();
     if ext.eq_ignore_ascii_case("rar")
@@ -99,9 +120,14 @@ fn name_like(like: &str, n: u32) -> String {
 /// Eintraege, deren Name zum selben Archiv gehoert, in jedem Ordner: Beim Verschieben liegen die
 /// Teile eine Zeit lang verteilt.
 pub fn siblings(item: &Item, items: &[Item]) -> Vec<i64> {
-    let set = part_of(&item.filename).map(|(s, _)| s);
-    let same = |i: &&Item| i.id == item.id || (set.is_some() && part_of(&i.filename).map(|(s, _)| s) == set);
-    items.iter().filter(same).map(|i| i.id).collect()
+    let Some((set, _)) = set_of(&item.filename) else { return vec![item.id] };
+    let same: Vec<(i64, u32)> =
+        items.iter().filter_map(|i| set_of(&i.filename).filter(|(s, _)| *s == set).map(|(_, n)| (i.id, n))).collect();
+    // Lauter .zip: gleicher Name, aber jede fuer sich
+    if same.iter().all(|(_, n)| *n == u32::MAX) {
+        return vec![item.id];
+    }
+    same.into_iter().map(|(id, _)| id).collect()
 }
 
 /// Alle Teile desselben Archivs im selben Ordner, aus der Liste und von der Platte, Teil 1 zuerst.
@@ -113,21 +139,67 @@ pub fn parts(item: &Item, items: &[Item]) -> Vec<Part> {
         path: PathBuf::from(&i.path),
         item: Some((i.id, i.state, i.size)),
     };
-    let (Some((set, number)), Some(folder)) = (part_of(&item.filename), path.parent()) else { return vec![of(item, 1)] };
-    let key = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
+    let (Some((set, number)), Some(folder)) = (set_of(&item.filename), path.parent()) else { return vec![of(item, 1)] };
+    let here = folder_key(&path);
     let mut found = BTreeMap::from([(number, of(item, number))]);
-    for i in items.iter().filter(|i| Path::new(&i.path).parent().is_some_and(|p| key(p) == key(folder))) {
-        if let Some((_, n)) = part_of(&i.filename).filter(|(s, _)| *s == set) {
+    for i in items.iter().filter(|i| folder_key(Path::new(&i.path)) == here) {
+        if let Some((_, n)) = set_of(&i.filename).filter(|(s, _)| *s == set) {
             found.entry(n).or_insert_with(|| of(i, n));
         }
     }
     for entry in folder.read_dir().into_iter().flatten().flatten() {
         let Ok(name) = entry.file_name().into_string() else { continue };
-        if let Some((_, n)) = part_of(&name).filter(|(s, _)| *s == set) {
+        if let Some((_, n)) = set_of(&name).filter(|(s, _)| *s == set) {
             found.entry(n).or_insert_with(|| Part { number: n, name, path: entry.path(), item: None });
         }
     }
+    if let Some(mut zip) = found.remove(&u32::MAX) {
+        zip.number = found.keys().last().map_or(1, |n| n + 1);
+        found.insert(zip.number, zip);
+    }
     found.into_values().collect()
+}
+
+/// Teile des Archivs aus der Liste im selben Ordner. Nummer 1 hat der, den 7-Zip oeffnet.
+fn row<'a>(item: &'a Item, items: &'a [Item]) -> Vec<(u32, &'a Item)> {
+    let alone = vec![(1, item)];
+    let Some((set, _)) = set_of(&item.filename) else { return alone };
+    let here = folder_key(Path::new(&item.path));
+    let number = |i: &Item| set_of(&i.filename).filter(|(s, _)| *s == set).map(|(_, n)| n);
+    let mut row: Vec<_> = items
+        .iter()
+        .filter_map(|i| Some((number(i)?, i)))
+        .filter(|(_, i)| folder_key(Path::new(&i.path)) == here)
+        .collect();
+    if is_zip(&set) {
+        if row.iter().all(|(n, _)| *n == u32::MAX) {
+            return alone;
+        }
+        // Die .zip kommt zuletzt, geoeffnet wird aber sie
+        row.iter_mut().for_each(|(n, _)| *n = n.checked_add(1).unwrap_or(1));
+    }
+    row
+}
+
+/// Der Eintrag, ueber den Velo das Archiv anspricht. `None`: Teil 1 fehlt oder Velo kann es nicht oeffnen.
+pub fn lead(item: &Item, items: &[Item]) -> Option<Item> {
+    let archive = |i: &Item| Path::new(&i.filename).extension().is_some_and(|e| ["zip", "7z", "rar"].iter().any(|a| e.eq_ignore_ascii_case(a)));
+    row(item, items).into_iter().find(|(n, i)| *n == 1 && archive(i)).map(|(_, i)| i.clone())
+}
+
+/// Welches Archiv nach einem fertigen Download zum Entpacken anbieten? Bei mehrteiligen erst, wenn
+/// alle Teile in der Liste fertig sind, und dann nur Teil 1.
+pub fn offer(item: &Item, items: &[Item]) -> Option<Item> {
+    let done = item.state == State::Done && row(item, items).iter().all(|(_, i)| i.state == State::Done);
+    done.then(|| lead(item, items))?
+}
+
+/// Diese Datei oeffnet 7-Zip: Teil 1, bei x.z01 … x.zip die .zip.
+pub fn first(all: &[Part], item: &Item) -> PathBuf {
+    if let Some(zip) = all.last().filter(|p| is_zip(&p.name) && p.path.is_file()) {
+        return zip.path.clone();
+    }
+    all.iter().find(|p| p.number == 1 && p.path.is_file()).map_or_else(|| PathBuf::from(&item.path), |p| p.path.clone())
 }
 
 fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
@@ -183,8 +255,9 @@ pub fn check(parts: &[Part]) -> Vec<Problem> {
             found.insert(n, Problem { id: None, name: name_like(&like.name, n), kind: Kind::Missing, detail: None });
         }
     }
-    // Alle Teile sind gleich gross, nur der letzte darf kleiner sein
-    if let Some((usual, n)) = usual_size(ready.iter().filter(|(p, _)| p.number < last).map(|(_, len)| *len)) {
+    // Alle Teile sind gleich gross, nur der letzte darf kleiner sein. Bei .z01 … .zip gilt das nicht.
+    let even = parts.last().is_none_or(|p| !is_zip(&p.name));
+    if let Some((usual, n)) = even.then_some(()).and(usual_size(ready.iter().filter(|(p, _)| p.number < last).map(|(_, len)| *len))) {
         let end = ready.iter().find(|(p, _)| p.number == last).map_or(0, |(_, len)| *len);
         for (p, len) in &ready {
             // Zu grosser letzter Teil: Bei nur einem anderen ist der andere zu klein
@@ -363,5 +436,68 @@ pub mod tests {
         let files: Vec<(&str, &[u8])> = order.iter().zip(&names).map(|(&i, n)| (n.as_str(), film[i].as_slice())).collect();
         let items = listed(dir.path(), &files);
         assert_eq!(problems(&items), [(Some(3), "Film.part3.rar".into(), Kind::Other, Some("2".into()))]);
+    }
+
+    /// Eintrag ohne Datei auf der Platte
+    pub fn entry(id: i64, state: State, path: &str) -> Item {
+        let filename = path.rsplit(['/', '\\']).next().unwrap().to_string();
+        Item { filename, path: path.into(), ..crate::awake::tests::item(id, state) }
+    }
+
+    fn offered(item: &Item, items: &[Item]) -> Option<i64> {
+        offer(item, items).map(|i| i.id)
+    }
+
+    #[test]
+    fn einzelnes_archiv_sofort_anderes_nie() {
+        let list = [entry(1, State::Done, "D:/a.zip"), entry(2, State::Done, "D:/a.pdf"), entry(3, State::Running, "D:/b.7z")];
+        assert_eq!([0, 1, 2].map(|i| offered(&list[i], &list)), [Some(1), None, None]);
+        let one = entry(1, State::Done, "D:/a.7z.001");
+        assert_eq!(offered(&one, std::slice::from_ref(&one)), None);
+    }
+
+    #[test]
+    fn mehrteiliges_erst_wenn_alle_teile_fertig_sind_und_dann_teil_1() {
+        let mut list = vec![
+            entry(1, State::Done, "D:\\A\\Film.part1.rar"),
+            entry(2, State::Done, "d:/a/film.part2.rar"),
+            entry(3, State::Running, "D:/A/Film.part3.rar"),
+            entry(4, State::Running, "D:/A/Serie.part1.rar"),
+            entry(5, State::Running, "D:/B/Film.part4.rar"),
+        ];
+        assert_eq!(offered(&list[1], &list), None);
+        list[2].state = State::Done;
+        assert_eq!(offered(&list[2], &list), Some(1));
+        assert_eq!(offered(&list[1], &list[1..3]), None, "Teil 1 fehlt");
+        let mut old = [entry(1, State::Done, "D:/a.rar"), entry(2, State::Running, "D:/a.r00")];
+        assert_eq!(offered(&old[0], &old), None);
+        old[1].state = State::Done;
+        assert_eq!(offered(&old[1], &old), Some(1));
+    }
+
+    #[test]
+    fn alte_zip_reihe_wartet_auf_alle_teile_und_oeffnet_die_zip() {
+        let mut list = [entry(1, State::Done, "D:/X.zip"), entry(2, State::Running, "D:/x.z01"), entry(3, State::Done, "D:/y.zip")];
+        assert_eq!(offered(&list[0], &list), None);
+        list[1].state = State::Done;
+        assert_eq!(offered(&list[1], &list), Some(1));
+        assert_eq!((siblings(&list[0], &list), siblings(&list[2], &list)), (vec![1, 2], vec![3]));
+        // Dieselbe .zip doppelt bleibt ein einzelnes Archiv
+        let twice = [entry(1, State::Done, "D:/x.zip"), entry(2, State::Running, "D:/x.zip")];
+        assert_eq!((offered(&twice[0], &twice), siblings(&twice[0], &twice)), (Some(1), vec![1]));
+    }
+
+    #[test]
+    fn alte_zip_reihe_die_zip_ist_der_letzte_teil() {
+        let dir = tempfile::tempdir().unwrap();
+        // Teile duerfen hier verschieden gross sein
+        let items = listed(dir.path(), &[("x.zip", b"12"), ("x.z01", b"345"), ("x.z02", b"6789"), ("x.z04", b"0")]);
+        for i in &items {
+            assert_eq!(parts(i, &items).iter().map(|p| p.number).collect::<Vec<_>>(), [1, 2, 4, 5]);
+        }
+        assert_eq!(problems(&items), [(None, "x.z03".into(), Kind::Missing, None)]);
+        assert_eq!(first(&parts(&items[1], &items), &items[1]), Path::new(&items[0].path));
+        let one = listed(dir.path(), &[("y.zip", b"12")]);
+        assert_eq!(parts(&one[0], &one).len(), 1);
     }
 }
