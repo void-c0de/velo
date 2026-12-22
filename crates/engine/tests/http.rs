@@ -67,9 +67,11 @@ async fn acht_verbindungen_korrekte_datei() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn abgebrochene_verbindungen_werden_fortgesetzt() {
-    let size = 8 * MB;
+    // Jede Teilung kostet etwas, das schon unterwegs war (auch ohne Abbruch). Bei einer kleinen
+    // Datei ueberdeckt das die Abbrueche.
+    let size = 32 * MB;
     let mut cfg = Config::new(size);
-    cfg.drops = 10;
+    cfg.drops = 40;
     cfg.drop_after = 300 * 1024;
     let srv = spawn(cfg).await;
     let dir = tempfile::tempdir().unwrap();
