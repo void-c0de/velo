@@ -388,6 +388,24 @@ async fn automatisch_laedt_umbenanntes_nicht_doppelt() {
     assert_eq!(m.list().unwrap().len(), 1);
 }
 
+/// Bis 0.5.3 blieben unsichtbare Zeichen im Namen. Solche Eintraege laden trotzdem nicht doppelt.
+#[tokio::test(flavor = "multi_thread")]
+async fn alte_eintraege_mit_getarntem_namen_werden_erkannt() {
+    let srv = spawn_pages(vec![Page::file("/a", "a.bin", b"neu"), Page::file("/b", "a\u{200f}.bin", b"neu")]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path(), 4);
+    let it = m.add(&srv.url("/a"), start("a.bin")).await.unwrap();
+    until(&m, it.id, |i| i.state == State::Done).await;
+    let alt = dir.path().join("a\u{200f}.bin");
+    std::fs::rename(&it.path, &alt).unwrap();
+    let st = velo_store::Store::open(&dir.path().join("velo.db")).unwrap();
+    let mut info = st.get(it.id).unwrap().info;
+    info.filename = "a\u{200f}.bin".into();
+    st.set_path_and_info(it.id, &alt, &info).unwrap();
+    let (same, how) = m.add_or_reuse(&srv.url("/b"), start("a\u{200f}.bin")).await.unwrap();
+    assert_eq!((same.id, how), (it.id, Added::Already));
+}
+
 /// „Ersetzen“ mit Starttermin: Fertiges am selben Ort laedt erst zum Termin neu.
 #[tokio::test(flavor = "multi_thread")]
 async fn ersetzen_haelt_den_starttermin_ein() {

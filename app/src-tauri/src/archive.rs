@@ -559,6 +559,8 @@ mod tests {
     #[test]
     fn archivliste_lehnt_unsichere_pfade_und_links_ab() {
         assert!(validate_listing("Path = Ordner\\Datei.txt\nAttributes = A\n").is_ok());
+        // Harmlos im Archiv: Solche Namen gibt es in arabischen und hebraeischen Archiven
+        assert!(validate_listing("Path = Ordner\u{200f}\\Datei\u{202e}\u{200b}.txt\n").is_ok());
         assert!(validate_listing("Path = ..\\fremd.txt\n").is_err());
         assert!(validate_listing("Path = Datei.txt:Zone.Identifier\n").is_err());
         assert!(validate_listing("Path = Ordner\nSymbolic Link = Ziel\n").is_err());
