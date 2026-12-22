@@ -18,6 +18,7 @@ pub use reqwest;
 pub mod plan;
 pub mod probe;
 mod version;
+pub mod zone;
 
 pub use download::{Download, Engine, EngineConfig, Progress, Request, SegView, mark_sparse, part_path, unmark_sparse};
 pub use error::{Error, Result};

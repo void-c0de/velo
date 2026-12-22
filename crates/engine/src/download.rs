@@ -370,6 +370,7 @@ impl Engine {
                         return Err(Error::WrongSize);
                     }
                     unmark_sparse(&sh.file);
+                    crate::zone::write(&part, crate::zone::INTERNET);
                     sh.fault(Step::Publish)?;
                     publish(&part, &target)?;
                     Ok(sh.fault(Step::Published)?)

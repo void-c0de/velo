@@ -89,6 +89,26 @@ async fn fertige_dateien_sind_nicht_mehr_sparse() {
     }
 }
 
+/// Wie bei Browsern, aber ohne Adresse: Links enthalten oft Zugangsschluessel.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn fertige_dateien_sind_als_aus_dem_internet_markiert() {
+    let size = 2 * MB + 5;
+    for ranges in [true, false] {
+        let srv = spawn(Config { ranges, ..Config::new(size) }).await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.bin");
+        let eng = engine();
+        let info = probe(&eng, &srv).await;
+        ende(eng.start(Request::new(info, &path)).unwrap()).await.unwrap();
+        let zone = std::fs::read_to_string(dir.path().join("a.bin:Zone.Identifier")).unwrap();
+        assert_eq!(zone, "[ZoneTransfer]\r\nZoneId=3\r\n");
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), size);
+        assert_eq!(sha256_file(&path), expected_sha256(size));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
 /// Auch bei grossen Dateien darf das Fertigstellen nicht spuerbar dauern.
 #[cfg(windows)]
 #[test]

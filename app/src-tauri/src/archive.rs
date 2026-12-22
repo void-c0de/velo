@@ -529,6 +529,33 @@ mod tests {
         }
     }
 
+    /// Sonst liefe ein Programm aus einem geladenen Archiv ohne Warnung von Windows.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "benötigt VELO_7ZIP mit dem Pfad zu 7z.exe"]
+    fn entpacktes_erbt_die_markierung_aus_dem_internet() {
+        let mark = "[ZoneTransfer]\r\nZoneId=3\r\n";
+        for (name, bytes) in [
+            ("b.zip", &include_bytes!("../tests/fixtures/beispiel.zip")[..]),
+            ("b.7z", include_bytes!("../tests/fixtures/beispiel.7z")),
+            ("b.rar", include_bytes!("../tests/fixtures/beispiel.rar")),
+        ] {
+            for marked in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let input = dir.path().join(name);
+                fs::write(&input, bytes).unwrap();
+                if marked {
+                    fs::write(dir.path().join(format!("{name}:Zone.Identifier")), mark).unwrap();
+                }
+                assert!(tested(&input, Some("Testkennwort")).unwrap().clean());
+                let out = unpack(&input, Some("Testkennwort")).unwrap();
+                assert_eq!(fs::read(out.join("beispiel.txt")).unwrap(), b"Velo Archivtest");
+                let zone = fs::read_to_string(out.join("beispiel.txt:Zone.Identifier")).ok();
+                assert_eq!(zone.as_deref(), marked.then_some(mark), "{name}");
+            }
+        }
+    }
+
     #[test]
     fn archivliste_lehnt_unsichere_pfade_und_links_ab() {
         assert!(validate_listing("Path = Ordner\\Datei.txt\nAttributes = A\n").is_ok());
