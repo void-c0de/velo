@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Result};
 use crate::fault::{Fault, Faults, Step};
+use crate::hosts::{Member, SharedHost};
 use crate::limiter::RateLimiter;
 use crate::plan::{Job, Plan};
 use crate::probe::{self, ProbeInfo};
@@ -32,6 +33,10 @@ const MAX_RETRIES: u32 = 8;
 const MAX_CHECKS: u32 = 3;
 /// Spaetestens so oft wird geschrieben (Fortschritt und Checkpoint bleiben frisch).
 const FLUSH_EVERY: Duration = Duration::from_millis(100);
+/// So oft schaut ein Download, ob er mehr Verbindungen haben darf.
+const REFILL_EVERY: Duration = Duration::from_millis(500);
+/// So lange wartet eine abgelehnte Verbindung, ob der Server eine andere annimmt.
+const FIRST_ANSWER: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
@@ -46,6 +51,8 @@ pub struct EngineConfig {
     /// HTTP/2 buendelt alle Segmente in einer TCP-Verbindung; Server drosseln aber pro
     /// Verbindung. Darum standardmaessig HTTP/1.1, wie bei IDM.
     pub http2: bool,
+    /// So lange gilt ein gelerntes Verbindungslimit, dann probiert Velo eine Verbindung mehr.
+    pub relearn: Duration,
 }
 
 impl Default for EngineConfig {
@@ -57,6 +64,7 @@ impl Default for EngineConfig {
             proxy: None,
             bind: None,
             http2: false,
+            relearn: Duration::from_secs(600),
         }
     }
 }
@@ -66,8 +74,8 @@ pub struct Engine {
     client: std::sync::RwLock<reqwest::Client>,
     cfg: Mutex<EngineConfig>,
     global: Arc<RateLimiter>,
-    /// Gelerntes Verbindungslimit pro Host.
-    hosts: Arc<Mutex<HashMap<String, usize>>>,
+    /// Gelerntes Verbindungslimit und laufende Downloads pro Host.
+    hosts: Mutex<HashMap<String, SharedHost>>,
     faults: Faults,
 }
 
@@ -266,7 +274,7 @@ impl Engine {
     }
 
     pub fn learned_limit(&self, host: &str) -> Option<usize> {
-        self.hosts.lock().unwrap().get(host).copied()
+        self.hosts.lock().unwrap().get(host)?.lock().unwrap().limit()
     }
 
     /// Startet den Download im Hintergrund.
@@ -313,15 +321,14 @@ impl Engine {
             Plan::new(0)
         };
 
-        let mut conns = req.connections.clamp(1, 32);
-        if let Some(l) = self.learned_limit(&host) {
-            conns = conns.min(l);
-        }
-        if !ranged {
-            conns = 1;
-        }
+        let host = self.hosts.lock().unwrap().entry(host).or_default().clone();
+        let member = Member::new(&host, if ranged { req.connections.clamp(1, 32) } else { 1 });
 
         let if_range = info.validator().and_then(|v| HeaderValue::from_str(&v).ok());
+        let (read_timeout, relearn) = {
+            let cfg = self.cfg.lock().unwrap();
+            (cfg.read_timeout, cfg.relearn)
+        };
         let sh = Arc::new(Shared {
             client: self.client(),
             url: info.final_url.clone(),
@@ -335,21 +342,21 @@ impl Engine {
             total,
             ranged,
             min_split: req.min_split,
-            read_timeout: self.cfg.lock().unwrap().read_timeout,
+            read_timeout,
             received: AtomicU64::new(0),
             wire: AtomicU64::new(0),
             single_done: AtomicU64::new(if complete { total.unwrap_or(0) } else { 0 }),
             active: AtomicUsize::new(0),
             accepted: AtomicUsize::new(0),
-            peak_accepted: AtomicUsize::new(0),
+            served: AtomicBool::new(false),
             peak: AtomicUsize::new(0),
-            target: AtomicUsize::new(conns),
             fatal: Mutex::new(None),
             cancel: CancellationToken::new(),
             limiter: RateLimiter::new(req.limit_bps),
             global: self.global.clone(),
             host,
-            hosts: self.hosts.clone(),
+            member: member.id,
+            relearn,
             fault: self.faults.get(),
         });
 
@@ -359,8 +366,9 @@ impl Engine {
             tokio::spawn(async move {
                 if !complete {
                     // Nach Abbruch oder Fehler nicht syncen: den Stand sichert `checkpoint`
-                    if sh.ranged { run_ranged(sh.clone(), conns).await } else { run_single(sh.clone()).await }?;
+                    if sh.ranged { run_ranged(sh.clone()).await } else { run_single(sh.clone()).await }?;
                 }
+                drop(member);
                 // Alles auf die Platte, erst dann bekommt die Datei ihren Namen. Ein Abbruch
                 // zaehlt ab hier nicht mehr.
                 let size = sh.total.unwrap_or_else(|| sh.single_done.load(Ordering::Relaxed));
@@ -433,19 +441,18 @@ struct Shared {
     active: AtomicUsize,
     /// Verbindungen, die der Server gerade angenommen hat (206 erhalten, Antwort laeuft).
     accepted: AtomicUsize,
-    /// Hoechstzahl gleichzeitig angenommener Verbindungen. Der Server kann nie mehr als sein
-    /// Limit annehmen, daher ist das eine sichere Untergrenze, die bis zum echten Limit waechst.
-    peak_accepted: AtomicUsize,
+    /// Der Server hat diesem Download schon einmal geantwortet
+    served: AtomicBool,
     peak: AtomicUsize,
-    /// Erlaubte Verbindungen (sinkt bei 429/503).
-    target: AtomicUsize,
     /// Daran aendert ein neuer Versuch nichts: andere Datei, volle Platte
     fatal: Mutex<Option<Error>>,
     cancel: CancellationToken,
     limiter: RateLimiter,
     global: Arc<RateLimiter>,
-    host: String,
-    hosts: Arc<Mutex<HashMap<String, usize>>>,
+    host: SharedHost,
+    /// Nummer dieses Downloads bei `host`
+    member: u64,
+    relearn: Duration,
     fault: Option<Fault>,
 }
 
@@ -459,6 +466,11 @@ impl Known {
 impl Shared {
     fn fault(&self, step: Step) -> std::io::Result<()> {
         self.fault.as_ref().map_or(Ok(()), |f| f(step))
+    }
+
+    /// So viele Verbindungen stehen diesem Download beim Server gerade zu.
+    fn share(&self) -> usize {
+        self.host.lock().unwrap().share(self.member)
     }
 
     async fn write(self: &Arc<Self>, off: u64, data: Vec<u8>) -> std::io::Result<()> {
@@ -645,17 +657,30 @@ impl Drop for Download {
 }
 
 /// Zaehlt aktive Verbindungen.
-struct ActiveGuard(Arc<Shared>);
+struct ActiveGuard {
+    sh: Arc<Shared>,
+    left: bool,
+}
 impl ActiveGuard {
     fn new(sh: &Arc<Shared>) -> Self {
         let n = sh.active.fetch_add(1, Ordering::SeqCst) + 1;
         sh.peak.fetch_max(n, Ordering::SeqCst);
-        Self(sh.clone())
+        Self { sh: sh.clone(), left: false }
+    }
+
+    /// Meldet diese Verbindung ab, wenn mehr als `allowed` laufen. In einem Schritt, damit
+    /// nicht mehrere zugleich gehen und zu wenige bleiben.
+    fn leave(&mut self, allowed: usize) -> bool {
+        let less = |n| (n > allowed).then(|| n - 1);
+        self.left = self.sh.active.fetch_update(Ordering::SeqCst, Ordering::SeqCst, less).is_ok();
+        self.left
     }
 }
 impl Drop for ActiveGuard {
     fn drop(&mut self) {
-        self.0.active.fetch_sub(1, Ordering::SeqCst);
+        if !self.left {
+            self.sh.active.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -663,38 +688,49 @@ impl Drop for ActiveGuard {
 struct SlotGuard(Arc<Shared>);
 impl SlotGuard {
     fn new(sh: &Arc<Shared>) -> Self {
-        let n = sh.accepted.fetch_add(1, Ordering::SeqCst) + 1;
-        if sh.peak_accepted.fetch_max(n, Ordering::SeqCst) < n {
-            // Mehr gleichzeitig angenommen als bisher gelernt: Limit war zu niedrig geschaetzt
-            let mut hosts = sh.hosts.lock().unwrap();
-            if let Some(l) = hosts.get_mut(&sh.host)
-                && *l < n
-            {
-                *l = n;
-                sh.target.fetch_max(n, Ordering::SeqCst);
-            }
-        }
+        sh.accepted.fetch_add(1, Ordering::SeqCst);
+        sh.host.lock().unwrap().accept(sh.relearn);
+        sh.served.store(true, Ordering::SeqCst);
         Self(sh.clone())
     }
 }
 impl Drop for SlotGuard {
     fn drop(&mut self) {
         self.0.accepted.fetch_sub(1, Ordering::SeqCst);
+        self.0.host.lock().unwrap().release();
     }
 }
 
-async fn run_ranged(sh: Arc<Shared>, conns: usize) -> Result<()> {
+async fn run_ranged(sh: Arc<Shared>) -> Result<()> {
     let mut set = JoinSet::new();
-    for _ in 0..conns {
-        let sh = sh.clone();
-        set.spawn(worker(sh));
+    for _ in 0..sh.share() {
+        set.spawn(worker(sh.clone()));
     }
     let mut last_err = None;
-    while let Some(r) = set.join_next().await {
-        match r {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => last_err = Some(e),
-            Err(e) => last_err = Some(Error::Io(std::io::Error::other(e))),
+    let mut refill = tokio::time::interval(REFILL_EVERY);
+    refill.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    refill.reset();
+    loop {
+        tokio::select! {
+            r = set.join_next() => match r {
+                Some(Ok(Ok(()))) => {}
+                Some(Ok(Err(e))) => last_err = Some(e),
+                Some(Err(e)) => last_err = Some(Error::Io(std::io::Error::other(e))),
+                // Die letzte Verbindung gab ihr Stueck ab, als die anderen gerade gingen
+                None if last_err.is_none() && !sh.cancel.is_cancelled() && !sh.plan.lock().unwrap().is_complete() => {
+                    set.spawn(worker(sh.clone()));
+                }
+                None => break,
+            },
+            // Plaetze sind frei geworden, oder das Limit ist alt genug fuer einen Versuch. Nur
+            // solange der Server diesen Download bedient, sonst kaemen bloss mehr Ablehnungen.
+            _ = refill.tick() => {
+                if last_err.is_none() && !sh.cancel.is_cancelled() && sh.accepted.load(Ordering::SeqCst) > 0 {
+                    for _ in set.len()..sh.share() {
+                        set.spawn(worker(sh.clone()));
+                    }
+                }
+            }
         }
     }
     // Zuerst: Ist alles da, kommt ein Abbruch zu spaet
@@ -716,14 +752,14 @@ pub(crate) fn backoff(fails: u32) -> Duration {
 }
 
 async fn worker(sh: Arc<Shared>) -> Result<()> {
-    let _g = ActiveGuard::new(&sh);
+    let mut active = ActiveGuard::new(&sh);
     let mut fails = 0u32;
     // Hat diese Verbindung schon Daten geliefert, ist ein einzelnes 429 meist nur der Server,
     // der die eben beendete Antwort noch mitzaehlt. Erst eine Serie senkt das Limit.
     let mut had_success = false;
     let mut throttle_streak = 0u32;
     loop {
-        if sh.cancel.is_cancelled() {
+        if sh.cancel.is_cancelled() || active.leave(sh.share()) {
             return Ok(());
         }
         let job = sh.plan.lock().unwrap().next_job(sh.min_split);
@@ -768,14 +804,22 @@ async fn worker(sh: Arc<Shared>) -> Result<()> {
                     throttle_streak = 0;
                 }
                 if e.is_throttle() && !(had_success && throttle_streak < TRANSIENT_THROTTLES) {
-                    // Limit = Hoechstzahl gleichzeitig angenommener Verbindungen. Nicht "aktiv - 1":
-                    // gleichzeitig abgelehnte Verbindungen zaehlen sonst mit (unter Last belegt).
-                    let active = sh.active.load(Ordering::SeqCst);
-                    let allowed = sh.peak_accepted.load(Ordering::SeqCst).max(1);
-                    sh.target.fetch_min(allowed, Ordering::SeqCst);
-                    let t = sh.target.load(Ordering::SeqCst);
-                    sh.hosts.lock().unwrap().insert(sh.host.clone(), t);
-                    if active > t {
+                    if !sh.served.load(Ordering::SeqCst) {
+                        // Vielleicht kommt nur die Zusage an eine andere Verbindung etwas spaeter
+                        tokio::select! {
+                            _ = sh.cancel.cancelled() => return Ok(()),
+                            _ = tokio::time::sleep(FIRST_ANSWER) => {}
+                        }
+                    }
+                    let allowed = if sh.served.load(Ordering::SeqCst) {
+                        sh.host.lock().unwrap().learn(sh.relearn);
+                        sh.share()
+                    } else {
+                        // Alles abgelehnt, etwa weil andere Downloads die Plaetze belegen. Das
+                        // sagt nichts ueber das Limit, eine Verbindung versucht es weiter.
+                        1
+                    };
+                    if active.leave(allowed) {
                         return Ok(()); // diese Verbindung gibt auf, die anderen uebernehmen
                     }
                 }
@@ -908,6 +952,12 @@ async fn fetch(sh: &Arc<Shared>, job: Job) -> Result<()> {
             }
             sh.plan.lock().unwrap().commit(job.id, cursor);
             buf_off = cursor;
+            // Ein anderer Download braucht den Platz: Das Stueck bleibt liegen, wer frei ist,
+            // laedt es weiter
+            let allowed = sh.share();
+            if sh.accepted.load(Ordering::SeqCst) > allowed && sh.active.load(Ordering::SeqCst) > allowed {
+                break Ok(());
+            }
         }
         if at_end {
             break Ok(());
@@ -967,6 +1017,7 @@ async fn single_attempt(sh: &Arc<Shared>) -> Result<()> {
     if resp.content_length().zip(sh.total).is_some_and(|(now, then)| now != then) {
         return Err(Error::Changed);
     }
+    let _slot = SlotGuard::new(sh);
     let mut stream = resp.bytes_stream();
     let mut buf: Vec<u8> = Vec::with_capacity(BUF);
     let mut off = 0u64;

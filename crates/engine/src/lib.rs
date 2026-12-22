@@ -8,6 +8,7 @@ pub mod download;
 pub mod error;
 pub mod fault;
 pub mod filename;
+mod hosts;
 pub mod limiter;
 pub mod net;
 
