@@ -34,12 +34,18 @@ struct Tries {
     unused: u32,
 }
 
+/// Adresse und Kopfzeilen
+type Source = (String, Vec<(String, String)>);
+
 pub(crate) struct Refresh {
     tries: HashMap<i64, Tries>,
     /// Nur weiterladen, nie von vorn: Passt der Link nicht zum Geladenen, haelt der Download an
     strict: HashSet<i64>,
-    /// Der frische Link wartet noch auf einen freien Platz
+    /// Der Link kam noch nicht zum Zug: kein Platz frei, Server ausgelastet, keine Verbindung
     waiting: HashSet<i64>,
+    /// Frischer Link, den der Server noch nicht pruefen liess. Dazu die Quelle davor, falls er
+    /// doch nicht passt.
+    unsure: HashMap<i64, Source>,
     /// Aus der letzten Sitzung von selbst weitergelaufen. Dafuer geht kein Tab auf.
     carried: HashSet<i64>,
     /// Brauchen den Browser: Nummer, und ob das bis zur Nachfrage warten soll
@@ -48,11 +54,25 @@ pub(crate) struct Refresh {
 
 impl Refresh {
     pub fn new(carried: HashSet<i64>) -> Self {
-        Self { tries: HashMap::new(), strict: HashSet::new(), waiting: HashSet::new(), carried, stale: Vec::new() }
+        Self { tries: HashMap::new(), strict: HashSet::new(), waiting: HashSet::new(), unsure: HashMap::new(), carried, stale: Vec::new() }
     }
 
     pub fn is_strict(&self, id: i64) -> bool {
         self.strict.contains(&id)
+    }
+
+    pub fn is_unsure(&self, id: i64) -> bool {
+        self.unsure.contains_key(&id)
+    }
+
+    /// Der Link gehoert zum Eintrag.
+    pub fn checked(&mut self, id: i64) {
+        self.unsure.remove(&id);
+    }
+
+    /// Der Start wartet weiter: Laeuft der Link solange ab, war das noch kein Versuch.
+    pub fn unused(&mut self, id: i64) {
+        self.waiting.insert(id);
     }
 
     fn is_stale(&self, id: i64) -> bool {
@@ -63,6 +83,7 @@ impl Refresh {
         self.tries.retain(|&id, _| !gone(id));
         self.strict.retain(|&id| !gone(id));
         self.waiting.retain(|&id| !gone(id));
+        self.unsure.retain(|&id, _| !gone(id));
         self.carried.retain(|&id| !gone(id));
         self.stale.retain(|&(id, _)| !gone(id));
     }
@@ -71,7 +92,7 @@ impl Refresh {
     fn again(&mut self, id: i64, done: u64, resumable: bool) -> bool {
         let waited = self.waiting.remove(&id);
         let t = self.tries.entry(id).or_default();
-        // In der Warteschlange abgelaufen: Das war noch kein Versuch
+        // Beim Warten abgelaufen: Das war noch kein Versuch
         if waited && t.unused < MAX_UNUSED {
             t.unused += 1;
             return true;
@@ -93,6 +114,11 @@ impl Error {
     /// Der Link gehoert nicht oder nicht sicher zu dem, was schon geladen ist.
     pub fn is_other_file(&self) -> bool {
         matches!(self, Error::OtherSize { .. } | Error::OtherPart { .. } | Error::NotSame)
+    }
+
+    /// Geht vorbei: Ein spaeterer Versuch mit demselben Link lohnt.
+    fn is_passing(&self) -> bool {
+        matches!(self, Error::HosterWait(_)) || self.busy().is_some() || self.is_lost()
     }
 }
 
@@ -218,8 +244,18 @@ impl Manager {
         Ok(found)
     }
 
+    /// Der ungeprueft uebernommene Link passt nicht: Es gilt wieder die Quelle davor.
+    pub(crate) fn take_back(&self, id: i64) {
+        let st = self.inner.store.lock().unwrap();
+        let before = self.inner.refresh.lock().unwrap().unsure.remove(&id);
+        if let Some((url, headers)) = before {
+            let _ = st.set_source(id, &url, &headers);
+        }
+    }
+
     /// Frische Adresse aus dem Browser: weiter an derselben Stelle. Passt sie nicht, haelt der
-    /// Eintrag mit einer Meldung an und behaelt Adresse und Stand.
+    /// Eintrag mit einer Meldung an und behaelt Adresse und Stand. Ist der Server gerade
+    /// ausgelastet oder nicht erreichbar, wartet der Eintrag mit ihr, und der Start prueft sie.
     pub async fn refresh_from(&self, id: i64, url: &str, headers: &[(String, String)]) -> Result<Item> {
         self.net_guard()?;
         let row = self.inner.store.lock().unwrap().get(id)?;
@@ -228,7 +264,8 @@ impl Manager {
             Err(e) => Err(e),
         };
         match fits {
-            Ok(()) => self.adopt(&row, url, headers, false).await,
+            Ok(()) => self.adopt(&row, url, headers, false, None).await,
+            Err(e) if e.is_passing() => self.adopt(&row, url, headers, false, Some(&e)).await,
             Err(e) => {
                 if e.is_other_file() {
                     let st = self.inner.store.lock().unwrap();
@@ -254,7 +291,7 @@ impl Manager {
         let names = [name, l.filename.as_deref(), Some(&l.info.filename)];
         let Some(row) = pick(&rows, &names.into_iter().flatten().collect::<Vec<_>>(), l.info.size) else { return Ok(None) };
         match self.fits(row, &l).await {
-            Ok(()) => self.adopt(row, url, headers, true).await.map(Some),
+            Ok(()) => self.adopt(row, url, headers, true, None).await.map(Some),
             Err(e) if e.is_other_file() => Ok(None),
             Err(e) => Err(e),
         }
@@ -274,13 +311,21 @@ impl Manager {
 
     /// Neue Adresse eintragen und einreihen. Wer schon wieder laedt oder fertig ist, braucht sie nicht.
     /// Wen der Nutzer inzwischen angehalten hat, der bleibt es, ausser er hat selbst geklickt.
-    async fn adopt(&self, row: &DownloadRow, url: &str, headers: &[(String, String)], clicked: bool) -> Result<Item> {
+    /// `busy`: Deshalb liess sich die Adresse noch nicht pruefen.
+    async fn adopt(
+        &self,
+        row: &DownloadRow,
+        url: &str,
+        headers: &[(String, String)],
+        clicked: bool,
+        busy: Option<&Error>,
+    ) -> Result<Item> {
         let _queue = self.inner.queue.lock().await;
         self.not_moving(&[row.id])?;
         self.save_late()?;
         {
             let starting = self.inner.starting.lock().unwrap();
-            let st = self.inner.store.lock().unwrap();
+            let mut st = self.inner.store.lock().unwrap();
             let now = st.get(row.id)?;
             if matches!(now.state, State::Running | State::Done) || starting.contains_key(&row.id) {
                 return Ok(Item::from(&now));
@@ -291,9 +336,19 @@ impl Manager {
                 if go { st.set_state(row.id, State::Queued, None) } else { Ok(()) }
             })?;
             self.inner.retries.lock().unwrap().remove(&row.id);
+            if go
+                && let Some(end) = busy.and_then(|e| self.postpone(row.id, e))
+            {
+                self.save_end(&mut st, end)?;
+            }
             let mut r = self.inner.refresh.lock().unwrap();
             r.carried.remove(&row.id);
             r.strict.insert(row.id);
+            if busy.is_some() {
+                r.unsure.entry(row.id).or_insert((now.url, now.headers));
+            } else {
+                r.checked(row.id);
+            }
             // Nach einem Neustart unbekannt: Dieser Link zaehlt als erster Versuch
             r.tries.entry(row.id).or_insert(Tries { count: 1, done: now.done_bytes, unused: 0 });
         }

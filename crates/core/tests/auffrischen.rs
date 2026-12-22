@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use velo_core::{AddOptions, Added, Item, Manager, Settings};
 use velo_store::State;
-use velo_testserver::{Config, TestServer, expected_sha256, expected_sha256_of, sha256_file, spawn};
+use velo_testserver::{Config, Fault, TestServer, expected_sha256, expected_sha256_of, sha256_file, spawn};
 
 const MB: u64 = 1 << 20;
 const SIZE: u64 = 8 * MB;
@@ -396,4 +396,95 @@ async fn neu_laden_mit_abgelaufenem_link_beginnt_von_vorn() {
         assert!(gesendet(&srv) - vorher >= SIZE, "{klick}: nur der Rest");
         assert_eq!(sha256_file(Path::new(&it.path)), expected_sha256_of(SIZE, 3));
     }
+}
+
+fn abgelehnt(retry_after: Option<&str>) -> Config {
+    Config { faults: vec![Fault::Status(503)], retry_after: retry_after.map(Into::into), ..Config::new(SIZE) }
+}
+
+/// Der Server ist gerade ausgelastet, wenn der frische Link kommt: Der bleibt und wird spaeter benutzt.
+#[tokio::test(flavor = "multi_thread")]
+async fn frischer_link_wartet_auf_einen_ausgelasteten_server() {
+    let (srv, _dir, m, it) = abgelaufen(vom_browser).await;
+    m.take_stale();
+    srv.set(abgelehnt(Some("3600")));
+    let url = srv.url("/file?link=2");
+    let row = m.refresh_from(it.id, &url, &[]).await.unwrap();
+    assert_eq!((row.state, &row.url, row.done), (State::Queued, &url, it.done));
+    assert!(row.error.as_ref().unwrap().contains("ausgelastet"), "{row:?}");
+    assert!(row.retry_at.unwrap() > unix() + 3500, "{row:?}");
+
+    srv.set(Config::new(SIZE));
+    let vorher = gesendet(&srv);
+    m.resume(it.id).await.unwrap();
+    assert_eq!(ende(&m, it.id).await.state, State::Done);
+    assert_eq!(sha256_file(Path::new(&it.path)), expected_sha256(SIZE));
+    assert!(gesendet(&srv) - vorher < SIZE, "von vorn geladen");
+}
+
+/// Auch ohne Verbindung geht der frische Link nicht verloren.
+#[tokio::test(flavor = "multi_thread")]
+async fn frischer_link_wartet_auf_die_verbindung() {
+    let (_srv, _dir, m, it) = abgelaufen(vom_browser).await;
+    let weg = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let url = format!("http://{weg}/file?link=2");
+    let row = m.refresh_from(it.id, &url, &[]).await.unwrap();
+    assert_eq!((row.state, &row.url, row.done), (State::Queued, &url, it.done));
+    assert!(row.error.unwrap().contains("Keine Verbindung"));
+    m.pause_all().await.unwrap();
+}
+
+/// Ungeprueft uebernommen und dann doch die falsche Datei: anhalten, Stand und alte Adresse bleiben.
+#[tokio::test(flavor = "multi_thread")]
+async fn spaet_geprueft_und_unpassend_behaelt_adresse_und_stand() {
+    for falsch in [neue_fassung(), Config::new(SIZE + 1)] {
+        let (srv, _dir, m, it) = abgelaufen(vom_browser).await;
+        srv.set(abgelehnt(None));
+        m.refresh_from(it.id, &srv.url("/file?link=2"), &[]).await.unwrap();
+        srv.set(Config { link_bytes: None, ..falsch });
+        m.resume(it.id).await.unwrap();
+        let row = ende(&m, it.id).await;
+        assert_eq!((row.state, row.done, &row.url), (State::Failed, it.done, &it.url), "{row:?}");
+    }
+    // Auch ohne Geladenes
+    let srv = spawn(Config::new(MB)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    let it = m.add(&srv.url("/file?link=1"), AddOptions::default()).await.unwrap();
+    vom_browser(&m, it.id);
+    srv.set(abgelehnt(None));
+    m.schedule(it.id, None).await.unwrap();
+    m.refresh_from(it.id, &srv.url("/file?link=2"), &[]).await.unwrap();
+    srv.set(Config::new(MB + 1));
+    m.resume(it.id).await.unwrap();
+    let row = ende(&m, it.id).await;
+    assert_eq!((row.state, &row.url), (State::Failed, &it.url), "{row:?}");
+}
+
+/// Laeuft der frische Link ab, waehrend der Server ausgelastet ist, war das noch kein Versuch.
+#[tokio::test(flavor = "multi_thread")]
+async fn beim_warten_auf_den_server_abgelaufener_link_wird_noch_einmal_geholt() {
+    let (srv, _dir, m, it) = abgelaufen(vom_browser).await;
+    let mut geholt = 0;
+    loop {
+        assert_eq!(m.take_stale(), [(it.id, false)]);
+        geholt += 1;
+        assert!(geholt < 10, "Endlosschleife");
+        // Die Pruefung klappt, erst der Start wird abgelehnt
+        srv.set(Config { faults: vec![Fault::None, Fault::Status(503)], retry_after: Some("1".into()), ..Config::new(SIZE) });
+        if srv.stats.requests.load(SeqCst) % 2 == 1 {
+            srv.stats.requests.fetch_add(1, SeqCst);
+        }
+        m.refresh_from(it.id, &srv.url(&format!("/file?link=n{geholt}")), &[]).await.unwrap();
+        bis(|| m.get(it.id).unwrap().error.is_some()).await;
+        let row = m.get(it.id).unwrap();
+        assert!(row.state == State::Queued && row.error.as_ref().unwrap().contains("ausgelastet"), "{row:?}");
+        srv.set(befristet(0));
+        let row = ende(&m, it.id).await;
+        assert_eq!(row.done, it.done);
+        if row.state == State::Failed {
+            break;
+        }
+    }
+    assert!(geholt > 1, "schon der erste zaehlte");
 }

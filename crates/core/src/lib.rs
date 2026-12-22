@@ -453,7 +453,7 @@ fn is_html(info: &ProbeInfo) -> bool {
 fn maybe_page(first: &velo_engine::Result<ProbeInfo>) -> bool {
     match first {
         Ok(info) => is_html(info),
-        Err(velo_engine::Error::Status(400..=499) | velo_engine::Error::Throttled(Refusal { status: 503, .. })) => true,
+        Err(velo_engine::Error::Status(400..=499) | velo_engine::Error::Throttled(Refusal { status: 503, .. }) | velo_engine::Error::Crowded(Refusal { status: 503, .. })) => true,
         Err(_) => false,
     }
 }
@@ -506,6 +506,33 @@ const MAX_WAIT: u64 = 24 * 60 * 60;
 /// Ist der Server nur ausgelastet? Innen die Wartezeit, die er nennt.
 fn busy_server(e: &velo_engine::Error) -> Option<Option<u64>> {
     e.refusal().map(|r| r.retry_after)
+}
+
+impl Error {
+    fn busy(&self) -> Option<Option<u64>> {
+        match self {
+            Error::Engine(e) => busy_server(e),
+            Error::HosterBusy { retry_after, .. } => Some(*retry_after),
+            _ => None,
+        }
+    }
+
+    fn is_lost(&self) -> bool {
+        match self {
+            Error::Engine(e) => lost_connection(e),
+            Error::Unreachable(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Belegt Velo den Server selbst? Dann so viele Sekunden warten: Es liegt nicht am Server,
+    /// deshalb waechst der Abstand nicht, und es zaehlt nicht als Versuch.
+    fn crowded(&self) -> Option<u64> {
+        match self {
+            Error::Engine(e) if e.is_crowded() => Some(busy_server(e).flatten().unwrap_or(0).max(EXTRA_RETRY)),
+            _ => None,
+        }
+    }
 }
 
 /// Pause (s) nach der `tries`-ten Ablehnung in Folge. Nennt der Server immer wieder eine kurze
@@ -1111,6 +1138,7 @@ impl Manager {
         }
         // Hoster: echte Adresse holen; gespeichert wird die Hoster-Seite (Direktlinks laufen ab)
         let mut retry_at = opts.retry_at.filter(|at| *at > unix_seconds() && velo_hosters::supports(url));
+        let mut crowded = false;
         let mut hoster_name = None;
         let mut headers = None;
         let mut info = None;
@@ -1126,6 +1154,10 @@ impl Manager {
                     info = Some(l.info);
                 }
                 Err(Error::HosterWait(seconds)) => retry_at = Some(retry_deadline(seconds)),
+                Err(e) if let Some(seconds) = e.crowded() => {
+                    crowded = true;
+                    retry_at = Some(retry_deadline(seconds));
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -1272,7 +1304,8 @@ impl Manager {
             limit_bps: 0,
             category: opts.category.as_deref(),
             headers: &opts.headers,
-            retry_at,
+            // Ohne Start gilt die kurze Wartezeit nicht: Bis der Nutzer startet, ist sie vorbei
+            retry_at: retry_at.filter(|_| opts.start || !crowded),
             scheduled_at: opts.scheduled_at,
         };
         let saved = {
@@ -1280,7 +1313,11 @@ impl Manager {
             st.batch(|st| {
                 st.delete_kv(&finished_key(&path))?;
                 tidy::done(st, &path)?;
-                st.insert(&new)
+                let id = st.insert(&new)?;
+                if crowded && opts.start {
+                    st.set_state(id, State::Queued, Some(BUSY))?;
+                }
+                Ok::<_, velo_store::Error>(id)
             })
         };
         let id = match saved {
@@ -1871,6 +1908,21 @@ impl Manager {
         Some(busy_wait(busy, named))
     }
 
+    /// Geht es nur gerade nicht, etwa weil der Server ausgelastet ist oder die Verbindung fehlt?
+    /// Dann, wie der Eintrag darauf wartet. `None`: Der Fehler gilt, oder es war zu oft vergeblich.
+    fn postpone(&self, id: i64, e: &Error) -> Option<End> {
+        if let Error::HosterWait(seconds) = e {
+            return Some(End::later(id, *seconds, None));
+        }
+        if let Some(seconds) = e.crowded() {
+            return Some(End::later(id, seconds, Some(BUSY)));
+        }
+        if let Some(named) = e.busy() {
+            return self.wait_for_server(id, false, named).map(|seconds| End::later(id, seconds, Some(BUSY)));
+        }
+        (e.is_lost() && self.try_later(id, false)).then(|| End::new(id, State::Queued, Some(OFFLINE)))
+    }
+
     /// Dateien, die fuer „Ersetzen“ kurz zur Seite gelegt sind. Ueberlebt einen Absturz.
     pub fn remember_aside(&self, path: &Path) -> Result<()> {
         let st = self.inner.store.lock().unwrap();
@@ -1954,29 +2006,19 @@ impl Manager {
             if matches!(e, Error::HosterWait(_) | Error::HosterBusy { .. }) {
                 self.inner.auto.lock().unwrap().throttled(Instant::now());
             }
-            let lost = match &e {
-                Error::Engine(e) => lost_connection(e),
-                Error::Unreachable(_) => true,
-                _ => false,
-            };
             // Platte voll: warten statt scheitern
             let full = match &e {
                 Error::Space { bytes, .. } => Some(*bytes),
                 Error::Engine(e) if e.is_disk_full() && self.try_later(row.id, false) => Some(0),
                 _ => None,
             };
-            let busy = match &e {
-                Error::Engine(e) => busy_server(e),
-                Error::HosterBusy { retry_after, .. } => Some(*retry_after),
-                _ => None,
-            };
-            if lost || busy.is_some() {
+            let busy = e.busy();
+            if e.is_lost() || busy.is_some() {
                 trace::tell(|| format!("nr. {} versucht es erneut: {e}", row.id));
             }
-            let defer = |seconds, why| End { retry_at: Some(retry_deadline(seconds)), ..End::new(row.id, State::Queued, why) };
             let end = match e {
-                Error::HosterWait(seconds) => Some(defer(seconds, None)),
-                _ if crowded => Some(defer(busy.flatten().unwrap_or(0).max(EXTRA_RETRY), Some(BUSY))),
+                Error::HosterWait(_) => self.postpone(row.id, &e),
+                _ if crowded => Some(End::later(row.id, busy.flatten().unwrap_or(0).max(EXTRA_RETRY), Some(BUSY))),
                 // VPN waehrend des Starts weggefallen: wartet, bis es wieder da ist
                 _ if self.net_guard().is_err() => None,
                 // Platte voll: warten statt scheitern
@@ -1988,20 +2030,21 @@ impl Manager {
                     Some(End::new(row.id, State::Queued, Some(&text.to_string())))
                 }
                 e if let Some(end) = self.expired_at_start(&row, &e) => Some(end),
-                _ if lost && self.try_later(row.id, false) => Some(End::new(row.id, State::Queued, Some(OFFLINE))),
-                _ if busy.is_some() => Some(match self.wait_for_server(row.id, false, busy.flatten()) {
-                    Some(seconds) => defer(seconds, Some(BUSY)),
-                    None => {
-                        self.inner.anew.lock().unwrap().remove(&row.id);
-                        End::new(row.id, State::Failed, Some(STILL_BUSY))
-                    }
-                }),
+                e if let Some(end) = self.postpone(row.id, &e) => Some(end),
                 e => {
                     // „Erneut versuchen“ macht dort weiter, wo es aufgehoert hat
                     self.inner.anew.lock().unwrap().remove(&row.id);
-                    Some(End::new(row.id, State::Failed, Some(&e.to_string())))
+                    if e.is_other_file() {
+                        self.take_back(row.id);
+                    }
+                    let text = if busy.is_some() { STILL_BUSY.into() } else { e.to_string() };
+                    Some(End::new(row.id, State::Failed, Some(&text)))
                 }
             };
+            // Wartet weiter, ohne dass der Link etwas nuetzen konnte
+            if end.as_ref().is_none_or(|e| matches!(e.state, Some((State::Queued, _)))) {
+                self.inner.refresh.lock().unwrap().unused(row.id);
+            }
             if let Some(end) = end {
                 let _ = self.save_end(&mut self.inner.store.lock().unwrap(), end);
             }
@@ -2069,13 +2112,16 @@ impl Manager {
         let mut same = complete;
         if !complete {
             let started = cp.is_some() && row.done_bytes > 0;
-            swapped(row, &fresh, hoster_name.as_deref(), started)?;
+            // Ein ungeprueft uebernommener Link muss auch ohne Geladenes zum Eintrag gehoeren
+            let unsure = self.inner.refresh.lock().unwrap().is_unsure(row.id) && !self.inner.anew.lock().unwrap().contains(&row.id);
+            swapped(row, &fresh, hoster_name.as_deref(), started || unsure)?;
             if let Some(rem) = &cp {
                 same = self.inner.engine.same_file(&fresh, &row.info, &headers, &row.path, rem).await?;
             }
             if started && !same && self.inner.refresh.lock().unwrap().is_strict(row.id) {
                 return Err(Error::NotSame);
             }
+            self.inner.refresh.lock().unwrap().checked(row.id);
         }
         let current = |starting: &HashMap<i64, (u64, _)>| starting.get(&row.id).is_some_and(|(n, _)| *n == serial);
         // Ab hier ohne Warten, damit kein Abbruch dazwischenkommt, aber auch ohne Sperre: Ein
@@ -2256,6 +2302,9 @@ impl Manager {
                 {
                     trace::tell(|| format!("nr. {id}: Link abgelaufen, weiter als {state:?}"));
                     (t.state, t.error) = (state, error.map(Into::into));
+                }
+                if t.state == State::Queued && !expired {
+                    self.inner.refresh.lock().unwrap().unused(id);
                 }
                 // Auch ohne Erfolg: Fehlt nur noch das Umbenennen, holt es der naechste Start nach.
                 // Es sei denn, die Platte hat das Schreiben nicht bestaetigt.
