@@ -1804,19 +1804,7 @@ impl Manager {
         if free == 0 {
             return;
         }
-        let Ok(mut rows) = self.inner.store.lock().unwrap().list() else { return };
-        let first = *self.inner.prefer.lock().unwrap();
-        rows.sort_by_key(|r| (Some(r.id) != first, r.position, r.id));
-        {
-            let busy = self.inner.busy.lock().unwrap();
-            rows.retain(|r| {
-                due(r, now) && !running.contains(&r.id) && !starting.contains_key(&r.id) && !busy.contains_key(&r.id)
-            });
-            let held = self.held_back();
-            rows.retain(|r| !held.contains(&r.id));
-            let retries = self.inner.retries.lock().unwrap();
-            rows.retain(|r| Some(r.id) == first || retries.get(&r.id).is_none_or(|t| t.at <= Instant::now()));
-        }
+        let Ok(rows) = self.ready_rows(now, |id| running.contains(&id) || starting.contains_key(&id)) else { return };
         for row in rows.into_iter().take(free) {
             let serial = self.inner.serial.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let (me, id) = (self.clone(), row.id);
@@ -1824,6 +1812,20 @@ impl Manager {
             let task = tokio::spawn(async move { me.start_one(row, serial).await });
             starting.insert(id, (serial, task.abort_handle()));
         }
+    }
+
+    /// Was jetzt starten koennte, sobald ein Platz frei ist, der Naechste zuerst.
+    fn ready_rows(&self, now: i64, active: impl Fn(i64) -> bool) -> Result<Vec<DownloadRow>> {
+        let mut rows = self.inner.store.lock().unwrap().list()?;
+        let first = *self.inner.prefer.lock().unwrap();
+        rows.sort_by_key(|r| (Some(r.id) != first, r.position, r.id));
+        let busy = self.inner.busy.lock().unwrap();
+        rows.retain(|r| due(r, now) && !active(r.id) && !busy.contains_key(&r.id));
+        let held = self.held_back();
+        rows.retain(|r| !held.contains(&r.id));
+        let retries = self.inner.retries.lock().unwrap();
+        rows.retain(|r| Some(r.id) == first || retries.get(&r.id).is_none_or(|t| t.at <= Instant::now()));
+        Ok(rows)
     }
 
     async fn start_one(&self, row: DownloadRow, serial: u64) {
@@ -1897,6 +1899,12 @@ impl Manager {
         let mut active: HashSet<i64> = starting.keys().copied().collect();
         active.extend(self.inner.running.lock().unwrap().keys());
         (limit.saturating_sub(active.len()), active)
+    }
+
+    /// Wartende, denen nur noch ein Platz fehlt. Nicht dabei: Termin, Wartezeit, voller
+    /// Datentraeger, fehlendes Laufwerk, Netzausfall. `active` wie aus `slots`.
+    pub fn ready(&self, active: &HashSet<i64>) -> Result<HashSet<i64>> {
+        Ok(self.ready_rows(unix_seconds(), |id| active.contains(&id))?.iter().map(|r| r.id).collect())
     }
 
     /// Der Server lehnt ab (429/503). Laufen mehr Downloads als vom Nutzer vorgegeben, liegt es
