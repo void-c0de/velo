@@ -57,7 +57,7 @@ fn validate_listing(listing: &str) -> Result<(), String> {
         let unsafe_entry = match field {
             "Path" => value
                 .split(['/', '\\'])
-                .any(|part| part.is_empty() || velo_engine::filename::sanitize(part) != part),
+                .any(|part| part.is_empty() || velo_engine::filename::windows_name(part) != part),
             "Symbolic Link" | "Hard Link" | "Copy Link" => !value.is_empty(),
             "Alternate Stream" => value == "+",
             "Attributes" => value

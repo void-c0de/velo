@@ -391,7 +391,7 @@ async fn automatisch_laedt_umbenanntes_nicht_doppelt() {
 /// Bis 0.5.3 blieben unsichtbare Zeichen im Namen. Solche Eintraege laden trotzdem nicht doppelt.
 #[tokio::test(flavor = "multi_thread")]
 async fn alte_eintraege_mit_getarntem_namen_werden_erkannt() {
-    let srv = spawn_pages(vec![Page::file("/a", "a.bin", b"neu"), Page::file("/b", "a\u{200f}.bin", b"neu")]).await;
+    let srv = spawn_pages(vec![Page::file("/a", "a.bin", b"neu"), Page::file("/b", "b.bin", b"neu")]).await;
     let dir = tempfile::tempdir().unwrap();
     let m = open(dir.path(), 4);
     let it = m.add(&srv.url("/a"), start("a.bin")).await.unwrap();

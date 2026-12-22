@@ -265,7 +265,8 @@ impl Jobs {
 
     /// Auftrag, der genau diese Datei erwartet, auch aus der letzten Sitzung.
     fn finish_named(&mut self, referer: Option<&str>, name: Option<&str>) -> Option<Job> {
-        let same = |j: &Job| matches!((j.wish.filename.as_deref(), name), (Some(w), Some(n)) if w.eq_ignore_ascii_case(n));
+        let clean = velo_engine::filename::sanitize;
+        let same = |j: &Job| matches!((j.wish.filename.as_deref(), name), (Some(w), Some(n)) if clean(w).eq_ignore_ascii_case(&clean(n)));
         let i = self.open_on(referer, &[Status::Manual, Status::Paused]).find(|(_, j)| same(j))?.0;
         Some(self.0.remove(i))
     }
@@ -405,6 +406,20 @@ mod tests {
         j.0[1].status = Status::Manual;
         assert_eq!(j.take(None, page, Some("film.part64.rar"), t).unwrap().url.path(), "/64");
         assert_eq!(j.take(None, page, Some("Film.part61.rar"), t).unwrap().token, token);
+    }
+
+    /// Velo erwartet den bereinigten Namen, der Browser nennt noch den des Servers.
+    #[test]
+    fn getarnter_name_findet_seinen_auftrag() {
+        for (wish, name) in [("Film.rar", "Film\u{200f}.rar"), ("Film\u{200f}.rar", "Film.rar")] {
+            let (mut j, t) = (Jobs::default(), Instant::now());
+            for (url, file) in [("https://a.example/1", wish), ("https://a.example/2", "Anders.rar")] {
+                j.add(url, Some(file.into()), None, t).unwrap();
+            }
+            j.0.iter_mut().for_each(|j| j.status = Status::Manual);
+            let found = j.take(None, Some("https://a.example/"), Some(name), t);
+            assert_eq!(found.map(|j| j.url.path().to_string()).as_deref(), Some("/1"));
+        }
     }
 
     #[test]

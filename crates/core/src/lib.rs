@@ -1116,7 +1116,9 @@ impl Manager {
             let size = info.size.filter(|s| *s > 0);
             let same = |r: &DownloadRow| {
                 let version = same_version(&r.info.etag, &r.info.last_modified, &info);
-                let named = r.info.filename == name || r.path.file_name().and_then(|n| n.to_str()) == Some(&name);
+                // Bis 0.5.3 blieben tarnende Zeichen im Namen
+                let is_name = |n: &str| n == name || velo_engine::filename::sanitize(n) == name;
+                let named = is_name(&r.info.filename) || r.path.file_name().and_then(|n| n.to_str()).is_some_and(is_name);
                 // Ohne Groesse muss die Kennung uebereinstimmen
                 let known_url = r.url == url && r.state == State::Done && (info.size.is_some() || version == Some(true));
                 r.info.size == info.size && version != Some(false) && (known_url || named && size.is_some())
