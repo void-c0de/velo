@@ -127,6 +127,8 @@ export const EN: Record<string, string> = {
   "Nach oben": "Move up",
   "Nach unten": "Move down",
   "Ganz nach unten": "Move to bottom",
+  Aufklappen: "Expand",
+  Zuklappen: "Collapse",
   "Ganzes Archiv auswählen ({n} Teile)": "Select whole archive ({n} parts)",
   "Sichtbare Teile auswählen ({shown} von {n})": "Select visible parts ({shown} of {n})",
 

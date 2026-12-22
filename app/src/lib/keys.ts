@@ -24,7 +24,9 @@ export type KeyAction =
   | "mark"
   /** vielleicht eine Taste der Auswahl, das entscheidet `dl.selectByKey` */
   | "select"
-  | { move: Move };
+  | { move: Move }
+  /** Paket auf- oder zuklappen */
+  | { fold: "open" | "close" };
 
 export function keyAction(e: Key, { dialog, field, button, row, marked }: Place): KeyAction | null {
   // Sonst löscht Entf hinter einem offenen Dialog den ausgewählten Download
@@ -37,6 +39,7 @@ export function keyAction(e: Key, { dialog, field, button, row, marked }: Place)
   const move = moveKey(e);
   if (move) return { move };
   if (!marked && row === null) return "select";
+  if ((key === "arrowright" || key === "arrowleft") && !e.ctrlKey && !e.shiftKey && !e.altKey) return { fold: key === "arrowright" ? "open" : "close" };
   if (key === "delete") return e.shiftKey ? "delete" : "remove";
   if (key === "f2" && !e.ctrlKey && !e.shiftKey && !e.altKey && (marked === 1 || row !== null)) return "rename";
   if (e.ctrlKey && !e.shiftKey && !e.altKey && key === "c") return "copy";
@@ -51,7 +54,7 @@ export function keyAction(e: Key, { dialog, field, button, row, marked }: Place)
  * nicht markierten Zeile, wirkt die Taste auf sie. Ein Mausklick auf einen Knopf zeigt keinen
  * Rahmen, dann gilt weiter die Auswahl. `self`: Fokus auf der Zeile selbst, nicht auf einem Knopf.
  */
-export function rowToPick(focus: { id: number; self: boolean } | null, framed: number | null, marked: ReadonlySet<number>): number | null {
+export function rowToPick(focus: { id: number; self: boolean } | null, framed: number | null, marked: { has(id: number): boolean; size: number }): number | null {
   if (!focus || marked.has(focus.id)) return null;
   return focus.id === framed || (focus.self && !marked.size) ? focus.id : null;
 }

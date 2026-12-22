@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { byClick, byKey, markOnly, NONE, pick, selectedText, summarize, trim, type Selection } from "./selection";
+import { byClick, byKey, markOnly, markState, NONE, pick, selectedText, summarize, trim, type Selection } from "./selection";
 import type { DlState } from "./types";
 
 const order = [10, 20, 30, 40, 50];
@@ -129,5 +129,73 @@ describe("Zusammenfassung", () => {
     expect(selectedText(summarize([row("queued", null), row("queued", null)]))).toEqual(["2 ausgewählt", "Größe unbekannt"]);
     // fertig ohne Größenangabe des Servers: geladen ist die Größe
     expect(selectedText(summarize([row("done", null, GB), row("done", GB)]))).toEqual(["2 ausgewählt", "2,00 GB"]);
+  });
+});
+
+describe("Pakete", () => {
+  /** Paket -1 mit 21, 22, 23 und Paket -2 mit 41, 42 */
+  const packs: Record<number, number[]> = { [-1]: [21, 22, 23], [-2]: [41, 42] };
+  const parts = (row: number) => (row < 0 ? (packs[row] ?? []) : [row]);
+  const shut = [10, -1, 30, -2, 50];
+  const open = [10, -1, 21, 22, 23, 30, -2, 50];
+
+  it("Klick markiert alle Teile, Strg nimmt sie zusammen dazu und weg", () => {
+    const one = byClick(pick(10), -1, shut, plain, parts);
+    expect(show(one)).toEqual([-1, [21, 22, 23]]);
+    const two = byClick(one, -2, shut, ctrl, parts);
+    expect(show(two)).toEqual([-2, [21, 22, 23, 41, 42]]);
+    expect(show(byClick(two, -2, shut, ctrl, parts))).toEqual([-1, [21, 22, 23]]);
+    expect(byClick(one, -1, shut, ctrl, parts)).toBe(NONE);
+  });
+
+  it("Strg auf den Kopf eines halb markierten Pakets markiert den Rest", () => {
+    expect(show(byClick(pick(22), -1, open, ctrl, parts))).toEqual([-1, [21, 22, 23]]);
+  });
+
+  it("Strg auf einen Teil eines ganz markierten Pakets nimmt nur ihn weg", () => {
+    expect(show(byClick(pick(-1, parts), 22, open, ctrl, parts))).toEqual([-1, [21, 23]]);
+  });
+
+  it("Umschalt nimmt Pakete ganz mit", () => {
+    expect(show(byClick(pick(10), 30, shut, shift, parts))).toEqual([30, [10, 21, 22, 23, 30]]);
+    expect(show(byClick(pick(22), 30, open, shift, parts))).toEqual([30, [22, 23, 30]]);
+  });
+
+  it("Pfeile gehen von Zeile zu Zeile, Strg+A nimmt alles", () => {
+    expect(show(byKey(pick(10), shut, key("ArrowDown"), parts))).toEqual([-1, [21, 22, 23]]);
+    expect(show(byKey(pick(-1, parts), open, key("ArrowDown"), parts))).toEqual([21, [21]]);
+    expect(show(byKey(pick(-1, parts), shut, key("ArrowDown", shift), parts))).toEqual([30, [21, 22, 23, 30]]);
+    expect(show(byKey(NONE, shut, key("a", ctrl), parts))).toEqual([10, [10, 21, 22, 23, 30, 41, 42, 50]]);
+  });
+
+  it("Zuklappen: aus dem markierten Teil wird das ganze Paket", () => {
+    const s = trim(pick(22), open, shut, parts);
+    expect(show(s)).toEqual([-1, [21, 22, 23]]);
+    expect(s.anchor).toBe(-1);
+  });
+
+  it("Aufklappen ändert nichts", () => {
+    const s = pick(-1, parts);
+    expect(trim(s, shut, open, parts)).toBe(s);
+  });
+
+  it("ein neuer Teil gehört in einem zugeklappten Paket gleich dazu, in einem offenen nicht", () => {
+    expect(show(trim(sel(-1, [21, 22]), shut, shut, parts))).toEqual([-1, [21, 22, 23]]);
+    expect(show(trim(sel(-1, [21, 22]), open, open, parts))).toEqual([-1, [21, 22]]);
+  });
+
+  it("löst sich das Paket auf, übernimmt einer der Teile", () => {
+    const alone = (row: number) => (row < 0 ? [] : [row]);
+    expect(show(trim(sel(-1, [21, 22, 23]), shut, [10, 22, 30, 50], alone))).toEqual([22, [22]]);
+    expect(show(trim(sel(-1, [21, 22, 23]), open, [10, 21, 30, 50], alone))).toEqual([21, [21]]);
+  });
+
+  it("verschwindet das Paket, übernimmt die nächste markierte Zeile", () => {
+    expect(show(trim(sel(-1, [10, 21, 22, 23, 41, 42]), shut, [10, 30, -2, 50], parts))).toEqual([-2, [10, 41, 42]]);
+  });
+
+  it("markState: alle, einige, keine", () => {
+    const marked = new Set([21, 22]);
+    expect([[21, 22], [22, 23], [23], []].map((ids) => markState(marked, ids))).toEqual(["all", "some", "none", "none"]);
   });
 });

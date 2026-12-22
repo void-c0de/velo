@@ -1,5 +1,6 @@
-// Mehrfachauswahl: was Klicks und Tasten aus der Auswahl machen. `order` ist immer das, was
-// gerade zu sehen ist, von oben nach unten.
+// Mehrfachauswahl: was Klicks und Tasten aus der Auswahl machen. `order` sind immer die Zeilen, die
+// gerade zu sehen sind, von oben nach unten. Markiert werden Einträge: Eine Paketzeile steht für
+// mehrere, `parts` liefert sie. Ohne `parts` ist jede Zeile ihr eigener Eintrag.
 
 import { tr } from "./i18n.svelte";
 import { bytes } from "./format";
@@ -7,7 +8,7 @@ import { neighbor, survivor } from "./listactions";
 import type { DlState, Item } from "./types";
 
 export interface Selection {
-  /** aktuelle Zeile, immer eine der markierten */
+  /** aktuelle Zeile, mindestens einer ihrer Einträge ist markiert */
   readonly current: number | null;
   /** hier beginnt ein Bereich mit Umschalt */
   readonly anchor: number | null;
@@ -18,60 +19,95 @@ export type Mods = Partial<Pick<KeyboardEvent, "ctrlKey" | "shiftKey">>;
 
 export const NONE: Selection = { current: null, anchor: null, marked: new Set() };
 
-export const pick = (id: number): Selection => ({ current: id, anchor: id, marked: new Set([id]) });
+/** Einträge einer Zeile */
+export type Parts = (row: number) => readonly number[];
 
-/** Die nächste markierte Zeile unter `from`, sonst die darüber. */
-function nearest(order: number[], from: number | null, marked: Set<number>): number | null {
-  return survivor(order, from, new Set(order.filter((id) => !marked.has(id)))) ?? marked.values().next().value ?? null;
+const itself: Parts = (id) => [id];
+
+export const pick = (row: number, parts = itself): Selection => ({ current: row, anchor: row, marked: new Set(parts(row)) });
+
+/** Sind diese Einträge markiert? */
+export function markState(marked: ReadonlySet<number>, ids: readonly number[]): "all" | "some" | "none" {
+  const n = ids.filter((id) => marked.has(id)).length;
+  return !n ? "none" : n === ids.length ? "all" : "some";
 }
 
-function toggle(s: Selection, id: number, order: number[]): Selection {
+/** Die nächste markierte Zeile unter `from`, sonst die darüber. `before`: Reihenfolge, in der `from` noch stand */
+function nearest(before: number[], from: number | null, marked: ReadonlySet<number>, order: number[], parts: Parts): number | null {
+  const left = new Set(order.filter((row) => markState(marked, parts(row)) !== "none"));
+  const next = survivor(before, from, new Set(before.filter((row) => !left.has(row))));
+  return next ?? left.values().next().value ?? marked.values().next().value ?? null;
+}
+
+function toggle(s: Selection, row: number, order: number[], parts: Parts): Selection {
+  const ids = parts(row);
+  if (markState(s.marked, ids) !== "all") return { current: row, anchor: row, marked: new Set([...s.marked, ...ids]) };
   const marked = new Set(s.marked);
-  if (!marked.delete(id)) return { current: id, anchor: id, marked: marked.add(id) };
+  for (const id of ids) marked.delete(id);
   if (!marked.size) return NONE;
-  const current = s.current !== null && marked.has(s.current) ? s.current : nearest(order, id, marked);
+  const stays = s.current !== null && markState(marked, parts(s.current)) !== "none";
+  const current = stays ? s.current : nearest(order, row, marked, order, parts);
   return { current, anchor: current, marked };
 }
 
-/** Bereich vom Anfang bis `id`. `add`: die bisher markierten bleiben dabei. */
-function range(s: Selection, id: number, order: number[], add = false): Selection {
-  const from = [s.anchor, s.current].find((x) => x !== null && order.includes(x)) ?? id;
-  const a = order.indexOf(from), b = order.indexOf(id);
-  return { current: id, anchor: from, marked: new Set([...(add ? s.marked : []), ...order.slice(Math.min(a, b), Math.max(a, b) + 1)]) };
+/** Bereich vom Anfang bis `row`. `add`: die bisher markierten bleiben dabei. */
+function range(s: Selection, row: number, order: number[], parts: Parts, add = false): Selection {
+  const from = [s.anchor, s.current].find((x) => x !== null && order.includes(x)) ?? row;
+  const a = order.indexOf(from), b = order.indexOf(row);
+  const rows = order.slice(Math.min(a, b), Math.max(a, b) + 1);
+  return { current: row, anchor: from, marked: new Set([...(add ? s.marked : []), ...rows.flatMap(parts)]) };
 }
 
 /** Klick: nur dieser. Strg: dazu oder weg. Umschalt: Bereich. Beides: Bereich dazu. */
-export function byClick(s: Selection, id: number, order: number[], { ctrlKey = false, shiftKey = false }: Mods): Selection {
-  if (shiftKey) return range(s, id, order, ctrlKey);
-  return ctrlKey ? toggle(s, id, order) : pick(id);
+export function byClick(s: Selection, row: number, order: number[], { ctrlKey = false, shiftKey = false }: Mods, parts = itself): Selection {
+  if (shiftKey) return range(s, row, order, parts, ctrlKey);
+  return ctrlKey ? toggle(s, row, order, parts) : pick(row, parts);
 }
 
-/** Genau diese markieren. Die aktuelle Zeile bleibt, wenn sie dabei ist. */
-export function markOnly(s: Selection, ids: number[]): Selection {
-  if (!ids.length) return NONE;
-  const current = s.current !== null && ids.includes(s.current) ? s.current : ids[0];
-  return { current, anchor: current, marked: new Set(ids) };
+/** Genau diese Zeilen markieren. Die aktuelle bleibt, wenn sie dabei ist. */
+export function markOnly(s: Selection, rows: number[], parts = itself): Selection {
+  if (!rows.length) return NONE;
+  const current = s.current !== null && rows.includes(s.current) ? s.current : rows[0];
+  return { current, anchor: current, marked: new Set(rows.flatMap(parts)) };
 }
 
 /** Pfeile, Umschalt+Pfeil, Strg+A, Esc. Null, wenn die Taste nicht zur Auswahl gehört. */
-export function byKey(s: Selection, order: number[], e: Pick<KeyboardEvent, "key" | "ctrlKey" | "shiftKey" | "altKey">): Selection | null {
+export function byKey(s: Selection, order: number[], e: Pick<KeyboardEvent, "key" | "ctrlKey" | "shiftKey" | "altKey">, parts = itself): Selection | null {
   if (e.altKey) return null;
   if (e.key === "Escape") return NONE;
-  if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "a") return markOnly(s, order);
+  if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "a") return markOnly(s, order, parts);
   if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return null;
   const to = neighbor(order, s.current, e.key === "ArrowDown" ? 1 : -1);
   if (to === null) return NONE;
-  return e.shiftKey ? range(s, to, order) : pick(to);
+  return e.shiftKey ? range(s, to, order, parts) : pick(to, parts);
 }
 
-/** Auf das Sichtbare kürzen. `before`: was vorher zu sehen war, für die nächste aktuelle Zeile. */
-export function trim(s: Selection, before: number[], order: number[]): Selection {
-  const visible = new Set(order);
-  const marked = new Set([...s.marked].filter((id) => visible.has(id)));
-  if (marked.size === s.marked.size) return s;
+/**
+ * Auf das Sichtbare kürzen. `before`: was vorher zu sehen war, für die nächste aktuelle Zeile.
+ * Ein zugeklapptes Paket ist danach ganz oder gar nicht markiert, sonst träfe Entf einen Teil,
+ * den niemand sieht. Ohne Änderung kommt `s` selbst zurück.
+ */
+export function trim(s: Selection, before: number[], order: number[], parts = itself): Selection {
+  if (!s.marked.size) return s;
+  const rows = new Set(order);
+  const marked = new Set<number>();
+  /** Einträge, die in einem zugeklappten Paket stecken */
+  const inside = new Map<number, number>();
+  for (const row of order) {
+    const ids = parts(row);
+    const closed = ids.length > 0 && !rows.has(ids[0]);
+    if (closed) for (const id of ids) inside.set(id, row);
+    const all = closed && markState(s.marked, ids) !== "none";
+    for (const id of ids) if (all || s.marked.has(id)) marked.add(id);
+  }
   if (!marked.size) return NONE;
-  const current = s.current !== null && marked.has(s.current) ? s.current : nearest(before, s.current, marked);
-  return { current, anchor: s.anchor !== null && visible.has(s.anchor) ? s.anchor : current, marked };
+  /** Zeile, in der `row` jetzt steckt */
+  const home = (row: number | null) => (row === null || rows.has(row) ? row : (inside.get(row) ?? null));
+  let current = home(s.current);
+  if (current === null || markState(marked, parts(current)) === "none") current = nearest(before, s.current, marked, order, parts);
+  const anchor = home(s.anchor) ?? current;
+  const same = marked.size === s.marked.size && [...marked].every((id) => s.marked.has(id)) && current === s.current && anchor === s.anchor;
+  return same ? s : { current, anchor, marked };
 }
 
 // ---- Zusammenfassung ----

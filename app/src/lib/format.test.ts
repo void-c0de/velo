@@ -61,6 +61,8 @@ describe("kindOf", () => {
     ["song.FLAC", "audio"],
     ["backup.part3.rar", "archive"],
     ["archiv.r01", "archive"],
+    ["archiv.s00", "archive"],
+    ["archiv.z01", "archive"],
     ["setup-x64.exe", "program"],
     ["Rechnung.pdf", "document"],
     ["foto.heic", "image"],

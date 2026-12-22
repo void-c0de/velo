@@ -82,6 +82,22 @@ describe("menuFor: mehrere", () => {
   });
 });
 
+describe("menuFor: Paket", () => {
+  const part = (state: Item["state"]) => it_(state, { filename: "a.part1.rar" });
+  it("Aufklappen, Ordner und die Befehle für alle Teile", () => {
+    const list = [part("done"), part("running")];
+    expect(ids(list, { pack: { open: false, ready: false } })).toEqual([["fold", "folder"], ["pause", "reload"], ["relocate"], ["copy", "remove", "delete"]]);
+    expect(menuFor(list, ctx({ pack: { open: false, ready: false } }))[0][0]).toEqual({ id: "fold", label: "Aufklappen", keys: "→" });
+    expect(menuFor(list, ctx({ pack: { open: true, ready: false } }))[0][0]).toEqual({ id: "fold", label: "Zuklappen", keys: "←" });
+  });
+  it("Entpacken, wenn alle Teile da sind", () => {
+    expect(ids([part("done"), part("done")], { pack: { open: false, ready: true } })[0]).toEqual(["fold", "folder", "extract"]);
+  });
+  it("auch mit nur einem sichtbaren Teil weder Öffnen noch Umbenennen", () => {
+    expect(ids([part("done")], { pack: { open: false, ready: false } })).toEqual([["fold", "folder"], ["reload"], ["relocate"], ["copy", "remove", "delete"]]);
+  });
+});
+
 describe("emptyMenu", () => {
   it("leere Fläche", () => {
     expect(emptyMenu(3).flat().map((e) => e.id)).toEqual(["all", "downloads"]);

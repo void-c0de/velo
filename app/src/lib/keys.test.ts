@@ -65,6 +65,20 @@ describe("keyAction", () => {
   });
 });
 
+describe("Pfeil rechts und links", () => {
+  it("klappen auf und zu, auch mit dem Fokus auf einem Knopf", () => {
+    expect(keyAction(key("ArrowRight"), place())).toEqual({ fold: "open" });
+    expect(keyAction(key("ArrowLeft"), place({ marked: 40 }))).toEqual({ fold: "close" });
+    expect(keyAction(key("ArrowLeft"), place({ button: true }))).toEqual({ fold: "close" });
+    expect(keyAction(key("ArrowRight"), place({ row: -1, marked: 0 }))).toEqual({ fold: "open" });
+  });
+  it("mit Zusatztaste, im Feld oder ohne Auswahl nicht", () => {
+    for (const mods of [ctrl, shift, alt]) expect(keyAction(key("ArrowRight", mods), place())).toBe("select");
+    expect(keyAction(key("ArrowRight"), place({ marked: 0 }))).toBe("select");
+    expect(keyAction(key("ArrowRight"), place({ field: true }))).toBeNull();
+  });
+});
+
 describe("rowToPick", () => {
   const marked = new Set([3]);
   it("der sichtbare Rahmen zählt, auch auf einem Knopf der Zeile", () => {

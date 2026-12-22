@@ -47,7 +47,9 @@
   const run: Record<Action, (ids: number[]) => unknown> = {
     open: ([id]) => dl.openFile(id),
     folder: ([id]) => dl.showInFolder(id),
-    extract: ([id]) => withItem(id, (it) => dl.offerArchive(it)),
+    extract: (ids) => dl.openArchive(ids),
+    // Nicht `dl.selected`: Sind alle Teile einzeln markiert, ist das einer davon
+    fold: () => dl.markedPack && dl.toggleFold(dl.markedPack.id),
     start: ([id]) => dl.startNow(id),
     pause: (ids) => dl.pauseItems(ids),
     resume: (ids) => dl.resumeItems(ids),

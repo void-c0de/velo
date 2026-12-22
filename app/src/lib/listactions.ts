@@ -55,31 +55,48 @@ export function survivor(ids: number[], selected: number | null, gone: Set<numbe
 
 export const isArchive = (filename: string) => /\.(zip|7z|rar)$/i.test(filename);
 
+interface Part {
+  set: string;
+  part: number;
+  /** Name des Archivs ohne Teilnummer */
+  name: string;
+  /** Erst mit anderen Teilen mehrteilig: jede gewöhnliche .zip */
+  alone: boolean;
+}
+
 /** Zu welchem mehrteiligen Archiv gehört der Name, und der wievielte Teil ist er? */
-function partOf(filename: string): { set: string; part: number } | null {
-  const name = filename.toLowerCase();
-  let m = name.match(/^(.+)\.part(\d+)\.rar$/);
-  if (m) return { set: `${m[1]}.part.rar`, part: +m[2] };
-  m = name.match(/^(.+\.(?:7z|zip|rar))\.(\d{3})$/);
-  if (m) return { set: m[1] + ".001", part: +m[2] };
+function partOf(filename: string): Part | null {
+  // Läuft über die ganze Liste, das meiste ist kein Archiv
+  if (!/\.(?:rar|zip|[r-tz]\d\d|\d{3})$/i.test(filename)) return null;
+  const found = (name: string, part: number, set = name, alone = false): Part => ({ set: set.toLowerCase(), part, name, alone });
+  let m = filename.match(/^(.+)\.part(\d+)(\.rar)$/i);
+  if (m) return found(m[1] + m[3], +m[2], `${m[1]}.part.rar`);
+  m = filename.match(/^(.+\.(?:7z|zip|rar))\.(\d{3})$/i);
+  if (m) return found(m[1], +m[2], `${m[1]}.001`);
   // Alte Zählung: x.rar, x.r00 … x.r99, x.s00 …
-  m = name.match(/^(.+)\.(?:rar|([r-t])(\d\d))$/);
-  if (m) return { set: `${m[1]}.rar`, part: m[2] ? (m[2].charCodeAt(0) - 114) * 100 + +m[3] + 2 : 1 };
+  m = filename.match(/^(.+)\.(?:rar|([r-t])(\d\d))$/i);
+  if (m) return found(m[2] ? `${m[1]}.rar` : filename, m[2] ? (m[2].toLowerCase().charCodeAt(0) - 114) * 100 + +m[3] + 2 : 1);
+  // x.z01, x.z02 … x.zip. Die .zip ist eigentlich der letzte Teil, geöffnet wird aber sie.
+  m = filename.match(/^(.+)\.(?:zip|z(\d\d))$/i);
+  if (m) return m[2] ? found(`${m[1]}.zip`, +m[2] + 1) : found(filename, 1, filename, true);
   return null;
 }
 
 const folderOf = (path = "") => path.replace(/[\\/][^\\/]*$/, "").replaceAll("\\", "/").toLowerCase();
 
+/** Archiv, zu dem der Eintrag gehört. Gleicher `key`: gleiches Archiv im selben Ordner. */
+export function archiveKey(item: { filename: string; path?: string }): (Omit<Part, "set"> & { key: string }) | null {
+  const p = partOf(item.filename);
+  return p && { key: `${folderOf(item.path)}/${p.set}`, part: p.part, name: p.name, alone: p.alone };
+}
+
 /** Alle Teile desselben Archivs im selben Ordner, Teil 1 zuerst. Leer, wenn es kein Archivteil ist. */
 export function archiveParts<T extends { filename: string; path?: string }>(item: T, items: T[]): T[] {
-  const set = partOf(item.filename)?.set;
-  if (!set) return [];
-  const folder = folderOf(item.path);
-  return items
-    .map((i) => ({ i, p: partOf(i.filename) }))
-    .filter(({ i, p }) => p?.set === set && folderOf(i.path) === folder)
-    .sort((a, b) => a.p!.part - b.p!.part)
-    .map(({ i }) => i);
+  const key = archiveKey(item)?.key;
+  if (!key) return [];
+  const parts = items.map((i) => ({ i, a: archiveKey(i) })).filter(({ a }) => a?.key === key);
+  if (parts.every(({ a }) => a!.alone)) return [];
+  return parts.sort((a, b) => a.a!.part - b.a!.part).map(({ i }) => i);
 }
 
 /** Knopf, der das ganze Archiv markiert. Ausgeblendete Teile kann er nicht mitnehmen. */

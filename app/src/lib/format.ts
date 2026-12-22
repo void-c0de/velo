@@ -69,7 +69,7 @@ export function kindOf(filename: string): Kind {
   for (const [k, list] of Object.entries(KINDS)) {
     if (list.includes(ext)) return k as Kind;
   }
-  if (/^r\d{2}$/.test(ext) || /^\d{3}$/.test(ext)) return "archive"; // .r01, .001
+  if (/^[r-tz]\d{2}$/.test(ext) || /^\d{3}$/.test(ext)) return "archive"; // .r01, .z01, .001
   return "other";
 }
 

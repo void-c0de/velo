@@ -14,12 +14,13 @@ import { updates } from "./updates.svelte";
 import { grabber } from "./linkgrabber.svelte";
 import { LatestWriter } from "./latest";
 import { archiveParts, archivePick, archiveToOffer, isArchive, survivor, tally } from "./listactions";
-import { matchesWords, nextSort, parseSort, queuePlaces, searchWords, sortItems, type Sort, type SortKey } from "./listview";
+import { matchesWords, nextSort, parseSort, queuePlaces, searchWords, type Sort, type SortKey } from "./listview";
 import { emptyMenu, menuFor, type Entry } from "./menu";
 import { capToasts, describeAdded, describeFailed, describeFinished, describeNotRemoved, type Notice } from "./notices";
-import { applyMove, planDrop, planMove, possibleMoves, queueOrder, type Move, type Plan } from "./order";
+import { applyMove, MOVES, queueOrder, type Move, type Plan } from "./order";
+import { arrange, indexPacks, parsePacks, planRowDrop, planRows, toRows, type Pack, type PackIndex } from "./packs";
 import { needsConfirm } from "./removal";
-import { byClick, byKey, markOnly, NONE, pick, trim, type Mods, type Selection } from "./selection";
+import { byClick, byKey, markOnly, markState, NONE, pick, trim, type Mods, type Selection } from "./selection";
 import type { Added, BrowserJob, Duplicate, FileMode, Filter, GrabLink, GrabPackage, Item, NetStatus, PartProblem, Pending, Removed, SegView, Settings, Tick, ToastAction } from "./types";
 
 export interface Live {
@@ -50,7 +51,7 @@ export interface OpenMenu {
   order: number[];
 }
 
-/** Zeile, die den Fokus bekommt. `still`: ohne zu ihr zu rollen. */
+/** Zeile (Eintrag oder Paket), die den Fokus bekommt. `still`: ohne zu ihr zu rollen. */
 export interface Reveal {
   id: number;
   still?: boolean;
@@ -66,6 +67,9 @@ const MAX_TOASTS = 4;
 /** So lange zeigt eine Zeile höchstens „Wird gestartet …“, danach wieder den echten Stand */
 const START_HINT_MS = 20_000;
 const SORT_KEY = "velo.sort";
+const PACKS_KEY = "velo.packs";
+/** Vorgabe für „Archive zusammenfassen“: aus, bis die Liste Paketzeilen zeigen kann */
+const GROUP_ARCHIVES = false;
 /** Ab dann sagt ein Hinweis, dass ein Befehl noch läuft */
 const SLOW_MS = 5000;
 /** Antwortet die Liste so lange nicht, gilt die Abfrage als gescheitert */
@@ -84,6 +88,10 @@ class Downloads {
   reveal = $state.raw<Reveal | null>(null);
   query = $state("");
   sort = $state<Sort>(storedSort());
+  /** Mehrteilige Archive als eine Zeile zeigen */
+  grouping = $state(storedPacks().on);
+  /** Schlüssel der aufgeklappten Pakete */
+  #open = $state.raw<ReadonlySet<string>>(new Set(storedPacks().open));
   /** Uhrzeit in Sekunden für Termine und „heute“, wird mit dem Netzstatus aufgefrischt */
   clock = $state(Date.now() / 1000);
   removal = $state<Removal | null>(null);
@@ -121,6 +129,8 @@ class Downloads {
   #anchor: number | null = null;
   /** Was beim letzten Kürzen der Auswahl zu sehen war */
   #shown: number[] = [];
+  /** Zeilennummern der Pakete: negativ und für die ganze Sitzung gleich */
+  #packIds = new Map<string, number>();
   #toastId = 0;
   #toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
   /** Hinweise, die mitzählen statt sich zu stapeln */
@@ -136,6 +146,10 @@ class Downloads {
   #reloader = new LatestWriter<void>(() => this.#load());
   #settingsWriter = new LatestWriter<{ settings: Settings; rev: number }>((v) => this.#writeSettings(v));
 
+  /** Hängt nur an Namen und Ordnern, nicht an Bytes oder Zuständen */
+  packIndex: PackIndex = $derived(this.grouping ? indexPacks(this.items, (key) => this.#packId(key)) : new Map());
+
+  /** Alle Einträge, die Filter und Suche durchlassen, auch Teile zugeklappter Pakete */
   visible = $derived.by(() => {
     const fixed = this.menu?.order ?? this.drag?.order;
     if (fixed) {
@@ -143,8 +157,13 @@ class Downloads {
       return fixed.map((id) => byId.get(id)).filter((i) => !!i);
     }
     const words = searchWords(this.query);
-    return sortItems(this.items.filter((it) => matches(it, this.filter) && matchesWords(it, words)), this.sort);
+    return arrange(this.items.filter((it) => matches(it, this.filter) && matchesWords(it, words)), this.sort, this.packIndex);
   });
+
+  /** Was die Liste untereinander zeigt: Einträge und Pakete */
+  rows = $derived(toRows(this.visible, this.packIndex, this.#open));
+  #rowIds = $derived(this.rows.map((r) => r.id));
+  #packs = $derived(new Map(this.rows.flatMap((r) => (r.pack ? [[r.id, r.pack] as const] : []))));
 
   /** Filter oder Suche aktiv: auch die Aktionen für die ganze Liste treffen nur das Sichtbare */
   scoped = $derived(this.filter !== "all" || searchWords(this.query).length > 0);
@@ -175,12 +194,21 @@ class Downloads {
   /** Mehrere markiert: Aktionsleiste und Detailfeld zeigen die Auswahl */
   multi = $derived(this.markedItems.length > 1);
 
-  /** Aktuelle Zeile. Setzen wählt nur diese aus. */
+  /** Paket, dessen sichtbare Teile genau die Auswahl sind. Ein einzeln gewählter Teil zählt nicht. */
+  markedPack = $derived.by((): Pack | null => {
+    const [first] = this.markedItems;
+    const info = first && this.packIndex.get(first.id);
+    const pack = info && this.#packs.get(info.id);
+    if (!pack || (!this.multi && (this.selected ?? 0) > 0)) return null;
+    return pack.parts.length === this.markedItems.length && this.markState(pack.id) === "all" ? pack : null;
+  });
+
+  /** Aktuelle Zeile, bei einem Paket negativ. Setzen wählt nur diese aus. */
   get selected(): number | null {
     return this.#current;
   }
   set selected(id: number | null) {
-    this.#select(id === null ? NONE : pick(id), id === null ? null : { id });
+    this.#select(id === null ? NONE : pick(id, this.#parts), id === null ? null : { id });
   }
 
   async init() {
@@ -510,6 +538,13 @@ class Downloads {
     await this.refresh();
   }
 
+  /** „Entpacken …“ für einen Eintrag oder alle Teile eines Archivs: angeboten wird Teil 1. */
+  openArchive(ids: number[]) {
+    const first = this.items.find((i) => i.id === ids[0]);
+    const archive = first && (archiveToOffer(first, this.items) ?? (ids.length === 1 ? first : null));
+    if (archive) this.offerArchive(archive);
+  }
+
   dismissArchive(id: number) {
     this.archiveOffers = this.archiveOffers.filter((offer) => offer.id !== id);
   }
@@ -571,11 +606,62 @@ class Downloads {
 
   sortBy(key: SortKey) {
     this.sort = nextSort(this.sort, key);
-    try {
-      localStorage.setItem(SORT_KEY, JSON.stringify(this.sort));
-    } catch {
-      // Gilt dann nur bis zum Beenden
+    remember(SORT_KEY, this.sort);
+  }
+
+  // ---- Pakete ----
+
+  #packId(key: string): number {
+    let id = this.#packIds.get(key);
+    if (id === undefined) this.#packIds.set(key, (id = -this.#packIds.size - 1));
+    return id;
+  }
+
+  /** Einträge einer Zeile, bei einem Paket nur die sichtbaren Teile */
+  #parts = (row: number): readonly number[] => (row < 0 ? (this.#packs.get(row)?.parts.map((i) => i.id) ?? []) : [row]);
+
+  /** Sind die Einträge dieser Zeile markiert? */
+  markState(row: number): "all" | "some" | "none" {
+    return markState(this.marked, this.#parts(row));
+  }
+
+  /** Klappt das Paket auf oder zu. */
+  toggleFold(row: number) {
+    const pack = this.#packs.get(row);
+    if (!pack) return;
+    // Was es nicht mehr gibt, muss niemand behalten
+    const known = new Set([...this.packIndex.values()].map((p) => p.key));
+    const open = new Set([...this.#open].filter((key) => known.has(key)));
+    if (!open.delete(pack.key)) open.add(pack.key);
+    this.#open = open;
+    this.#keepPacks();
+  }
+
+  /** Pfeil rechts und links. Auf einem Teil klappt „close“ sein Paket zu. Liefert, ob sich etwas ändert. */
+  fold(to: "open" | "close", row: number | null = this.selected): boolean {
+    const at = this.rows.find((r) => r.id === row);
+    if (!at) return false;
+    if (at.pack) {
+      if (at.open === (to === "open")) return false;
+      this.toggleFold(at.id);
+      return true;
     }
+    const pack = at.child && to === "close" ? this.packIndex.get(at.id) : null;
+    if (!pack) return false;
+    this.toggleFold(pack.id);
+    this.selected = pack.id;
+    return true;
+  }
+
+  /** „Archive zusammenfassen“ an oder aus */
+  toggleGrouping() {
+    this.grouping = !this.grouping;
+    this.#keepPacks();
+  }
+
+  #keepPacks() {
+    remember(PACKS_KEY, { on: this.grouping, open: [...this.#open] });
+    this.trimSelection();
   }
 
   /**
@@ -652,9 +738,13 @@ class Downloads {
     const todo = ids.filter((id) => this.#byId.has(id) && !this.#removing.has(id));
     if (!todo.length) return;
     const names = new Map(todo.map((id) => [id, this.#byId.get(id)?.filename]));
-    const next = follow ? survivor(this.visible.map((i) => i.id), this.selected, new Set(todo)) : null;
+    const gone = new Set(todo);
+    const left = (row: number) => this.#parts(row).filter((id) => !gone.has(id));
+    const next = follow ? survivor(this.#rowIds, this.selected, new Set(this.#rowIds.filter((row) => !left(row).length))) : null;
+    const [rest] = next === null ? [] : left(next);
     this.#drop(todo);
-    if (follow) this.selected = next;
+    // Bleibt von einem Paket nur ein Teil, ist er wieder eine gewöhnliche Zeile
+    if (follow) this.selected = next === null || this.#rowIds.includes(next) ? next : (rest ?? null);
     let back: number[] = [];
     try {
       const text = tr(files === "keep" ? "Entfernen dauert noch …" : "Löschen dauert noch …");
@@ -749,29 +839,29 @@ class Downloads {
 
   /** Klick auf eine Zeile, mit Strg dazu oder weg, mit Umschalt ein Bereich */
   click(id: number, mods: Mods = {}) {
-    const next = byClick(this.#selection, id, this.visible.map((i) => i.id), mods);
+    const next = byClick(this.#selection, id, this.#rowIds, mods, this.#parts);
     // Abgewählt: bliebe der Fokus hier, wirkte Enter auf genau diesen Eintrag
-    const still = !next.marked.has(id);
+    const still = markState(next.marked, this.#parts(id)) === "none";
     this.#select(next, !still ? { id } : next.current !== null ? { id: next.current, still } : null);
   }
 
   /** Pfeile, Umschalt+Pfeil, Strg+A und Esc. Liefert, ob die Taste zur Auswahl gehört. */
   selectByKey(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "shiftKey" | "altKey">): boolean {
-    const next = byKey(this.#selection, this.visible.map((i) => i.id), e);
+    const next = byKey(this.#selection, this.#rowIds, e, this.#parts);
     if (next) this.#select(next, e.key.startsWith("Arrow") && next.current !== null ? { id: next.current } : null);
     return !!next;
   }
 
   /** Was nicht mehr zu sehen ist, fällt aus der Auswahl (Filter, Suche, neue Liste). */
   trimSelection() {
-    const now = this.visible.map((i) => i.id);
-    const next = trim(this.#selection, this.#shown, now);
+    const now = this.#rowIds;
+    const next = trim(this.#selection, this.#shown, now, this.#parts);
     this.#shown = now;
     if (next.marked !== this.marked) this.#select(next);
   }
 
   selectAll() {
-    this.#select(markOnly(this.#selection, this.visible.map((i) => i.id)));
+    this.#select(markOnly(this.#selection, this.#rowIds, this.#parts));
   }
 
   /**
@@ -780,41 +870,48 @@ class Downloads {
    */
   openMenu(at: { x: number; y: number }, id: number | null) {
     // Ohne `reveal`: Rollen schließt das Menü
-    if (id !== null && !this.marked.has(id)) this.#select(pick(id));
+    if (id !== null && this.markState(id) !== "all") this.#select(pick(id, this.#parts));
     const items = id === null ? [] : this.markedItems;
     const ids = items.map((i) => i.id);
     const order = this.visible.map((i) => i.id);
     const one = items.length === 1 ? items[0] : null;
+    const queue = queueOrder(this.items);
+    const pack = id === null ? null : this.markedPack;
+    const archive = pack && archiveToOffer(pack.parts[0], this.items);
     const entries = !items.length
       ? emptyMenu(order.length)
       : menuFor(items, {
-          moves: possibleMoves(queueOrder(this.items), order, ids),
+          moves: MOVES.filter((to) => planRows(queue, order, ids, to, this.#packParts())),
           archive: one && archivePick(archiveParts(one, this.visible).length, archiveParts(one, this.items).length),
           busy: one ? !!this.pending[one.id] : this.bulk !== null,
           starting: !!one && !!this.starting[one.id],
           moving: ids.some((id) => this.files.isMoving(id)),
           missing: items.every((i) => this.files.isMissing(i)),
+          pack: pack && { open: this.#open.has(pack.key), ready: !!archive && !this.files.isMissing(archive) },
         });
     this.menu = { ...at, ids, entries, order };
   }
 
+  /** Sichtbare Teile je Paket */
+  #packParts = (): number[][] => [...this.#packs.keys()].map((row) => [...this.#parts(row)]);
+
   /** Einträge in der Warteschlange verschieben, mehrere als Block. Laufendes bleibt, wo es ist. */
   async move(ids: number[], to: Move) {
     const order = queueOrder(this.items);
-    const plan = planMove(order, this.visible.map((i) => i.id), ids, to);
+    const plan = planRows(order, this.visible.map((i) => i.id), ids, to, this.#packParts());
     if (!plan) return;
     this.#toQueue();
-    if (this.#current !== null && plan.ids.includes(this.#current)) this.reveal = { id: this.#current };
+    if (this.#current !== null && this.#parts(this.#current).some((id) => plan.ids.includes(id))) this.reveal = { id: this.#current };
     await this.#reorder(order, plan);
   }
 
   /**
-   * Zeile `id` mit der Maus angefasst. Ist sie markiert, kommen alle markierten mit. Liefert, ob
-   * sie sich ziehen lässt. Ein Hinweis sagt, warum es gerade nicht geht.
+   * Zeile `id` mit der Maus angefasst. Ist sie markiert, kommen alle markierten mit. Bei einem
+   * Paket reicht ein Teil, der noch wartet. Liefert, ob sie sich ziehen lässt. Ein Hinweis sagt, warum es gerade nicht geht.
    */
   startDrag(id: number): boolean {
     const movable = new Set(queueOrder(this.items));
-    if (!movable.has(id)) return false;
+    if (!this.#parts(id).some((i) => movable.has(i))) return false;
     const hidden = searchWords(this.query).length > 0 || (this.filter !== "all" && this.filter !== "queued");
     if (hidden) {
       this.#announce("drag", null, () => ({ kind: "info", text: tr("Zum Verschieben Suche und Filter aufheben") }));
@@ -822,17 +919,17 @@ class Downloads {
     }
     this.#toQueue();
     // Ohne `reveal`: Die Liste soll unter der Maus nicht rollen
-    if (!this.marked.has(id)) this.#select(pick(id));
+    if (this.markState(id) !== "all") this.#select(pick(id, this.#parts));
     this.drag = { ids: new Set(this.markedItems.map((i) => i.id).filter((i) => movable.has(i))), order: this.visible.map((i) => i.id) };
     return true;
   }
 
-  /** Loslassen vor der sichtbaren Zeile `slot`, ohne Angabe bleibt alles, wie es war. */
+  /** Loslassen vor Zeile `slot`, nie mitten in einem fremden Paket. Ohne Angabe bleibt alles, wie es war. */
   async endDrag(slot: number | null = null) {
     const drag = this.drag;
     if (!drag) return;
     const order = queueOrder(this.items);
-    const plan = slot === null ? null : planDrop(order, this.visible.map((i) => i.id), [...drag.ids], slot);
+    const plan = slot === null ? null : planRowDrop(this.rows, order, [...drag.ids], slot);
     this.drag = null;
     if (plan) await this.#reorder(order, plan);
   }
@@ -862,6 +959,8 @@ class Downloads {
   /** Alle sichtbaren Teile desselben Archivs markieren */
   selectArchive(item: Item) {
     this.#select(markOnly(this.#selection, archiveParts(item, this.visible).map((i) => i.id)));
+    // Stecken sie in einem zugeklappten Paket, ist das die aktuelle Zeile
+    this.trimSelection();
   }
 
   /** Alle markierten entfernen, der nächste rückt nach. Mit `files` auch die Dateien. */
@@ -907,10 +1006,11 @@ class Downloads {
     await (tally(this.markedItems).pausable ? this.pauseMarked() : this.resumeMarked());
   }
 
-  /** Enter und Doppelklick: Fertiges öffnen, Angehaltenes fortsetzen. Mehrere öffnet es nie. */
+  /** Enter und Doppelklick: Fertiges öffnen, Angehaltenes fortsetzen. Mehrere und Pakete öffnet es nie. */
   async activate() {
     const [it] = this.markedItems;
-    if (!this.multi && it && this.files.isMissing(it)) this.requestReload([it.id]);
+    if (this.selected !== null && this.selected < 0) await this.resumeMarked();
+    else if (!this.multi && it && this.files.isMissing(it)) this.requestReload([it.id]);
     else if (!this.multi && it?.state === "done") await this.openFile(it.id);
     else await this.resumeMarked();
   }
@@ -918,7 +1018,7 @@ class Downloads {
   /** Adressen untereinander, in der sichtbaren Reihenfolge. Der Filter spielt keine Rolle mehr. */
   async copyLinks(ids: number[]) {
     const wanted = new Set(ids);
-    const urls = sortItems(this.items.filter((i) => wanted.has(i.id)), this.sort).map((i) => i.url);
+    const urls = arrange(this.items.filter((i) => wanted.has(i.id)), this.sort, this.packIndex).map((i) => i.url);
     if (urls.length) await this.copy(urls.join("\n"), trn(urls.length, "Link kopiert", "{n} Links kopiert"));
   }
 
@@ -975,11 +1075,22 @@ function matches(it: Item, f: Filter): boolean {
   }
 }
 
-function storedSort(): Sort {
+const storedSort = () => parseSort(stored(SORT_KEY));
+const storedPacks = () => parsePacks(stored(PACKS_KEY), GROUP_ARCHIVES);
+
+function stored(key: string): string | null {
   try {
-    return parseSort(localStorage.getItem(SORT_KEY));
+    return localStorage.getItem(key);
   } catch {
-    return parseSort(null);
+    return null;
+  }
+}
+
+function remember(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Gilt dann nur bis zum Beenden
   }
 }
 

@@ -8,7 +8,7 @@ import type { Item } from "./types";
 
 export type Action =
   | "open" | "folder" | "extract" | "start" | "pause" | "resume" | "reload" | Move | "archive" | "relocate" | "rename" | "stopmove"
-  | "copy" | "remove" | "delete" | "all" | "downloads";
+  | "fold" | "copy" | "remove" | "delete" | "all" | "downloads";
 
 export interface Entry {
   id: Action;
@@ -30,6 +30,8 @@ export interface MenuContext {
   moving: boolean;
   /** Alle Dateien sind verschwunden */
   missing: boolean;
+  /** Genau ein Paket ist gewählt. `ready`: alle Teile da, lässt sich entpacken */
+  pack?: { open: boolean; ready: boolean } | null;
 }
 
 const MOVE_ENTRY: Record<Move, Entry> = {
@@ -40,16 +42,18 @@ const MOVE_ENTRY: Record<Move, Entry> = {
 };
 
 /** Gruppen von Einträgen, dazwischen steht eine Linie. */
-export function menuFor(items: Item[], { moves, archive, busy, starting, moving, missing }: MenuContext): Entry[][] {
-  const one = items.length === 1 ? items[0] : null;
+export function menuFor(items: Item[], { moves, archive, busy, starting, moving, missing, pack = null }: MenuContext): Entry[][] {
+  // Ein Paket bleibt ein Paket, auch wenn gerade nur ein Teil zu sehen ist
+  const one = items.length === 1 && !pack ? items[0] : null;
   const t = tally(items);
   const move = (m: Move): Entry => ({ id: m, label: tr(MOVE_ENTRY[m].label), keys: tr(MOVE_ENTRY[m].keys!) });
   const failedOnly = items.every((i) => i.state === "done" || i.state === "failed");
   const groups: (Entry | false | null)[][] = [
     [
       one?.state === "done" && !missing && { id: "open", label: tr("Öffnen"), keys: "Enter" },
-      one && { id: "folder", label: tr("Im Ordner zeigen"), keys: tr("Strg+Enter") },
-      one?.state === "done" && !missing && isArchive(one.filename) && { id: "extract", label: tr("Entpacken …") },
+      pack && { id: "fold", label: pack.open ? tr("Zuklappen") : tr("Aufklappen"), keys: pack.open ? "←" : "→" },
+      (one || pack) && { id: "folder", label: tr("Im Ordner zeigen"), keys: tr("Strg+Enter") },
+      (pack ? pack.ready : one?.state === "done" && !missing && isArchive(one.filename)) && { id: "extract", label: tr("Entpacken …") },
     ],
     busy
       ? []

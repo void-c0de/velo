@@ -50,3 +50,23 @@ it("Markierung und Menü", async () => {
   for (const w of [row, bar, menu]) w.stop();
   dl.menu = null;
 });
+
+it("Pakete: neue Bytes rechnen die Liste nicht neu", async () => {
+  // 100 Pakete mit 50 Teilen
+  dl.items = Array.from({ length: 5000 }, (_, i) => item(i + 1, { filename: `f${Math.floor(i / 50)}.part${(i % 50) + 1}.rar`, state: i ? "queued" : "running" }));
+  if (!dl.grouping) dl.toggleGrouping();
+  const visible = await watch(() => dl.visible);
+  const rows = await watch(() => dl.rows);
+  expect(dl.rows).toHaveLength(100);
+  const bytes = () => dl.items.slice(0, 200).forEach((i) => (i.done += 10));
+  expect([rows.after(bytes), visible.after(bytes)]).toEqual([0, 0]);
+  expect(rows.after(() => (dl.items[0].size = 7))).toBe(0);
+  const first = dl.rows[0].id;
+  const v = visible.after(() => {});
+  expect(rows.after(() => dl.toggleFold(first))).toBe(1);
+  expect([v, visible.after(() => {})]).toEqual([0, 0]);
+  expect(dl.rows).toHaveLength(150);
+  expect(rows.after(() => (dl.items[0].state = "done"))).toBe(1);
+  for (const w of [visible, rows]) w.stop();
+  dl.toggleGrouping();
+});

@@ -53,11 +53,16 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    const row = rowToPick(rowOf(e.target), listFocus.framed, dl.marked);
+    const row = rowToPick(rowOf(e.target), listFocus.framed, { has: (id) => dl.markState(id) !== "none", size: dl.marked.size });
     const action = keyAction(e, { dialog: dialogOpen(), field: inField(e), button: onButton(e), row, marked: dl.markedItems.length });
     if (!action) return;
     if (action === "select") {
       if (dl.selectByKey(e)) e.preventDefault();
+      return;
+    }
+    // Wählt nichts aus: Ohne Paket soll die Taste gar nichts tun
+    if (typeof action === "object" && "fold" in action) {
+      if (dl.fold(action.fold, row ?? dl.selected)) e.preventDefault();
       return;
     }
     // Markierter Text wird ganz normal kopiert
@@ -76,9 +81,13 @@
     delete: () => dl.removeSelected(true),
     copy: () => dl.copyLinks(dl.markedItems.map((i) => i.id)),
     activate: () => dl.activate(),
-    folder: () => dl.selected !== null && dl.showInFolder(dl.selected),
+    folder: () => {
+      // Bei einem Paket der erste Teil
+      const it = dl.selectedItem ?? dl.markedPack?.parts[0];
+      if (it) void dl.showInFolder(it.id);
+    },
     toggle: () => dl.togglePause(),
-    rename: () => dl.selected !== null && dl.files.askRename(dl.selected),
+    rename: () => dl.selectedItem && dl.files.askRename(dl.selectedItem.id),
     mark: () => {},
   };
 </script>

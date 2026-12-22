@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { archiveParts, archivePick, archiveToOffer, canStartNow, clearText, neighbor, survivor, tally } from "./listactions";
+import { archiveKey, archiveParts, archivePick, archiveToOffer, canStartNow, clearText, neighbor, survivor, tally } from "./listactions";
 import type { DlState } from "./types";
 
 const it_ = (id: number, state: DlState, filename = `${id}.zip`) => ({ id, state, filename });
@@ -104,6 +104,36 @@ describe("archiveParts", () => {
   });
   it("kein Archivteil: leer", () => {
     for (const p of ["D:/a.mkv", "D:/a.zip", "D:/a.7z", "D:/a.001", "D:/r00"]) expect(archiveParts(at(1, p), [at(1, p)])).toEqual([]);
+  });
+});
+
+describe("alte ZIP-Reihen (.z01 … .zip)", () => {
+  const at = (id: number, filename: string, state: DlState = "done") => ({ id, state, filename, path: `D:/${filename}` });
+  const ids = (list: { id: number }[]) => list.map((i) => i.id);
+
+  it("die .zip zählt als Teil 1, denn sie wird geöffnet", () => {
+    const list = [at(1, "x.z02"), at(2, "X.zip"), at(3, "x.Z01"), at(4, "x.zip.001"), at(5, "y.zip")];
+    for (const i of [0, 1, 2]) expect(ids(archiveParts(list[i], list))).toEqual([2, 3, 1]);
+    expect(ids(archiveParts(list[3], list))).toEqual([4]);
+    expect(archiveParts(list[4], list)).toEqual([]);
+  });
+  it("Entpacken erst, wenn auch die .z01 fertig ist", () => {
+    const zip = at(1, "x.zip"), part = at(2, "x.z01", "running");
+    expect(archiveToOffer(zip, [zip, part])).toBeNull();
+    const done = at(2, "x.z01");
+    expect(archiveToOffer(done, [zip, done])).toBe(zip);
+  });
+  it("dieselbe .zip doppelt bleibt ein einzelnes Archiv", () => {
+    const list = [at(1, "x.zip"), at(2, "x.zip", "running")];
+    expect(archiveParts(list[0], list)).toEqual([]);
+    expect(archiveToOffer(list[0], list)).toBe(list[0]);
+  });
+});
+
+describe("archiveKey", () => {
+  it("Name ohne Teilnummer in der Schreibweise des Originals", () => {
+    const names = ["Film.Part07.RAR", "X.7z.001", "x.rar", "x.R00", "x.z01", "x.zip", "a.mkv", "a.001"];
+    expect(names.map((filename) => archiveKey({ filename })?.name)).toEqual(["Film.RAR", "X.7z", "x.rar", "x.rar", "x.zip", "x.zip", undefined, undefined]);
   });
 });
 

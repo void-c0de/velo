@@ -1329,3 +1329,207 @@ describe("Dateien", () => {
     expect(api.calls.filter((c) => c.cmd === "add_url").at(-1)?.args).not.toHaveProperty("dir");
   });
 });
+
+describe("Archive zusammenfassen", () => {
+  type Dl = Awaited<ReturnType<typeof load>>["dl"];
+  const key = (k: string, mods = {}) => ({ key: k, ctrlKey: false, shiftKey: false, altKey: false, ...mods });
+  const sent = (cmd: string) => api.calls.filter((c) => c.cmd === cmd).map((c) => c.args);
+  const marked = (dl: Dl) => [...dl.marked].sort((a, b) => a - b);
+  const shown = (dl: Dl) => dl.rows.map((r) => r.id);
+  const actions = (dl: Dl) => dl.menu?.entries.flat().map((e) => e.id);
+  /** 1 einzeln, 2 bis 4 ein Paket, 5 einzeln */
+  const list = (...states: Item["state"][]) =>
+    ["x.bin", "a.part1.rar", "a.part2.rar", "a.part3.rar", "y.bin"].map((name, i) => ({ ...item(i + 1, states[i] ?? "queued", name), position: i + 1 }));
+  const grouped = async (items: Item[]) => {
+    const { dl } = await load(items);
+    if (!dl.grouping) dl.toggleGrouping();
+    dl.trimSelection();
+    return dl;
+  };
+  const core = (args: Args) => {
+    const order = applyMove(queueOrder(rows), args.ids as number[], args.before as number | null);
+    rows = rows.map((r) => ({ ...r, position: order.indexOf(r.id) + 1 }));
+  };
+
+  it("eine Zeile je Archiv, ausgeschaltet die flache Liste", async () => {
+    const dl = await grouped(list());
+    expect(shown(dl)).toEqual([1, -1, 5]);
+    expect(dl.visible).toHaveLength(5);
+    dl.toggleFold(-1);
+    expect(shown(dl)).toEqual([1, -1, 2, 3, 4, 5]);
+    dl.toggleGrouping();
+    expect(shown(dl)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("Suche und Filter: das Paket zeigt nur die passenden Teile", async () => {
+    const dl = await grouped(list("queued", "done", "done"));
+    dl.query = "part2";
+    const [row] = dl.rows;
+    expect(row.pack && [row.pack.parts.map((i) => i.id), row.pack.total]).toEqual([[3], 3]);
+    dl.query = "";
+    dl.filter = "done";
+    expect(dl.rows.map((r) => r.pack?.parts.length)).toEqual([2]);
+    expect(dl.counts.done).toBe(2);
+  });
+
+  it("Aufgeklapptes und der Schalter überleben den Neustart", async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
+    let dl = await grouped(list());
+    dl.toggleFold(-1);
+    dl = (await load(list())).dl;
+    expect([dl.grouping, shown(dl)]).toEqual([true, [1, -1, 2, 3, 4, 5]]);
+    dl.toggleGrouping();
+    dl = (await load(list())).dl;
+    expect(dl.grouping).toBe(false);
+    // Aus- und wieder einschalten vergisst nichts
+    dl.toggleGrouping();
+    expect(shown(dl)).toHaveLength(6);
+    dl.toggleFold(-1);
+    expect(store.get("velo.packs")).toBe('{"on":true,"open":[]}');
+    vi.unstubAllGlobals();
+  });
+
+  it("Pfeiltasten: auf und zu, vom Teil aus zurück zum Paket", async () => {
+    const dl = await grouped(list());
+    expect(dl.fold("open")).toBe(false);
+    dl.click(-1);
+    expect(dl.fold("close")).toBe(false);
+    expect(dl.fold("open")).toBe(true);
+    expect([marked(dl), shown(dl).length]).toEqual([[2, 3, 4], 6]);
+    dl.selectByKey(key("ArrowDown"));
+    dl.selectByKey(key("ArrowDown"));
+    expect([dl.selected, marked(dl)]).toEqual([3, [3]]);
+    expect(dl.fold("open")).toBe(false);
+    expect(dl.fold("close")).toBe(true);
+    expect([dl.selected, marked(dl), dl.reveal, shown(dl)]).toEqual([-1, [2, 3, 4], { id: -1 }, [1, -1, 5]]);
+    // Zeile im Fokus, die nicht ausgewählt ist
+    dl.click(1);
+    expect(dl.fold("open", -1)).toBe(true);
+    expect(marked(dl)).toEqual([1]);
+  });
+
+  it("Zuklappen macht aus einem markierten Teil das ganze Paket", async () => {
+    const dl = await grouped(list());
+    dl.toggleFold(-1);
+    dl.click(3);
+    dl.toggleFold(-1);
+    expect([dl.selected, marked(dl), dl.markedPack?.id]).toEqual([-1, [2, 3, 4], -1]);
+  });
+
+  it("markedPack: nur, wenn genau das Paket markiert ist", async () => {
+    const dl = await grouped(list());
+    dl.click(-1);
+    expect([dl.markedPack?.name, dl.multi, dl.selectedItem, dl.markState(-1)]).toEqual(["a.rar", true, null, "all"]);
+    dl.click(5, { ctrlKey: true });
+    expect(dl.markedPack).toBeNull();
+    dl.toggleFold(-1);
+    dl.click(3);
+    expect([dl.markedPack, dl.markState(-1), dl.selectedItem?.id]).toEqual([null, "some", 3]);
+    dl.query = "part3";
+    dl.click(4);
+    expect(dl.markedPack).toBeNull();
+    dl.click(-1);
+    expect(dl.markedPack?.parts.map((i) => i.id)).toEqual([4]);
+  });
+
+  it("Pausieren und Fortsetzen gelten für alle Teile", async () => {
+    const dl = await grouped(list("queued", "running", "queued", "paused"));
+    dl.click(-1);
+    await dl.togglePause();
+    expect(sent("pause_items")).toEqual([{ ids: [2, 3] }]);
+    await dl.activate();
+    expect(sent("resume_items")).toEqual([{ ids: [4] }]);
+  });
+
+  it("Enter öffnet nie einen Teil", async () => {
+    const dl = await grouped(list("queued", "done", "done", "done"));
+    dl.query = "part2";
+    dl.click(-1);
+    await dl.activate();
+    expect(count("open_file")).toBe(0);
+  });
+
+  it("Entfernen nimmt alle Teile mit, die nächste Zeile rückt nach", async () => {
+    const dl = await grouped(list());
+    dl.click(-1);
+    dl.removeSelected();
+    expect([dl.selected, marked(dl)]).toEqual([5, [5]]);
+    await flush();
+    expect(sent("remove_items")).toEqual([{ ids: [2, 3, 4], files: "keep" }]);
+  });
+
+  it("bleibt nach dem Entfernen nur ein Teil, ist er ausgewählt", async () => {
+    const dl = await grouped(list());
+    dl.toggleFold(-1);
+    dl.click(-1);
+    dl.click(4, { ctrlKey: true });
+    expect([dl.selected, marked(dl)]).toEqual([-1, [2, 3]]);
+    dl.removeSelected();
+    expect([dl.selected, marked(dl), shown(dl)]).toEqual([4, [4], [1, 4, 5]]);
+  });
+
+  it("Verschieben: das Paket als Block, andere am Paket vorbei", async () => {
+    const dl = await grouped(list());
+    api.handlers.reorder = core;
+    dl.click(-1);
+    await dl.move(dl.markedItems.map((i) => i.id), "up");
+    expect([shown(dl), dl.reveal]).toEqual([[-1, 1, 5], { id: -1 }]);
+    await dl.move([5], "up");
+    await dl.move([5], "up");
+    expect(shown(dl)).toEqual([5, -1, 1]);
+    expect(sent("reorder")).toEqual([{ ids: [2, 3, 4], before: 1 }, { ids: [5], before: 1 }, { ids: [5], before: 2 }]);
+  });
+
+  it("Ziehen: das Paket als Block, nichts fällt mitten hinein", async () => {
+    const dl = await grouped(list("queued", "running"));
+    api.handlers.reorder = core;
+    dl.sort = { key: "added", reverse: true };
+    // Teil 1 läuft, ziehbar sind die anderen
+    expect(dl.startDrag(-1)).toBe(true);
+    expect([...dl.drag!.ids]).toEqual([3, 4]);
+    expect(shown(dl)).toEqual([-1, 1, 5]);
+    await dl.endDrag(3);
+    expect(sent("reorder")).toEqual([{ ids: [3, 4], before: null }]);
+    rows = list();
+    await dl.reload();
+    dl.toggleFold(-1);
+    expect(dl.startDrag(5)).toBe(true);
+    // Zeilen: 1, Kopf, 2, 3, 4, 5
+    await dl.endDrag(2);
+    expect(shown(dl)).toEqual([1, 5, -1, 2, 3, 4]);
+  });
+
+  it("Menü: wirkt auf alle Teile, die Liste bleibt solange stehen", async () => {
+    const dl = await grouped(list("queued", "done", "done", "done"));
+    dl.openMenu({ x: 1, y: 2 }, -1);
+    expect(dl.menu!.ids.sort()).toEqual([2, 3, 4]);
+    expect(actions(dl)).toEqual(["fold", "folder", "extract", "reload", "relocate", "copy", "remove", "delete"]);
+    const before = shown(dl);
+    rows = list("done", "done", "done", "done");
+    await dl.reload();
+    expect(shown(dl)).toEqual(before);
+    dl.openArchive(dl.menu!.ids);
+    expect(dl.archiveOffers.map((o) => o.id)).toEqual([2]);
+  });
+
+  it("Menü eines nicht markierten Teils gilt nur für ihn", async () => {
+    const dl = await grouped(list());
+    dl.toggleFold(-1);
+    dl.openMenu({ x: 1, y: 2 }, 3);
+    expect(dl.menu!.ids).toEqual([3]);
+    expect(actions(dl)).not.toContain("fold");
+    expect(actions(dl)).toEqual(expect.arrayContaining(["archive", "top", "up", "down", "bottom"]));
+    dl.menu = null;
+    // alle Teile einzeln markiert: auch das ist das Paket
+    dl.click(2);
+    dl.click(4, { shiftKey: true });
+    dl.openMenu({ x: 1, y: 2 }, 3);
+    expect([dl.selected, dl.markedPack?.id, actions(dl)![0]]).toEqual([4, -1, "fold"]);
+    dl.menu = null;
+    dl.click(3);
+    // halb markiert: der Rechtsklick auf den Kopf nimmt alle
+    dl.openMenu({ x: 1, y: 2 }, -1);
+    expect(dl.menu!.ids).toEqual([2, 3, 4]);
+  });
+});

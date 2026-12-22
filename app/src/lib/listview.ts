@@ -35,11 +35,14 @@ export interface Sort {
   reverse: boolean;
 }
 
-type Compare = (a: Item, b: Item) => number;
+/** Was das Sortieren liest */
+export type Sortable = Pick<Item, "id" | "filename" | "size" | "state" | "position" | "created_at" | "finished_at">;
+
+type Compare = (a: Sortable, b: Sortable) => number;
 
 const names = new Intl.Collator("de", { numeric: true });
 const STATE_ORDER: Record<DlState, number> = { running: 0, queued: 1, paused: 2, failed: 3, done: 4 };
-const finishedAt = (i: Item) => (i.state === "done" ? i.finished_at : null);
+const finishedAt = (i: Sortable) => (i.state === "done" ? i.finished_at : null);
 
 /** Einträge ohne Platz (älterer Kern) stehen hinter denen mit Platz. */
 export const byPlace = (a: Pick<Item, "id" | "position">, b: Pick<Item, "id" | "position">): number => {
@@ -49,19 +52,19 @@ export const byPlace = (a: Pick<Item, "id" | "position">, b: Pick<Item, "id" | "
 
 /** Laufende oben, dann Unfertige nach Platz, dann Fertige (zuletzt fertig zuerst) */
 const byQueue: Compare = (a, b) => {
-  const group = (i: Item) => (i.state === "running" ? 0 : i.state === "done" ? 2 : 1);
+  const group = (i: Sortable) => (i.state === "running" ? 0 : i.state === "done" ? 2 : 1);
   if (group(a) !== group(b)) return group(a) - group(b);
   return a.state === "done" ? (b.finished_at ?? -1) - (a.finished_at ?? -1) || b.id - a.id : byPlace(a, b);
 };
 
 /** Größter Wert zuerst. Fehlt er, steht der Eintrag unten, egal wie herum sortiert wird. */
-const byValue = (value: (i: Item) => number | null | undefined, dir: number): Compare => (a, b) => {
+const byValue = (value: (i: Sortable) => number | null | undefined, dir: number): Compare => (a, b) => {
   const x = value(a), y = value(b);
   if (x == null || y == null) return +(x == null) - +(y == null);
   return (y - x) * dir;
 };
 
-export function sortItems(items: Item[], { key, reverse }: Sort): Item[] {
+export function sortItems<T extends Sortable>(items: T[], { key, reverse }: Sort): T[] {
   const dir = reverse ? -1 : 1;
   const main: Record<SortKey, Compare> = {
     queue: byQueue,
