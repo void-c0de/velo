@@ -173,6 +173,12 @@ async fn unterwegs_ausgelastet_behaelt_das_geladene() {
     srv.set(Config { faults: vec![Fault::Drop(300 * 1024)], ..slow });
     m.inner.store.lock().unwrap().set_state(it.id, State::Queued, None).unwrap();
     m.fill_slots().await;
+    // Erst ablehnen, wenn der Server die erste Antwort wirklich schon liefert
+    let t = Instant::now();
+    while srv.stats.starts.lock().unwrap().is_empty() {
+        assert!(t.elapsed() < Duration::from_secs(40), "es wird nichts geladen");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     srv.set(Config { faults: vec![Fault::Status(503)], retry_after: Some("3600".into()), ..Config::new(size) });
     let row = until(&m, it.id, |i| i.state != State::Running).await;
     assert_eq!((row.state, row.error.as_deref()), (State::Queued, Some(TEXT)));
@@ -206,6 +212,30 @@ async fn ausgelasteter_hoster_ohne_zeitangabe_wartet() {
         let row = m.get(it.id).unwrap();
         assert_eq!((row.state, row.error.as_deref()), (State::Queued, Some(TEXT)), "{status}");
         assert!(waits(&row, 30), "{status}: {row:?}");
+        m.remove(it.id, true).await.unwrap();
+    }
+}
+
+/// Die Absage kommt als ganze Webseite: Sie zaehlt trotzdem, und Velo oeffnet dafuer keinen Browser.
+#[tokio::test(flavor = "multi_thread")]
+async fn absage_als_webseite_wartet_auch() {
+    let srv = spawn_pages(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    let at = unix_seconds() + 600;
+    let body = "<html><body><h1>Service Unavailable</h1><p>Please try again later.</p></body></html>";
+    for (status, named, seconds) in [(503, None, 30), (503, Some("600"), 600), (429, None, 30), (429, Some("600"), 600), (502, None, 30)] {
+        let page = Page::html("/datei", body).status(status);
+        srv.set(vec![match named {
+            Some(s) => page.header("retry-after", s),
+            None => page,
+        }]);
+        let it = m.add(&srv.url("/datei"), AddOptions { start: true, scheduled_at: Some(at), ..Default::default() }).await.unwrap();
+        m.schedule(it.id, None).await.unwrap();
+        m.fill_slots().await;
+        let row = m.get(it.id).unwrap();
+        assert_eq!((row.state, row.error.as_deref()), (State::Queued, Some(TEXT)), "{status} {named:?}");
+        assert!(waits(&row, seconds), "{status} {named:?}: {row:?}");
         m.remove(it.id, true).await.unwrap();
     }
 }
