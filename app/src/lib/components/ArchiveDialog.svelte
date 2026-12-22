@@ -3,7 +3,7 @@
   import { tr, trn } from "$lib/i18n.svelte";
   import { tick, untrack } from "svelte";
   import { Channel, invoke } from "@tauri-apps/api/core";
-  import { CANCELLED, hasNew, lookedAt, NO_FINDINGS, partStates, problemText, reloadable, tested } from "$lib/archive";
+  import { CANCELLED, handOver, hasNew, lookedAt, NO_FINDINGS, partStates, passwordReason, problemText, reloadable, tested } from "$lib/archive";
   import { dl } from "$lib/downloads.svelte";
   import { grabber } from "$lib/linkgrabber.svelte";
   import type { ArchiveTest, PartProblem } from "$lib/types";
@@ -33,7 +33,7 @@
   const reason = $derived.by(() => {
     const entry = item && dl.items.find((i) => i.id === item.id);
     const waits = entry && dl.archiveJob(entry);
-    if (waits?.status === "password") return waits.error ? explain(waits.error) : tr("Kein gemerktes Passwort passt.");
+    if (waits?.status === "password") return passwordReason(waits.error, saved.length);
     return waits?.status === "problem" && waits.error ? explain(waits.error) : "";
   });
   const clean = $derived(!!result && !result.problems.length && !result.damaged.length && !result.doubt);
@@ -184,15 +184,13 @@
     event.preventDefault();
     if (busy || !item) return;
     const { id } = item;
-    // Was der Knopf beim Klick sagte: „Trotzdem entpacken“, oder 7-Zip fand keinen Fehler
-    const force = problems.length > 0 || clean;
     sending = true;
     try {
-      // Seit dem Öffnen kann ein Teil verschwunden sein
-      if (!clean && (await lookAtParts(id))) return;
-      if (item?.id !== id) return;
-      error = "";
-      await invoke("extract_archive", { id, password: password || null, remember, force });
+      const send = (force: boolean) => {
+        error = "";
+        return invoke("extract_archive", { id, password: password || null, remember, force });
+      };
+      if (!(await handOver({ problems, clean, look: () => lookAtParts(id), open: () => item?.id === id, send }))) return;
       // Ab hier zeigt die Zeile über der Liste, wie es weitergeht
       reset();
       dl.dismissArchive(id);

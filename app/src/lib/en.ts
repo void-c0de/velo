@@ -92,6 +92,7 @@ export const EN: Record<string, string> = {
   "Teile fehlen, laden noch oder sind beschädigt": "Parts are missing, still downloading or damaged",
   entpackt: "extracted",
   "Kein gemerktes Passwort passt.": "None of the saved passwords work.",
+  "Das Archiv ist mit einem Passwort geschützt.": "The archive is protected with a password.",
 
   // Über den Browser
   "Downloads über den Browser": "Downloads via browser",

@@ -367,7 +367,7 @@ pub fn format_of(archive: &Path, password: Option<&str>) -> Result<&'static str,
 fn list(binary: &Path, archive: &Path, format: &str, password: Option<&str>, watch: Watch) -> Result<(Finished, String), String> {
     let done = run(binary, archive, format, "l", &["-ba".into(), "-slt".into()], password, watch)?;
     // Nicht nur nach dem Wort suchen: 7-Zip nennt auch den Dateinamen. Ein „?“ kommt darin nie vor.
-    if done.stderr.lines().map(str::trim).any(|l| l.ends_with("Wrong password?") || l.starts_with("ERROR: Wrong password")) {
+    if done.stderr.lines().map(str::trim).any(|l| l.ends_with("Wrong password?") || l.trim_start_matches("ERROR: ").starts_with("Wrong password")) {
         return Err(PASSWORD.into());
     }
     let text = std::str::from_utf8(&done.stdout).map_err(|e| e.to_string())?.to_string();

@@ -130,7 +130,7 @@ fn safe(folder: &Path, mode: FileMode, before: &Before) -> Res<bool> {
     // 7-Zip meldete Erfolg, aber etwa ein Virenscanner kann gleich danach etwas weggenommen haben
     let complete = || before.content.iter().all(|(path, size)| stat(&folder.join(path)).is_some_and(|(n, _)| n == *size));
     let doubt = before.doubt.or(found.is_empty().then_some("nichts entpackt"));
-    if let Some(doubt) = doubt.or_else(|| (!complete()).then_some("Entpacktes ist nicht vollstaendig da")) {
+    if let Some(doubt) = doubt.or_else(|| (!complete()).then_some("vom Entpackten fehlt etwas")) {
         logbook::error("Entpacken", format!("Archivteile bleiben liegen: {doubt}"));
         return Ok(false);
     }

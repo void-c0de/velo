@@ -62,6 +62,30 @@ export const tested = (result: ArchiveTest): Findings => ({
   look: JSON.stringify([result.parts, result.look]),
 });
 
+/**
+ * „Entpacken“ im Fenster. `true`: Der Auftrag ist abgegeben, das Fenster kann zu.
+ * `look`: noch einmal nach den Teilen sehen, meldet Neues. `open`: Das Fenster zeigt noch dieses Archiv.
+ */
+export async function handOver(x: {
+  problems: PartProblem[];
+  clean: boolean;
+  look: () => Promise<boolean>;
+  open: () => boolean;
+  send: (force: boolean) => Promise<unknown>;
+}): Promise<boolean> {
+  // Was der Knopf beim Klick sagte: „Trotzdem entpacken“, oder 7-Zip fand keinen Fehler
+  const force = x.problems.length > 0 || x.clean;
+  // Seit dem Öffnen kann ein Teil verschwunden sein
+  if (!x.clean && (await x.look())) return false;
+  if (!x.open()) return false;
+  await x.send(force);
+  return true;
+}
+
+/** Warum das Fenster ein Passwort will. `saved`: so viele sind gemerkt. */
+export const passwordReason = (error: string | null, saved: number) =>
+  error ? explain(error) : tr(saved ? "Kein gemerktes Passwort passt." : "Das Archiv ist mit einem Passwort geschützt.");
+
 /** Ändert sich, sobald ein Teil dieses Archivs fertig wird, stehen bleibt oder dazukommt. */
 export function partStates(id: number, items: Pick<Item, "id" | "state" | "filename" | "path">[]): string {
   const own = items.find((i) => i.id === id);

@@ -1,9 +1,48 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { byUrgency, hasNew, jobText, lookedAt, NO_FINDINGS, partStates, problemText, reloadPlan, tested } from "./archive";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { byUrgency, handOver, hasNew, jobText, lookedAt, NO_FINDINGS, partStates, passwordReason, problemText, reloadPlan, tested } from "./archive";
 import { i18n } from "./i18n.svelte";
 import type { ArchiveJob, ArchiveTest, Item, PartProblem } from "./types";
 
 const part = (id: number | null, kind: PartProblem["kind"], detail: string | null = null): PartProblem => ({ id, name: `a.part${id}.rar`, kind, detail });
+
+describe("„Entpacken“ im Fenster", () => {
+  /** Klickt und liefert, ob das Fenster zugeht und was Velo bekam. */
+  async function click(problems: PartProblem[], clean: boolean, news = false, open = true) {
+    const look = vi.fn(async () => news);
+    const send = vi.fn(async (_force: boolean) => {});
+    const closed = await handOver({ problems, clean, look, open: () => open, send });
+    return { closed, looked: look.mock.calls.length, sent: send.mock.calls.map(([force]) => force) };
+  }
+
+  it("ohne Befund hält ein später fehlender Teil den Auftrag an", async () => {
+    expect(await click([], false)).toEqual({ closed: true, looked: 1, sent: [false] });
+  });
+
+  it("„Trotzdem entpacken“ und Geprüftes gehen trotz Problemen weiter", async () => {
+    expect(await click([part(1, "size")], false)).toEqual({ closed: true, looked: 1, sent: [true] });
+    expect(await click([], true)).toEqual({ closed: true, looked: 0, sent: [true] });
+  });
+
+  it("Neues zeigt das Fenster erst, geschickt wird nichts", async () => {
+    expect(await click([], false, true)).toEqual({ closed: false, looked: 1, sent: [] });
+    expect(await click([part(1, "size")], false, true)).toEqual({ closed: false, looked: 1, sent: [] });
+  });
+
+  it("ist inzwischen ein anderes Archiv dran, wird nichts geschickt", async () => {
+    expect(await click([], false, false, false)).toEqual({ closed: false, looked: 1, sent: [] });
+  });
+
+  it("lehnt Velo ab, kommt der Grund durch", async () => {
+    const send = async () => { throw "Der Zielordner existiert bereits: D:\\a"; };
+    await expect(handOver({ problems: [], clean: false, look: async () => false, open: () => true, send })).rejects.toMatch("Zielordner");
+  });
+
+  it("spricht nur von gemerkten Passwörtern, wenn es welche gibt", () => {
+    expect(passwordReason(null, 0)).toBe("Das Archiv ist mit einem Passwort geschützt.");
+    expect(passwordReason(null, 2)).toBe("Kein gemerktes Passwort passt.");
+    expect(passwordReason("Das Passwort ist falsch oder das Archiv ist beschädigt.", 0)).toBe("Das Passwort ist falsch oder das Archiv ist beschädigt.");
+  });
+});
 
 describe("Archivteile", () => {
   afterEach(() => void (i18n.lang = "de"));

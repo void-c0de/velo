@@ -79,7 +79,8 @@ describe("Archive über der Liste", () => {
     dl.items = [zip];
     dl.archiveJobs = [job(1, "password")];
     dl.offerArchive(zip);
-    expect(text(html(ArchiveDialog))).toContain("Kein gemerktes Passwort passt.");
+    // Gemerkt ist hier keines
+    expect(text(html(ArchiveDialog))).toContain("Das Archiv ist mit einem Passwort geschützt.");
     expect(buttons(html(ArchiveDialog))).toEqual(["Anzeigen", "Schließen", "Prüfen", "Entpacken"]);
     dl.archiveJobs = [job(1, "password", { error: "Das Passwort ist falsch oder das Archiv ist beschädigt." })];
     expect(text(html(ArchiveDialog))).toContain("Das Passwort ist falsch oder das Archiv ist beschädigt.");
