@@ -431,7 +431,7 @@ impl Manager {
                 self.save_end(&mut st, end)?;
             }
             if let Some(e) = busy.filter(|_| go) {
-                self.note_crowd(row.id, e);
+                self.note_crowd(row.id, url, e);
             }
             let mut r = self.inner.refresh.lock().unwrap();
             r.carried.remove(&row.id);

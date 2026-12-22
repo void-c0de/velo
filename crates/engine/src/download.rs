@@ -252,6 +252,7 @@ impl Engine {
         // Belegt Velo den Server selbst, meldet sich die Anfrage dort wie ein Download an: Dann
         // geben die anderen einen Platz ab.
         let mut guest: Option<Member> = None;
+        let begun = std::time::Instant::now();
         // Seit der ersten Ablehnung, bei der Velo selbst Plaetze belegte
         let mut crowd: Option<(String, u64)> = None;
         let mut fails = 0;
@@ -261,6 +262,9 @@ impl Engine {
             let refusal = match probe::read(&resp) {
                 Err(Error::Throttled(r)) => r,
                 r => {
+                    if r.is_ok() {
+                        self.host(resp.url()).lock().unwrap().answered_at = Some(std::time::Instant::now());
+                    }
                     if let Some(guest) = guest.filter(|_| r.is_ok()) {
                         guest.answered();
                         tokio::spawn(async move {
@@ -277,23 +281,37 @@ impl Engine {
             let name = resp.url().host_str().unwrap_or_default().to_string();
             drop(resp);
             // Machen sie schon fuer eine andere Anfrage Platz, reicht er vielleicht auch fuer diese
-            let room_soon = {
+            let ours = || {
                 let h = host.lock().unwrap();
-                if h.accepted() > 0 {
+                h.is_loading() || h.answered_at.is_some_and(|t| t >= begun)
+            };
+            if fails == 1 && !ours() {
+                // Vielleicht bekam eine andere Anfrage den Platz, und ihre Antwort kommt etwas spaeter
+                tokio::time::sleep(FIRST_ANSWER).await;
+            }
+            let is_ours = ours();
+            let (gives, freed, others) = {
+                let h = host.lock().unwrap();
+                if is_ours {
                     crowd.get_or_insert((name, h.left));
                 }
                 // Nennt der Server selbst eine Zeit, liegt es nicht an eben beendeten Verbindungen
-                h.can_give() || h.has_guests() || refusal.retry_after.is_none() && h.just_left()
+                let freed = refusal.retry_after.is_none() && h.just_freed();
+                (h.can_give() || h.has_guests(), freed, h.serving().max(1))
             };
             let long = fails >= TRANSIENT_THROTTLES && refusal.retry_after.is_some_and(|s| s > MAX_PAUSE.as_secs());
-            if fails > PROBE_RETRIES || long || !room_soon && guest.is_none() {
+            if fails > PROBE_RETRIES || long || !gives && !freed && guest.is_none() {
                 return Err(match crowd {
-                    Some((host, left)) => Error::Crowded(Crowd { refusal, host, left }),
+                    Some((host, left)) => Error::Crowded(Crowd { refusal, host, left, others }),
                     None => Error::Throttled(refusal),
                 });
             }
-            let guest = guest.get_or_insert_with(|| Member::guest(&host));
-            guest.refuse(fails >= TRANSIENT_THROTTLES, self.cfg.lock().unwrap().relearn);
+            if gives {
+                guest.get_or_insert_with(|| Member::guest(&host));
+            }
+            if let Some(guest) = &guest {
+                guest.refuse(fails >= TRANSIENT_THROTTLES, self.cfg.lock().unwrap().relearn);
+            }
             tokio::time::sleep(backoff(fails)).await;
         }
     }
@@ -337,6 +355,16 @@ impl Engine {
     /// So viele Downloads von diesem Server sind schon zu Ende, egal wie.
     pub fn left(&self, host: &str) -> u64 {
         self.hosts.lock().unwrap().get(host).map_or(0, |h| h.lock().unwrap().left)
+    }
+
+    /// So viele Downloads bedient dieser Server gerade.
+    pub fn serving(&self, host: &str) -> usize {
+        self.hosts.lock().unwrap().get(host).map_or(0, |h| h.lock().unwrap().serving())
+    }
+
+    /// Wartet dort ein Download noch auf seine erste Antwort?
+    pub fn is_connecting(&self, host: &str) -> bool {
+        self.hosts.lock().unwrap().get(host).is_some_and(|h| h.lock().unwrap().is_connecting())
     }
 
     pub fn learned_limit(&self, host: &str) -> Option<usize> {
