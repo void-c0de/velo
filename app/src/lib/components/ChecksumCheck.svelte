@@ -43,7 +43,7 @@
       <option value="md5">MD5</option>
       <option value="crc32">CRC32</option>
     </select>
-    <button type="submit" disabled={busy}>{tr(busy ? "Prüfe …" : "Prüfen")}</button>
+    <button class="mini" type="submit" disabled={busy}>{tr(busy ? "Prüfe …" : "Prüfen")}</button>
   </div>
   <div role="status">
     {#if error}<p class="bad">{error}</p>{/if}
@@ -59,7 +59,7 @@
   form { display: grid; gap: 8px; }
   label { font-size: 11.5px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-faint); }
   input, select { height: 32px; min-width: 0; padding: 0 10px; border: 1px solid var(--stroke-2); border-radius: 8px; background: var(--fill-2); color: var(--text); }
-  option { background: #1e1f2c; }
+  option { background: var(--dialog); }
   .line { display: flex; gap: 8px; }
   button { height: 32px; padding: 0 12px; border-radius: 8px; background: var(--fill-2); box-shadow: inset 0 0 0 1px var(--stroke); }
   button:hover { background: var(--fill-3); }

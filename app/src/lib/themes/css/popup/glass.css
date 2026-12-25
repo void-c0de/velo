@@ -1,0 +1,14 @@
+/* Dichtes Glas mit Schimmer oben und Lichtkante */
+@layer parts {
+  @scope ([data-popup="glass"]) to (:scope [data-popup]) {
+    :is(.menu, .card[role="dialog"], dialog, .toast) {
+      border-color: transparent;
+      background: linear-gradient(color-mix(in srgb, var(--glint) 8%, transparent), transparent 90px), var(--pop);
+      box-shadow: 0 18px 50px color-mix(in srgb, var(--shade) 38%, transparent), inset 0 1px 0 color-mix(in srgb, var(--glint) 22%, transparent), inset 0 0 0 1px var(--stroke-2);
+    }
+    :is(.menu button:hover, .menu.context button:focus) {
+      color: var(--text);
+      background: var(--fill-3);
+    }
+  }
+}

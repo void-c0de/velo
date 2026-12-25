@@ -1,0 +1,12 @@
+/* Ruhige volle Fläche */
+@layer parts {
+  @scope ([data-row="flat"]) to (:scope [data-row]) {
+    .row:hover {
+      background: var(--fill-1);
+    }
+    .row.selected {
+      background: var(--accent-soft);
+      box-shadow: none;
+    }
+  }
+}

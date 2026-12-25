@@ -29,7 +29,6 @@
   import { keyAction, rowToFold } from "$lib/keys";
   import { grabber } from "$lib/linkgrabber.svelte";
   import { gsap } from "$lib/motion";
-  import type { ThemeId } from "$lib/themes/looks";
   import { theme } from "$lib/themes/theme.svelte";
 
   let addInput = $state<HTMLInputElement>();
@@ -39,12 +38,9 @@
   /** Fehler der Oberfläche, die sonst niemand sieht. Das Protokoll fasst Wiederholungen zusammen. */
   const onFault = (what: unknown) => void report(what);
 
-  // Vorschau: Themes von außen umschalten
-  const onTheme = (e: Event) => theme.set(...(e as CustomEvent<[ThemeId, boolean]>).detail);
-  $effect(() => {
-    addEventListener("velo-theme", onTheme);
-    return () => removeEventListener("velo-theme", onTheme);
-  });
+  $effect(() => theme.apply());
+  // Vorschau in der Entwicklung: Themes von außen umschalten
+  if (import.meta.env.DEV) Object.assign(window, { velo: { theme, dl } });
 
   $effect(() => {
     extension.start().catch(onFault);
@@ -104,7 +100,7 @@
   };
 </script>
 
-<svelte:window onerror={(e: Event | string) => onFault(e instanceof ErrorEvent ? e.message : e)} onunhandledrejection={(e) => onFault(e.reason)} onpaste={onPaste} onkeydown={onKey} onkeydowncapture={(e) => import.meta.env.PROD && isReload(e) && e.preventDefault()} />
+<svelte:window onpagehide={() => theme.flush()} onerror={(e: Event | string) => onFault(e instanceof ErrorEvent ? e.message : e)} onunhandledrejection={(e) => onFault(e.reason)} onpaste={onPaste} onkeydown={onKey} onkeydowncapture={(e) => import.meta.env.PROD && isReload(e) && e.preventDefault()} />
 
 {#if theme.look}<ThemeStage look={theme.look} />{/if}
 <div class="shell">

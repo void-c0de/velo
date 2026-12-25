@@ -1,0 +1,17 @@
+/* Nur die Kontur */
+@layer parts {
+  @scope ([data-nav="outline"]) to (:scope [data-nav]) {
+    .pill {
+      background: none;
+      box-shadow: inset 0 0 0 1.5px var(--accent);
+    }
+    .pill::before {
+      display: none;
+    }
+
+    nav > button:hover:not(.active) {
+      background: none;
+      box-shadow: inset 0 0 0 1px var(--stroke-2);
+    }
+  }
+}

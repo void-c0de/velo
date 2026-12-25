@@ -1,0 +1,68 @@
+/* Schwebende Karten mit Abstand */
+@layer frame {
+  :root[data-layout="floating"] {
+    & .titlebar {
+      height: 46px;
+    }
+    & .content {
+      padding: 0 12px 12px;
+      gap: 12px;
+    }
+    & nav {
+      width: 200px;
+      padding-top: 12px;
+      border-radius: var(--panel-radius, 16px);
+    }
+    & main > header {
+      padding: 0 0 12px;
+    }
+    & .add {
+      min-width: 200px;
+      height: 42px;
+    }
+    & .add > :is(.go, .plan) {
+      height: 32px;
+    }
+    & :is(.search, .meter) {
+      height: 36px;
+    }
+    & .search {
+      width: 132px;
+    }
+    & .meter {
+      width: 112px;
+    }
+    & :is(main > header, .limit) > .icon-btn {
+      width: 36px;
+      height: 36px;
+      color: var(--text);
+    }
+    & .limit > .icon-btn.on {
+      color: var(--warn);
+    }
+    & .limit > .menu {
+      top: 42px;
+    }
+    & .actionbar {
+      padding: 0 4px 10px;
+    }
+    & main > :is(.jobs, .files, .hint) {
+      margin: 0 0 10px;
+    }
+    & .list {
+      padding: 6px;
+      border-radius: var(--panel-radius, 16px);
+    }
+    & aside:not(.hidden) {
+      width: 304px;
+      margin: 0;
+      border-radius: var(--panel-radius, 16px);
+    }
+    & aside.hidden {
+      margin-left: -12px;
+    }
+    & aside .body {
+      min-width: 294px;
+    }
+  }
+}

@@ -1,0 +1,9 @@
+/* Zarte volle Fläche in der Farbe der Dateiart */
+@layer parts {
+  @scope ([data-fileicon="flat"]) to (:scope [data-fileicon]) {
+    .fi {
+      background: color-mix(in srgb, var(--a) 20%, transparent);
+      box-shadow: none;
+    }
+  }
+}

@@ -1,5 +1,6 @@
 <script lang="ts">
   // Kleines Icon-Set (Linien, 24er Raster). Ein Ort für alle Glyphen.
+  // Strichstärke und Füllung tauscht der Baustein „icons“ (lib/themes/css/icons).
   let { name, size = 16 }: { name: string; size?: number } = $props();
 
   const P: Record<string, string> = {
@@ -35,9 +36,13 @@
     copy: "M9 9h10.5v10.5H9zM15 9V4.5H4.5V15H9",
     link: "M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1",
   };
+  /** Umschlossene Formen, die der Baustein „icons“ zweifarbig füllen darf */
+  const CLOSED = new Set("play folder trash alert bolt search clock done video audio archive program document image other gear shield shieldok copy".split(" "));
 </script>
 
 <svg
+  class="icon"
+  class:closed={CLOSED.has(name)}
   width={size}
   height={size}
   viewBox="0 0 24 24"

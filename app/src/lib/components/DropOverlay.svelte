@@ -20,7 +20,9 @@
       if (!overlay || !card) return;
       gsap.fromTo(overlay, { opacity: 0 }, { opacity: 1, duration: 0.2 });
       gsap.fromTo(card, { scale: 0.92, y: 10 }, { scale: 1, y: 0, duration: 0.45, ease: "back.out(2)" });
-      pulse = gsap.to(card, { boxShadow: "0 0 0 10px rgba(124,156,255,0.0), inset 0 0 0 2px rgba(124,156,255,0.9)", repeat: -1, yoyo: true, duration: 0.8 });
+      // „#rrggbb“ + Deckkraft, gsap kann mit color-mix() nicht rechnen
+      const accent = getComputedStyle(card).getPropertyValue("--accent").trim();
+      pulse = gsap.fromTo(card, { boxShadow: `0 0 0 0px ${accent}59, inset 0 0 0 2px ${accent}80` }, { boxShadow: `0 0 0 10px ${accent}00, inset 0 0 0 2px ${accent}e6`, repeat: -1, yoyo: true, duration: 0.8 });
     });
   }
 
@@ -118,8 +120,8 @@
     gap: 8px;
     font-size: 16px;
     font-weight: 600;
-    background: rgba(30, 32, 48, 0.92);
-    box-shadow: 0 0 0 0 rgba(124, 156, 255, 0.35), inset 0 0 0 2px rgba(124, 156, 255, 0.5);
+    background: var(--drop);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 35%, transparent), inset 0 0 0 2px color-mix(in srgb, var(--accent) 50%, transparent);
   }
   .card svg {
     width: 40px;

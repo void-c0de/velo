@@ -40,9 +40,9 @@
     <header>
       <span class="title">{tr("Über den Browser")} · {dl.browserJobs.length}</span>
       {#if paused > 1}
-        <button title={tr("Velo öffnet die Seiten wieder im Browser.")} onclick={() => call("retry_browser_job", null)}>{tr("Alle fortsetzen")}</button>
+        <button class="mini" title={tr("Velo öffnet die Seiten wieder im Browser.")} onclick={() => call("retry_browser_job", null)}>{tr("Alle fortsetzen")}</button>
       {/if}
-      <button onclick={() => call("cancel_browser_job", null)}>{tr("Alle abbrechen")}</button>
+      <button class="mini" onclick={() => call("cancel_browser_job", null)}>{tr("Alle abbrechen")}</button>
     </header>
     {#each shown as j (j.id)}
       <div class="job" class:needs={["captcha", "manual", "paused"].includes(j.status)} transition:slide={anim}>
@@ -51,9 +51,9 @@
         <span class="host">{j.host}</span>
         <span class="status" aria-live="polite">{status(j)}</span>
         {#if j.status === "manual"}
-          <button onclick={() => call("retry_browser_job", j.id)}>{tr("Erneut öffnen")}</button>
+          <button class="mini" onclick={() => call("retry_browser_job", j.id)}>{tr("Erneut öffnen")}</button>
         {:else if j.status === "paused"}
-          <button aria-label={tr("{name} fortsetzen", { name: j.name })} title={tr("Velo öffnet die Seite wieder im Browser.")} onclick={() => call("retry_browser_job", j.id)}>{tr("Fortsetzen")}</button>
+          <button class="mini" aria-label={tr("{name} fortsetzen", { name: j.name })} title={tr("Velo öffnet die Seite wieder im Browser.")} onclick={() => call("retry_browser_job", j.id)}>{tr("Fortsetzen")}</button>
         {/if}
         <button class="x" aria-label={tr("Abbrechen")} onclick={() => call("cancel_browser_job", j.id)}><Icon name="close" size={12} /></button>
       </div>

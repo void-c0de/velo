@@ -1,0 +1,15 @@
+/* Feste Zeichenbreite aus Windows */
+@layer frame {
+  @scope ([data-font="mono"]) to (:scope [data-font]) {
+    :scope {
+      font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+      font-size: 12.5px;
+    }
+    :is(.section, aside .label) {
+      font-weight: 600;
+      font-size: 12px;
+      letter-spacing: 0;
+      text-transform: none;
+    }
+  }
+}

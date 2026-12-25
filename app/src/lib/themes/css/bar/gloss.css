@@ -1,0 +1,28 @@
+/* Aero: dicker Balken mit Glanz, über den ein Lichtstreif wandert */
+@layer parts {
+  @scope ([data-bar="gloss"]) to (:scope [data-bar]) {
+    .bar {
+      height: 11px;
+      background: linear-gradient(var(--gloss-2), transparent 50%), var(--fill-3);
+      box-shadow: inset 0 0 0 1px var(--stroke-2);
+    }
+    .fill {
+      inset: 1px;
+      background: linear-gradient(var(--gloss-1), var(--gloss-2) 48%, transparent 50%, var(--gloss-3)), var(--flow);
+      opacity: 1;
+    }
+    .done .fill {
+      background: linear-gradient(var(--gloss-1), var(--gloss-2) 48%, transparent 50%, var(--gloss-3)), var(--ok);
+    }
+    :is(.paused, .queued) .fill {
+      background: linear-gradient(var(--gloss-1), var(--gloss-2) 48%, transparent 50%, var(--gloss-3)), var(--warn);
+    }
+    .failed .fill {
+      background: linear-gradient(var(--gloss-1), var(--gloss-2) 48%, transparent 50%, var(--gloss-3)), var(--bad);
+    }
+
+    .fill::after {
+      background-image: linear-gradient(90deg, transparent, color-mix(in srgb, var(--glint) 75%, transparent), transparent);
+    }
+  }
+}

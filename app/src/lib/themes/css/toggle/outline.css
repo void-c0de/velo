@@ -1,0 +1,40 @@
+/* Nur die Kontur */
+@layer parts {
+  @scope ([data-toggle="outline"]) to (:scope [data-toggle]) {
+    input[type="checkbox"] {
+      appearance: none;
+      display: inline-grid;
+      place-content: center;
+      width: 16px;
+      height: 16px;
+      background: transparent;
+      box-shadow: inset 0 0 0 1.5px var(--text-faint);
+    }
+    input[type="checkbox"]::before {
+      content: "";
+      width: 11px;
+      height: 11px;
+      background: var(--accent);
+      clip-path: polygon(14% 47%, 39% 72%, 86% 21%, 96% 31%, 40% 90%, 4% 56%);
+      scale: 0;
+      transition: scale 140ms var(--ease);
+    }
+    input[type="checkbox"]:checked {
+      background: transparent;
+      box-shadow: inset 0 0 0 1.5px var(--accent);
+    }
+    input[type="checkbox"]:checked::before {
+      scale: 1;
+    }
+    input[type="checkbox"]:disabled {
+      opacity: 0.45;
+    }
+    input[type="range"] {
+      background: var(--fill-3);
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      background: var(--panel);
+      box-shadow: inset 0 0 0 2px var(--accent);
+    }
+  }
+}

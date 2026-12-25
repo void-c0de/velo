@@ -1,0 +1,68 @@
+/* Runde Knöpfe wie bei KDE, Titel in der Mitte */
+@layer frame {
+  @scope ([data-controls="kde"]) to (:scope [data-controls]) {
+    .titlebar {
+      position: relative;
+      justify-content: flex-end;
+    }
+    .brand {
+      position: absolute;
+      inset: 0;
+      justify-content: center;
+      pointer-events: none;
+    }
+    .logo {
+      position: absolute;
+      left: 11px;
+      width: 17px;
+      height: 17px;
+    }
+    .controls {
+      align-items: center;
+      position: relative;
+      padding-right: 6px;
+    }
+    .controls button {
+      position: relative;
+      width: 27px;
+      color: var(--text);
+    }
+    .controls button::before {
+      content: "";
+      position: absolute;
+      width: 19px;
+      height: 19px;
+      border-radius: 50%;
+    }
+    .controls button:hover,
+    .controls button.close:hover {
+      background: none;
+      color: var(--base);
+    }
+    .controls button:hover::before,
+    .controls button.close::before {
+      background: var(--text);
+    }
+    .controls button.close {
+      color: var(--base);
+    }
+    .controls button.close:hover::before {
+      background: var(--bad);
+    }
+    .controls svg {
+      position: relative;
+      stroke-width: 1.15;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .controls button:nth-child(1) path {
+      d: path("M1.2 3.4L5 7l3.8-3.6");
+    }
+    .controls button:nth-child(2) path {
+      d: path("M1.2 6.6L5 3l3.8 3.6");
+    }
+    .controls button.close path {
+      d: path("M2 2l6 6M8 2l-6 6");
+    }
+  }
+}

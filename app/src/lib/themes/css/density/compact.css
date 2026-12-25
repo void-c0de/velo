@@ -1,0 +1,30 @@
+/* Eng: mehr Zeilen auf einen Blick. Abstand der Zeilen: metrics.ts */
+@layer frame {
+  @scope ([data-density="compact"]) to (:scope [data-density]) {
+    .row {
+      height: 52px;
+      gap: 11px;
+    }
+    .row .main {
+      gap: 3px;
+    }
+    .row .fi {
+      scale: 0.86;
+    }
+    nav > button:not(.net) {
+      height: 29px;
+    }
+    .section {
+      margin: 10px 12px 4px;
+    }
+    :is(.btn, .actionbar > button) {
+      height: 26px;
+    }
+    .menu button {
+      padding-block: 5px;
+    }
+    aside .body {
+      gap: 13px;
+    }
+  }
+}

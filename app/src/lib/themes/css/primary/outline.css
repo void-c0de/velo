@@ -1,0 +1,14 @@
+/* Nur die Kontur, beim Überfahren leicht gefüllt */
+@layer parts {
+  @scope ([data-primary="outline"]) to (:scope [data-primary]) {
+    .go, .btn.primary {
+      color: var(--accent);
+      background: transparent;
+      box-shadow: inset 0 0 0 1.5px var(--accent);
+    }
+    :is(.go, .btn.primary):hover:not(:disabled) {
+      background: var(--accent-soft);
+      filter: none;
+    }
+  }
+}

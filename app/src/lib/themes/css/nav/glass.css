@@ -1,0 +1,19 @@
+/* Glaskapsel, Symbole in der Akzentfarbe */
+@layer parts {
+  @scope ([data-nav="glass"]) to (:scope [data-nav]) {
+    .pill {
+      background: linear-gradient(color-mix(in srgb, var(--glint) 8%, transparent), transparent), var(--fill-3);
+      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glint) 18%, transparent);
+    }
+    .pill::before {
+      display: none;
+    }
+
+    nav > button {
+      color: var(--text);
+    }
+    nav > button:not(.net) > svg {
+      color: var(--accent);
+    }
+  }
+}

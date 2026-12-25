@@ -1,0 +1,29 @@
+/* Einzelne Blöcke wie auf alten Anzeigen */
+@layer parts {
+  @scope ([data-bar="blocks"]) to (:scope [data-bar]) {
+    .bar {
+      height: 10px;
+      background: var(--fill-2);
+      /* Am Rahmen, nicht an der Füllung: die wird gestaucht */
+      mask-image: repeating-linear-gradient(90deg, var(--base) 0 7px, transparent 7px 10px);
+    }
+    .fill {
+      background: var(--accent);
+      opacity: 1;
+    }
+    .done .fill {
+      background: var(--ok);
+    }
+    :is(.paused, .queued) .fill {
+      background: var(--text-faint);
+    }
+    .failed .fill {
+      background: var(--bad);
+    }
+
+    /* ohne wandernden Glanz */
+    .fill::after {
+      display: none;
+    }
+  }
+}

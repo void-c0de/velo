@@ -1,0 +1,22 @@
+/* Aero: kleiner Glanzknopf */
+@layer parts {
+  @scope ([data-tool="gloss"]) to (:scope [data-tool]) {
+    .icon-btn:not(.on) {
+      color: var(--text);
+    }
+    .icon-btn {
+      background: linear-gradient(var(--gloss-1), var(--gloss-2) 48%, transparent 50%, var(--gloss-3)), var(--raised);
+      box-shadow: inset 0 0 0 1px var(--stroke-2), inset 0 0 0 2px color-mix(in srgb, var(--glint) 22%, transparent);
+    }
+    .icon-btn:hover {
+      background: linear-gradient(var(--gloss-1), var(--gloss-2) 48%, transparent 50%, var(--gloss-3)), color-mix(in srgb, var(--raised) 58%, var(--accent));
+      box-shadow: inset 0 0 0 1px var(--accent), inset 0 0 0 2px color-mix(in srgb, var(--glint) 30%, transparent);
+    }
+
+    /* In Zeilen und Menüs erst beim Überfahren */
+    :is(.row, .menu, .copyable, .head, .state) .icon-btn:not(:hover) {
+      background: none;
+      box-shadow: none;
+    }
+  }
+}

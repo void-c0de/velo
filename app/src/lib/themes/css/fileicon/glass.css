@@ -1,0 +1,10 @@
+/* Farbige Kachel mit Lichtkante */
+@layer parts {
+  @scope ([data-fileicon="glass"]) to (:scope [data-fileicon]) {
+    .fi {
+      color: var(--on-hue);
+      background: linear-gradient(color-mix(in srgb, var(--a) 78%, var(--glint)), var(--a) 45%, var(--b));
+      box-shadow: inset 0 0.5px 0 color-mix(in srgb, var(--glint) 65%, transparent), 0 1px 3px color-mix(in srgb, var(--shade) 22%, transparent);
+    }
+  }
+}

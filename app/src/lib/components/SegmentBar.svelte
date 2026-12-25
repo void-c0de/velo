@@ -1,6 +1,7 @@
 <script lang="ts">
   // Segment-Visualizer: die ganze Datei als Band. Jede Verbindung ist eine Spur in eigener
   // Farbe; aktive Spuren tragen einen leuchtenden Kopf, der sich vorwärts schiebt.
+  import { theme } from "$lib/themes/theme.svelte";
   import type { SegView } from "$lib/types";
 
   let { segments, total, done }: { segments: SegView[]; total: number | null; done: boolean } = $props();
@@ -10,6 +11,7 @@
   const H = 34;
 
   $effect(() => {
+    void theme.rev; // andere Farben: neu zeichnen
     const ctx = canvas.getContext("2d")!;
     let raf = 0;
     // Anzeige-Stand pro Segment, gleitet zum echten Stand (60 fps trotz 5 Updates/s)
@@ -30,7 +32,8 @@
       if (key === lastKey && !moving) return;
       lastKey = key;
       moving = false;
-      const colors = getComputedStyle(canvas).getPropertyValue("--lanes").split(",").map((c) => c.trim());
+      const css = getComputedStyle(canvas);
+      const colors = css.getPropertyValue("--lanes").split(",").map((c) => c.trim());
       if (canvas.width !== cw || canvas.height !== ch) {
         canvas.width = cw;
         canvas.height = ch;
@@ -40,13 +43,14 @@
       ctx.save();
       roundRect(ctx, 0, 0, cw, ch, r);
       ctx.clip();
-      ctx.fillStyle = "rgba(255,255,255,0.05)";
+      ctx.fillStyle = css.getPropertyValue("--track");
       ctx.fillRect(0, 0, cw, ch);
 
       if (done || !total) {
+        const faded = (name: string) => `color-mix(in srgb, ${css.getPropertyValue(name)} 55%, transparent)`;
         const g = ctx.createLinearGradient(0, 0, cw, 0);
-        g.addColorStop(0, done ? "rgba(93,211,158,0.55)" : "rgba(255,255,255,0.08)");
-        g.addColorStop(1, done ? "rgba(79,195,201,0.55)" : "rgba(255,255,255,0.08)");
+        g.addColorStop(0, done ? faded("--ok") : css.getPropertyValue("--control-hover"));
+        g.addColorStop(1, done ? faded("--ok-2") : css.getPropertyValue("--control-hover"));
         ctx.fillStyle = g;
         ctx.fillRect(0, 0, cw, ch);
       } else {

@@ -22,7 +22,7 @@
   // Die Markierung gleitet zum aktiven Eintrag
   $effect(() => {
     void dl.counts; // Kategorien darüber kommen und gehen
-    void theme.look; // jedes Theme hat eigene Abstände
+    void theme.rev; // jedes Theme hat eigene Abstände
     const el = nav?.querySelector<HTMLElement>(`[data-f="${dl.filter}"]`);
     if (!el || !pill) return;
     gsap.to(pill, { y: el.offsetTop, height: el.offsetHeight, duration: 0.45, ease: "power3.out" });
@@ -145,18 +145,18 @@
     height: auto;
     padding: 9px 10px 9px 12px;
     color: var(--ok);
-    background: rgba(93, 211, 158, 0.08);
-    box-shadow: inset 0 0 0 1px rgba(93, 211, 158, 0.25);
+    background: color-mix(in srgb, var(--ok) 8%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 25%, transparent);
   }
   .net.bad {
     color: var(--bad);
-    background: rgba(255, 107, 129, 0.1);
-    box-shadow: inset 0 0 0 1px rgba(255, 107, 129, 0.35);
+    background: color-mix(in srgb, var(--bad) 10%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bad) 35%, transparent);
     animation: alarm 1.6s ease-in-out infinite;
   }
   @keyframes alarm {
     50% {
-      box-shadow: inset 0 0 0 1px rgba(255, 107, 129, 0.8), 0 0 18px rgba(255, 107, 129, 0.25);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bad) 80%, transparent), 0 0 18px color-mix(in srgb, var(--bad) 25%, transparent);
     }
   }
   .nt {

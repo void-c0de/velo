@@ -1,0 +1,50 @@
+/* Ein Blatt im Rahmen des Fensters */
+@layer frame {
+  :root[data-layout="framed"] {
+    & .titlebar {
+      height: 34px;
+    }
+    & .content {
+      margin: 0 8px 8px;
+      overflow: hidden;
+      border-radius: calc(var(--panel-radius, 10px) * 0.8);
+      box-shadow: inset 0 0 0 1px var(--stroke);
+    }
+    & nav {
+      width: 204px;
+      padding: 8px 6px 12px;
+      border-right: 1px solid var(--stroke);
+    }
+    & .pill {
+      left: 6px;
+      right: 6px;
+    }
+    & main > header {
+      padding: 8px 9px;
+      gap: 7px;
+      border-bottom: 1px solid var(--stroke);
+    }
+    & :is(.add, .search, .meter) {
+      height: 34px;
+    }
+    & .add > :is(.go, .plan) {
+      height: 26px;
+      margin-right: 4px;
+    }
+    & .actionbar {
+      padding: 8px 9px 6px;
+    }
+    & main > :is(.jobs, .files, .hint) {
+      margin: 8px 9px 4px;
+    }
+    & .list {
+      padding: 2px 6px 6px;
+    }
+    & aside:not(.hidden) {
+      margin: 0;
+      border-radius: 0;
+      background: none;
+      box-shadow: inset 1px 0 0 var(--stroke);
+    }
+  }
+}

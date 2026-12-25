@@ -1,0 +1,27 @@
+/* KDE: kräftiger Balken in einer Farbe */
+@layer parts {
+  @scope ([data-bar="breeze"]) to (:scope [data-bar]) {
+    .bar {
+      height: 6px;
+      background: var(--fill-3);
+    }
+    .fill {
+      background: var(--accent);
+      opacity: 1;
+    }
+    .done .fill {
+      background: var(--ok);
+    }
+    :is(.paused, .queued) .fill {
+      background: var(--text-faint);
+    }
+    .failed .fill {
+      background: var(--bad);
+    }
+
+    /* ohne wandernden Glanz */
+    .fill::after {
+      display: none;
+    }
+  }
+}

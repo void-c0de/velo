@@ -1,0 +1,27 @@
+/* Runde Linse mit Lichtkante */
+@layer parts {
+  @scope ([data-tool="glass"]) to (:scope [data-tool]) {
+    .icon-btn {
+      background: linear-gradient(color-mix(in srgb, var(--glint) 9%, transparent), transparent), var(--fill-1);
+      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glint) 20%, transparent), inset 0 0 0 1px var(--stroke);
+    }
+    .icon-btn:hover {
+      background: linear-gradient(color-mix(in srgb, var(--glint) 13%, transparent), transparent), var(--fill-3);
+    }
+
+    /* In Zeilen und Menüs erst beim Überfahren */
+    :is(.row, .menu, .copyable, .head, .state) .icon-btn:not(:hover) {
+      background: none;
+      box-shadow: none;
+    }
+  }
+
+  /* In der Kopfzeile zeichnet die Leinwand die Scheibe */
+  :root[data-stage="glass"][data-tool="glass"] :is(main > header, .limit) > .icon-btn {
+    background: none;
+    box-shadow: none;
+  }
+  :root[data-stage="glass"][data-tool="glass"] :is(main > header, .limit) > .icon-btn:hover {
+    background: var(--fill-2);
+  }
+}

@@ -1,0 +1,17 @@
+/* Aero: Mulde mit innerem Schatten, im Fokus ein heller Schein */
+@layer parts {
+  @scope ([data-field="gloss"]) to (:scope [data-field]) {
+    :is(.add, .search, .meter, select, input:not([type="checkbox"], [type="range"], [type="radio"], .add input, .search input)) {
+      border-color: transparent;
+      background-color: var(--sunken);
+      box-shadow: inset 0 0 0 1px var(--stroke-2), inset 0 2px 3px color-mix(in srgb, var(--shade) 14%, transparent);
+    }
+    :is(.add:focus-within, .search:focus-within, select:focus-visible, input:not([type="checkbox"], [type="range"], [type="radio"], .add input, .search input):focus) {
+      background-color: var(--sunken);
+      box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent);
+    }
+    input[aria-invalid="true"] {
+      box-shadow: inset 0 0 0 1px var(--bad);
+    }
+  }
+}

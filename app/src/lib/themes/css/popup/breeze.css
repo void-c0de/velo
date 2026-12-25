@@ -1,0 +1,15 @@
+/* KDE: klarer Rahmen, Auswahl blau umrandet */
+@layer parts {
+  @scope ([data-popup="breeze"]) to (:scope [data-popup]) {
+    :is(.menu, .card[role="dialog"], dialog, .toast) {
+      border-color: transparent;
+      background: var(--pop);
+      box-shadow: 0 6px 20px color-mix(in srgb, var(--shade) 34%, transparent), inset 0 0 0 1px var(--stroke-2);
+    }
+    :is(.menu button:hover, .menu.context button:focus) {
+      color: var(--text);
+      background: var(--accent-soft);
+      box-shadow: inset 0 0 0 1px var(--accent);
+    }
+  }
+}

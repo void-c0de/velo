@@ -1,0 +1,15 @@
+/* Deckend, ganz ohne Glas */
+@layer frame {
+  :root[data-glass="solid"] {
+    &[data-layout="classic"] .shell {
+      border-radius: var(--window-radius);
+      background: var(--base);
+    }
+    &[data-layout="floating"] :is(nav, .list, aside:not(.hidden)),
+    &[data-layout="framed"] .content,
+    &[data-layout="classic"] aside:not(.hidden) {
+      background: var(--panel);
+      box-shadow: inset 0 0 0 1px var(--stroke);
+    }
+  }
+}

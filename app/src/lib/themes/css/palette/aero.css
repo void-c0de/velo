@@ -1,0 +1,96 @@
+/* Himmel und Glanz wie bei Vista und 7 */
+@layer palette {
+  [data-palette="aero"][data-tone="dark"] {
+    --accent: #5cb8f5;
+    --accent-2: #5cb8f5;
+    --accent-soft: rgba(92, 184, 245, 0.18);
+    --accent-glow: transparent;
+    --knob: rgba(92, 184, 245, 0.45);
+    --on-accent: #03182a;
+    --flow: linear-gradient(90deg, #3fcd2c, #3fcd2c);
+    --ok: #5fd44c;
+    --ok-2: #5fd44c;
+    --warn: #f3c04a;
+    --bad: #ff8379;
+    --text: rgba(238, 247, 255, 0.96);
+    --text-dim: rgba(238, 247, 255, 0.74);
+    --text-faint: rgba(238, 247, 255, 0.56);
+    --big: linear-gradient(var(--text), var(--text));
+    --fill-1: rgba(170, 215, 250, 0.05);
+    --fill-2: rgba(170, 215, 250, 0.09);
+    --fill-3: rgba(170, 215, 250, 0.15);
+    --stroke: rgba(170, 215, 250, 0.1);
+    --stroke-2: rgba(170, 215, 250, 0.18);
+    --base: #142635;
+    --panel: #1c3245;
+    --raised: #2f526e;
+    --sunken: rgba(0, 0, 0, 0.34);
+    --pop: rgba(28, 50, 69, 0.975);
+    --pop-2: rgba(28, 50, 69, 0.985);
+    --dialog: #1c3245;
+    --option: #1c3245;
+    --drop: rgba(28, 50, 69, 0.94);
+    --scrim: rgba(0, 0, 0, 0.5);
+    --control: rgba(170, 215, 250, 0.08);
+    --control-hover: rgba(170, 215, 250, 0.1);
+    --well: rgba(170, 215, 250, 0.03);
+    --track: rgba(170, 215, 250, 0.06);
+    --shadow: 0 8px 32px rgba(0, 0, 0, 0.42);
+    --halo: rgba(0, 0, 0, 0.55);
+    --glint: #ffffff;
+    --shade: #000000;
+    --gloss-1: rgba(255, 255, 255, 0.34);
+    --gloss-2: rgba(255, 255, 255, 0.13);
+    --gloss-3: rgba(255, 255, 255, 0.08);
+    --on-hue: #ffffff;
+    --hue: 100%;
+    --lanes: #2ea0ee, #9a8af5, #17b29a, #f0ae1f, #f0709c, #4bc4f2, #7cd03a, #f08a3c;
+  }
+
+  [data-palette="aero"][data-tone="light"] {
+    --accent: #0b63b0;
+    --accent-2: #1a74bf;
+    --accent-soft: rgba(11, 99, 176, 0.24);
+    --accent-glow: transparent;
+    --knob: rgba(11, 99, 176, 0.45);
+    --on-accent: #ffffff;
+    --flow: linear-gradient(90deg, #3fcd2c, #3fcd2c);
+    --ok: #217a1d;
+    --ok-2: #217a1d;
+    --warn: #8a5600;
+    --bad: #b3261e;
+    --text: rgba(16, 34, 47, 0.95);
+    --text-dim: rgba(16, 34, 47, 0.8);
+    --text-faint: rgba(16, 34, 47, 0.7);
+    --big: linear-gradient(var(--text), var(--text));
+    --fill-1: rgba(40, 110, 180, 0.05);
+    --fill-2: rgba(40, 110, 180, 0.085);
+    --fill-3: rgba(40, 110, 180, 0.14);
+    --stroke: rgba(40, 110, 180, 0.12);
+    --stroke-2: rgba(40, 110, 180, 0.22);
+    --base: #cfe4f6;
+    --panel: #fbfdff;
+    --raised: #d9e6f2;
+    --sunken: #ffffff;
+    --pop: rgba(251, 253, 255, 0.98);
+    --pop-2: rgba(251, 253, 255, 0.985);
+    --dialog: #fbfdff;
+    --option: #fbfdff;
+    --drop: rgba(251, 253, 255, 0.95);
+    --scrim: rgba(28, 37, 43, 0.34);
+    --control: rgba(40, 110, 180, 0.08);
+    --control-hover: rgba(40, 110, 180, 0.1);
+    --well: rgba(255, 255, 255, 0.55);
+    --track: rgba(40, 110, 180, 0.09);
+    --shadow: 0 8px 28px rgba(16, 34, 47, 0.22);
+    --halo: rgba(255, 255, 255, 0.85);
+    --glint: #ffffff;
+    --shade: #10222f;
+    --gloss-1: rgba(255, 255, 255, 0.9);
+    --gloss-2: rgba(255, 255, 255, 0.45);
+    --gloss-3: rgba(255, 255, 255, 0.4);
+    --on-hue: #ffffff;
+    --hue: 60%;
+    --lanes: #2ea0ee, #7e6ae8, #17b29a, #f0ae1f, #e8548c, #4bc4f2, #6cc02a, #f07a24;
+  }
+}

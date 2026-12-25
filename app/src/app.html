@@ -1,10 +1,25 @@
 <!doctype html>
-<html lang="de">
+<html lang="de" data-palette="velo" data-tone="dark" data-scene="window" data-glass="none" data-layout="classic" data-controls="windows" data-corners="round" data-density="normal" data-primary="velo" data-button="velo" data-tool="velo" data-field="velo" data-toggle="velo" data-popup="velo" data-row="velo" data-bar="velo" data-fileicon="velo" data-nav="velo" data-graph="area" data-font="system" data-icons="line">
   <head>
     <meta charset="utf-8" />
     <link rel="icon" href="%sveltekit.assets%/favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Velo</title>
+    <style>
+      /* Reihenfolge der Ebenen, bevor die erste Komponente ihr CSS lädt */
+      @layer velo, palette, parts, frame;
+    </style>
+    <script>
+      // Zuletzt gewähltes Aussehen setzen, bevor etwas gemalt wird (siehe theme.svelte.ts)
+      try {
+        const { attrs, vars } = JSON.parse(localStorage.getItem("velo-look"));
+        const root = document.documentElement;
+        for (const k in attrs) if (k in root.dataset) root.dataset[k] = attrs[k];
+        for (const k in vars) if (k.startsWith("--")) root.style.setProperty(k, vars[k]);
+      } catch {
+        // nichts gemerkt: der gewohnte Look
+      }
+    </script>
     %sveltekit.head%
   </head>
   <body>

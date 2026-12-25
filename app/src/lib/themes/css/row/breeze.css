@@ -1,0 +1,13 @@
+/* KDE: Auswahl blau mit Rahmen */
+@layer parts {
+  @scope ([data-row="breeze"]) to (:scope [data-row]) {
+    .row:hover {
+      background: color-mix(in srgb, var(--accent) 12%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent);
+    }
+    .row.selected {
+      background: color-mix(in srgb, var(--accent) 28%, transparent);
+      box-shadow: inset 0 0 0 1px var(--accent);
+    }
+  }
+}

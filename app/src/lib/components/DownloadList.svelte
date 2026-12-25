@@ -7,11 +7,13 @@
   import { trn } from "$lib/i18n.svelte";
   import { queueOrder } from "$lib/order";
   import { dropRows, snapSlot, type Row } from "$lib/packs";
+  import { ROW_STEP } from "$lib/themes/metrics";
+  import { theme } from "$lib/themes/theme.svelte";
   import DownloadRow from "./DownloadRow.svelte";
   import EmptyState from "./EmptyState.svelte";
   import PackRow from "./PackRow.svelte";
 
-  const ROW = 72; // Zeile 68 px + 4 px Abstand
+  const ROW = $derived(ROW_STEP[theme.blocks.density]);
   const OVERSCAN = 6;
 
   let scroller: HTMLElement;

@@ -1,0 +1,16 @@
+/* Feine Linie unter jeder Zeile, Auswahl als Kontur */
+@layer parts {
+  @scope ([data-row="outline"]) to (:scope [data-row]) {
+    .row {
+      box-shadow: inset 0 -1px 0 var(--stroke);
+    }
+    .row:hover {
+      background: none;
+      box-shadow: inset 0 0 0 1px var(--stroke-2);
+    }
+    .row.selected {
+      background: none;
+      box-shadow: inset 0 0 0 1.5px var(--accent);
+    }
+  }
+}

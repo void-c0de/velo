@@ -7,7 +7,11 @@ import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 
 /** @type {import('@sveltejs/kit').Config} */
 const config = {
-  preprocess: vitePreprocess(),
+  preprocess: [
+    vitePreprocess(),
+    // Komponenten liegen in der untersten Ebene, damit jeder Baustein eines Themes sie überschreiben kann
+    { style: ({ content }) => ({ code: `@layer velo {${content}}` }) },
+  ],
   kit: {
     adapter: adapter({
       fallback: "index.html",

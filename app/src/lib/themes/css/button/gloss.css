@@ -1,0 +1,14 @@
+/* Aero: Glanz auf der oberen Hälfte, beim Überfahren leuchtet er auf */
+@layer parts {
+  @scope ([data-button="gloss"]) to (:scope [data-button]) {
+    :is(.btn:not(.primary), .actionbar > button, .mini) {
+      color: var(--text);
+      background: linear-gradient(var(--gloss-1), var(--gloss-2) 48%, transparent 50%, var(--gloss-3)), var(--raised);
+      box-shadow: inset 0 0 0 1px var(--stroke-2), inset 0 0 0 2px color-mix(in srgb, var(--glint) 22%, transparent);
+    }
+    :is(.btn:not(.primary), .actionbar > button, .mini):hover:not(:disabled) {
+      background: linear-gradient(var(--gloss-1), var(--gloss-2) 48%, transparent 50%, var(--gloss-3)), color-mix(in srgb, var(--raised) 58%, var(--accent));
+      box-shadow: inset 0 0 0 1px var(--accent), inset 0 0 0 2px color-mix(in srgb, var(--glint) 30%, transparent);
+    }
+  }
+}

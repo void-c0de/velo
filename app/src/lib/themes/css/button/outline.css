@@ -1,0 +1,14 @@
+/* Nur die Kontur */
+@layer parts {
+  @scope ([data-button="outline"]) to (:scope [data-button]) {
+    :is(.btn:not(.primary), .actionbar > button, .mini) {
+      background: transparent;
+      box-shadow: inset 0 0 0 1px var(--stroke-2);
+    }
+    :is(.btn:not(.primary), .actionbar > button, .mini):hover:not(:disabled) {
+      color: var(--accent);
+      background: transparent;
+      box-shadow: inset 0 0 0 1.5px var(--accent);
+    }
+  }
+}

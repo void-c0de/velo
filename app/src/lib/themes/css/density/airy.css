@@ -1,0 +1,27 @@
+/* Luftig: mehr Abstand. Abstand der Zeilen: metrics.ts */
+@layer frame {
+  @scope ([data-density="airy"]) to (:scope [data-density]) {
+    .row {
+      height: 80px;
+      gap: 16px;
+    }
+    .row .main {
+      gap: 7px;
+    }
+    nav > button:not(.net) {
+      height: 39px;
+    }
+    .section {
+      margin: 20px 12px 8px;
+    }
+    :is(.btn:not(.plan), .actionbar > button) {
+      height: 34px;
+    }
+    .menu button {
+      padding-block: 9px;
+    }
+    aside .body {
+      gap: 23px;
+    }
+  }
+}

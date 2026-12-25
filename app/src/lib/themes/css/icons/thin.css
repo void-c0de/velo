@@ -1,0 +1,8 @@
+/* Feine Linien */
+@layer frame {
+  @scope ([data-icons="thin"]) to (:scope [data-icons]) {
+    .icon {
+      stroke-width: 1.15;
+    }
+  }
+}

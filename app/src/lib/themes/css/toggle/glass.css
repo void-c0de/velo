@@ -1,0 +1,59 @@
+/* Schiebeschalter wie unter macOS, sonst runde Häkchen */
+@layer parts {
+  @scope ([data-toggle="glass"]) to (:scope [data-toggle]) {
+    input[type="checkbox"] {
+      appearance: none;
+      display: inline-grid;
+      place-content: center;
+      width: 16px;
+      height: 16px;
+      background: var(--fill-2);
+      box-shadow: inset 0 1px 2px color-mix(in srgb, var(--shade) 20%, transparent), inset 0 0 0 1px var(--stroke-2);
+    }
+    input[type="checkbox"]::before {
+      content: "";
+      width: 11px;
+      height: 11px;
+      background: var(--on-accent);
+      clip-path: polygon(14% 47%, 39% 72%, 86% 21%, 96% 31%, 40% 90%, 4% 56%);
+      scale: 0;
+      transition: scale 140ms var(--ease);
+    }
+    input[type="checkbox"]:checked {
+      background: var(--accent);
+      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glint) 35%, transparent);
+    }
+    input[type="checkbox"]:checked::before {
+      scale: 1;
+    }
+    input[type="checkbox"]:disabled {
+      opacity: 0.45;
+    }
+    input[type="range"] {
+      background: var(--fill-3);
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      background: linear-gradient(var(--glint), color-mix(in srgb, var(--glint) 88%, var(--shade)));
+      box-shadow: 0 1px 4px color-mix(in srgb, var(--shade) 40%, transparent);
+    }
+
+    /* In den Einstellungen ein Schiebeschalter */
+    .check input[type="checkbox"] {
+      place-content: center start;
+      width: 32px;
+      height: 19px;
+      padding: 0 2px;
+    }
+    .check input[type="checkbox"]::before {
+      width: 15px;
+      height: 15px;
+      background: var(--glint);
+      clip-path: circle(50%);
+      scale: 1;
+      transition: translate 200ms var(--ease);
+    }
+    .check input[type="checkbox"]:checked::before {
+      translate: 13px 0;
+    }
+  }
+}

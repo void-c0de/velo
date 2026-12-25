@@ -1,0 +1,12 @@
+/* KDE: leicht gewölbt, klarer Rand, beim Überfahren blau umrandet */
+@layer parts {
+  @scope ([data-button="breeze"]) to (:scope [data-button]) {
+    :is(.btn:not(.primary), .actionbar > button, .mini) {
+      background: linear-gradient(var(--raised), color-mix(in srgb, var(--raised) 90%, var(--shade)));
+      box-shadow: inset 0 0 0 1px var(--stroke-2), 0 1px 1px color-mix(in srgb, var(--shade) 22%, transparent);
+    }
+    :is(.btn:not(.primary), .actionbar > button, .mini):hover:not(:disabled) {
+      box-shadow: inset 0 0 0 1px var(--accent), 0 1px 1px color-mix(in srgb, var(--shade) 22%, transparent);
+    }
+  }
+}

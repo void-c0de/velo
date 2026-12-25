@@ -129,6 +129,16 @@ void main() {
   o = vec4(c / (1. + .3 * c), 1.);
 }`;
 
+/** Ruhiger Verlauf aus der Palette, damit Glas auch ohne Bild etwas zum Brechen hat */
+export const PLAIN = `${COMMON}
+uniform vec4 uBase, uAccent;
+void main() {
+  vec2 p = vec2(v.x * uRes.x / uRes.y, v.y);
+  float glow = exp(-dot(p - vec2(uRes.x / uRes.y * .86, 1.05), p - vec2(uRes.x / uRes.y * .86, 1.05)) * 1.6);
+  float low = exp(-dot(p - vec2(.1, -.1), p - vec2(.1, -.1)) * 2.2);
+  o = vec4(mix(uBase.rgb, uAccent.rgb, .16 * glow + .07 * low), 1.);
+}`;
+
 /** Regen auf der Scheibe: beschlagenes Glas, Tropfen wischen es frei und brechen das Bild dahinter */
 export const RAIN = `${COMMON}
 uniform sampler2D uDrops, uFog;
@@ -187,7 +197,7 @@ void main() {
  */
 export const GLASS = `${COMMON}
 const int MAX = 12;
-uniform int uN, uSpace;
+uniform int uN, uSpace, uOpen;
 uniform vec4 uRect[MAX]; uniform vec2 uInfo[MAX];
 uniform vec4 uTint[4], uOpt[4], uLit[4], uExtra[4];
 uniform vec4 uInset;
@@ -246,13 +256,17 @@ void main() {
   float alpha = smoothstep(aa, -aa, d);
   if (alpha <= 0.) { o = vec4(0.); return; }
   vec3 c = glass(q, uRect[0], d, n, 0);
+  // „offen“: Zwischen den Scheiben bleibt das Fensterglas von Windows sichtbar
+  float cover = uOpen == 1 ? 0. : 1.;
   for (int i = 1; i < uN; i++) {
     int k = int(uInfo[i].y); vec4 r = uRect[i]; float rad = uInfo[i].x;
     float ds = box(q - vec2(0., uLit[k].w * 10.), r, rad, n);
     float dp = box(q, r, rad, n);
     if (dp > 0.) c *= 1. - .34 * uLit[k].w * exp(-max(ds, 0.) / (6. + 20. * uLit[k].w));
+    cover = max(cover, smoothstep(aa, -aa, dp));
     if (dp < aa) c = mix(c, glass(q, r, dp, n, k), smoothstep(aa, -aa, dp));
   }
+  alpha *= cover;
   c += (hash(q + fract(uTime)) - .5) / 200.;
   o = vec4(clamp(c, 0., 1.) * alpha, alpha);
 }`;

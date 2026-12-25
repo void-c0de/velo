@@ -1,0 +1,94 @@
+/* Ampel links, die Zeichen erscheinen beim Überfahren */
+@layer frame {
+  @scope ([data-controls="mac"]) to (:scope [data-controls]) {
+    .titlebar {
+      flex-direction: row-reverse;
+      justify-content: flex-end;
+      gap: 14px;
+    }
+    .controls {
+      align-items: center;
+      height: 24px;
+      /* Reihenfolge wie bei macOS: schließen, minimieren, maximieren */
+      --close: #ff5f57;
+      --min: #febc2e;
+      --max: #28c840;
+    }
+    .controls button {
+      position: relative;
+      order: 2;
+      width: 21px;
+      height: 24px;
+      color: rgba(0, 0, 0, 0.62);
+      --dot: var(--min);
+    }
+    .controls button:nth-child(2) {
+      order: 3;
+      --dot: var(--max);
+    }
+    .controls button.close {
+      order: 1;
+      --dot: var(--close);
+    }
+    .controls button:is(:hover, .close:hover) {
+      background: none;
+      color: rgba(0, 0, 0, 0.7);
+    }
+    .controls button::before {
+      content: "";
+      position: absolute;
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 50% 18%, color-mix(in srgb, var(--dot) 55%, #fff), var(--dot) 62%);
+      box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.2);
+    }
+    .controls svg {
+      position: relative;
+      width: 7px;
+      height: 7px;
+      stroke-width: 1.7;
+      opacity: 0;
+    }
+    .controls:is(:hover, :focus-within) svg {
+      opacity: 1;
+    }
+  }
+
+  /* Schwebende Karten: Die Ampel sitzt oben in der Seitenleiste, die Titelzeile verschwindet darin */
+  :root[data-layout="floating"][data-controls="mac"] {
+    & .shell {
+      position: relative;
+    }
+    & .titlebar {
+      position: absolute;
+      inset: 0 0 auto;
+      height: 58px;
+      padding: 2px 0 0 21px;
+    }
+    & .logo {
+      display: none;
+    }
+    & .controls {
+      z-index: 3;
+    }
+    & .content {
+      position: relative;
+      padding: 9px;
+      gap: 10px;
+    }
+    & nav {
+      padding: 50px 10px 14px;
+    }
+    /* Freie Stellen lassen das Ziehen am Fenster durch */
+    & :is(.content, nav, main, main > header) {
+      pointer-events: none;
+    }
+    & :is(nav > button, main > *:not(header), main > header > *, aside:not(.hidden)) {
+      pointer-events: auto;
+    }
+    & aside.hidden {
+      margin-left: -10px;
+    }
+  }
+}

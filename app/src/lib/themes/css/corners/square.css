@@ -1,0 +1,31 @@
+/* Alles eckig */
+@layer frame {
+  @scope ([data-corners="square"]) to (:scope [data-corners]) {
+    :scope {
+      --radius: 0;
+      --radius-lg: 0;
+      --panel-radius: 0;
+    }
+    :is(.btn, .go, .icon-btn, .mini, .actionbar > button, .sort > .toggle, .menu button, nav > button, .pill, select, input:not([type="checkbox"], [type="range"], [type="radio"], .add input, .search input)) {
+      border-radius: 0;
+    }
+    .add, .search, .meter {
+      border-radius: 0;
+    }
+    :is(.menu, .card[role="dialog"], dialog, .toast, .jobs, .files, .hint:has(> .btn), .ifaces button, .seg button) {
+      border-radius: 0;
+    }
+    .row {
+      border-radius: 0;
+    }
+    .fi {
+      border-radius: 0;
+    }
+    input[type="checkbox"] {
+      border-radius: 0;
+    }
+    :is(.bar, .fill, .graph, input[type="range"]) {
+      border-radius: 0;
+    }
+  }
+}

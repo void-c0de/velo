@@ -49,7 +49,7 @@
     width: min(420px, calc(100vw - 32px));
     padding: 24px;
     color: var(--text);
-    background: #1e1f2c;
+    background: var(--dialog);
     border: 1px solid var(--stroke-2);
     border-radius: var(--radius-lg);
   }

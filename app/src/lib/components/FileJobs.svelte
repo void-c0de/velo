@@ -22,15 +22,15 @@
         <Icon name="folder" size={14} />
         <span class="name" title={name}>{name}</span>
         <span class="status num">{now ? dl.files.text(now.id) : tr("Wartet aufs Verschieben")}{waiting && now ? ` · ${tr("und {n} weitere", { n: waiting })}` : ""}</span>
-        <button onclick={() => dl.files.cancel(dl.files.moves.map((m) => m.id))}>{tr("Abbrechen")}</button>
+        <button class="mini" onclick={() => dl.files.cancel(dl.files.moves.map((m) => m.id))}>{tr("Abbrechen")}</button>
       </div>
     {/if}
     {#each full as f (f.drive)}
       <div class="line full" role="status">
         <Icon name="alert" size={14} />
         <span class="status">{trn(f.ids.length, "{drive} ist voll, {n} Download wartet", "{drive} ist voll, {n} Downloads warten", { drive: f.drive })}</span>
-        <button onclick={() => dl.files.askMove(f.ids)}>{tr("Verschieben nach …")}</button>
-        <button onclick={() => dl.showInFolder(f.ids[0])}>{tr("Ordner öffnen")}</button>
+        <button class="mini" onclick={() => dl.files.askMove(f.ids)}>{tr("Verschieben nach …")}</button>
+        <button class="mini" onclick={() => dl.showInFolder(f.ids[0])}>{tr("Ordner öffnen")}</button>
       </div>
     {/each}
   </section>

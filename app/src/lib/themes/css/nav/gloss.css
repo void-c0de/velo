@@ -1,0 +1,19 @@
+/* Aero: glänzendes Auswahlband */
+@layer parts {
+  @scope ([data-nav="gloss"]) to (:scope [data-nav]) {
+    .pill {
+      background: linear-gradient(var(--gloss-1), transparent), color-mix(in srgb, var(--accent) 26%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent), inset 0 0 0 2px color-mix(in srgb, var(--glint) 24%, transparent);
+    }
+    .pill::before {
+      display: none;
+    }
+
+    nav > button {
+      color: var(--text);
+    }
+    .section {
+      color: var(--accent);
+    }
+  }
+}

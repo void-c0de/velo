@@ -14,6 +14,7 @@
   import type { DlState, Kind } from "$lib/types";
   import FileIcon from "./FileIcon.svelte";
   import Icon from "./Icon.svelte";
+  import ProgressBar from "./ProgressBar.svelte";
 
   interface Props {
     /** Zeilennummer, bei Paketen negativ */
@@ -93,9 +94,7 @@
       {/if}
     </div>
     <div class="sub num" title={subTitle}>{sub}</div>
-    <div class="bar" aria-hidden="true">
-      <div class="fill" style:transform="scaleX({pct / 100})"></div>
-    </div>
+    <ProgressBar {pct} state={now} />
   </div>
   <div class="pct num">{now === "done" ? "" : `${num(pct, pct < 10 ? 1 : 0)} %`}</div>
   {@render fold?.()}
@@ -126,7 +125,7 @@
     background: var(--accent-soft);
   }
   .row.missing .name,
-  .row.missing .bar {
+  .row.missing :global(.bar) {
     opacity: 0.5;
   }
   .shine {
@@ -134,7 +133,7 @@
     inset: 0;
     pointer-events: none;
     opacity: 0;
-    background: linear-gradient(100deg, transparent 30%, rgba(93, 211, 158, 0.16) 50%, transparent 70%);
+    background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--ok) 16%, transparent) 50%, transparent 70%);
   }
   .main {
     flex: 1;
@@ -180,51 +179,6 @@
   }
   .failed .sub {
     color: var(--bad);
-  }
-  .bar {
-    position: relative;
-    height: 4px;
-    border-radius: 4px;
-    background: var(--fill-2);
-    overflow: hidden;
-  }
-  .fill {
-    position: absolute;
-    inset: 0;
-    transform-origin: left;
-    border-radius: 4px;
-    background: linear-gradient(90deg, var(--accent), var(--accent-2));
-    /* glättet die Sprünge zwischen den 30-Hz-Updates */
-    transition: transform 200ms linear;
-    will-change: transform;
-  }
-  .running .fill::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
-    background-size: 40% 100%;
-    background-repeat: no-repeat;
-    animation: sweep 1.6s var(--ease) infinite;
-  }
-  @keyframes sweep {
-    from {
-      background-position: -60% 0;
-    }
-    to {
-      background-position: 160% 0;
-    }
-  }
-  .done .fill {
-    background: linear-gradient(90deg, var(--ok), #4fc3c9);
-    opacity: 0.55;
-  }
-  .paused .fill,
-  .queued .fill {
-    background: var(--text-faint);
-  }
-  .failed .fill {
-    background: var(--bad);
   }
   .pct {
     width: 52px;

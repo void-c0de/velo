@@ -9,6 +9,21 @@ export const EN: Record<string, string> = {
   Schließen: "Close",
   "Start fehlgeschlagen: {error}": "Velo could not start: {error}",
 
+  // Themes
+  "Der gewohnte Look mit Fensterglas von Windows": "The familiar look on Windows window glass",
+  "Klares Glas, das den Hintergrund bricht": "Clear glass that bends what lies behind it",
+  "Klare Kanten und blaue Rahmen wie unter KDE": "Crisp edges and blue frames, like KDE",
+  "Nordlicht über einem See, heller bei vollem Tempo": "Northern lights over a lake, brighter at full speed",
+  "Glänzende Knöpfe und grüne Balken wie bei Windows 7": "Glossy buttons and green bars, like Windows 7",
+  "Schwarze Seide mit schillernden Kanten": "Black silk with iridescent edges",
+  "Tropfen auf der Scheibe, dahinter die Stadt": "Drops on the window, the city behind it",
+  Farben: "Colors",
+  Hintergrund: "Background",
+  Fenster: "Window",
+  "Knöpfe und Felder": "Buttons and fields",
+  Liste: "List",
+  "Schrift und Symbole": "Font and icons",
+
   // Aktionsleiste
   "Nur das, was gerade zu sehen ist.": "Only what is currently visible.",
   "Aktionen für die Auswahl": "Actions for the selection",

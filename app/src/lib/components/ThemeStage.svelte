@@ -1,9 +1,12 @@
 <script lang="ts">
   // Leinwand hinter der ganzen Oberfläche: misst die Scheiben aus und lässt den Glas-Zeichner laufen.
+  import { untrack } from "svelte";
   import { dl } from "$lib/downloads.svelte";
+  import { report } from "$lib/errors";
   import { reduced } from "$lib/motion";
-  import type { Look } from "$lib/themes/looks";
+  import type { Look } from "$lib/themes/glass";
   import { Stage, type Pane } from "$lib/themes/stage";
+  import { theme } from "$lib/themes/theme.svelte";
 
   let { look }: { look: Look } = $props();
   let canvas: HTMLCanvasElement;
@@ -21,7 +24,16 @@
   }
 
   $effect(() => {
-    const s = (stage = new Stage(canvas));
+    let s: Stage;
+    try {
+      s = stage = new Stage(canvas);
+    } catch (e) {
+      // Kein WebGL auf diesem PC: deckende Flächen statt Glas
+      void report(e);
+      theme.withoutStage();
+      return;
+    }
+    s.look = untrack(() => look);
     let raf = 0;
     let known = "";
     const loop = (now: number) => {
@@ -48,6 +60,8 @@
       cancelAnimationFrame(raf);
       removeEventListener("pointermove", move);
       s.free();
+      stage = undefined;
+      window.dispatchEvent(new CustomEvent("velo-stage", { detail: null }));
     };
   });
 

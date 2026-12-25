@@ -424,7 +424,7 @@
     box-shadow: inset 0 0 0 1px var(--accent);
   }
   .ifaces button.bad {
-    background: rgba(255, 107, 129, 0.1);
+    background: color-mix(in srgb, var(--bad) 10%, transparent);
     box-shadow: inset 0 0 0 1px var(--bad);
   }
   .dot {
@@ -520,7 +520,7 @@
     height: 16px;
     border-radius: 50%;
     background: linear-gradient(135deg, var(--accent), var(--accent-2));
-    box-shadow: 0 2px 8px rgba(124, 140, 255, 0.5);
+    box-shadow: 0 2px 8px var(--knob);
     transition: transform 150ms var(--ease);
   }
   input[type="range"]::-webkit-slider-thumb:hover {
@@ -542,12 +542,12 @@
     padding: 0 10px;
     border: 0;
     border-radius: 8px;
-    background: rgba(255, 255, 255, 0.07);
+    background: var(--control);
     color: var(--text);
     font: inherit;
   }
   .choice option {
-    background: #20232c;
+    background: var(--option);
   }
   .dir-label {
     display: block;

@@ -1,0 +1,17 @@
+/* Zarte Fläche und Schrift in der Akzentfarbe */
+@layer parts {
+  @scope ([data-nav="flat"]) to (:scope [data-nav]) {
+    .pill {
+      background: var(--accent-soft);
+      box-shadow: none;
+    }
+    .pill::before {
+      display: none;
+    }
+
+    nav > button.active {
+      color: var(--accent);
+      font-weight: 600;
+    }
+  }
+}

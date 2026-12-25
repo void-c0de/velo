@@ -1,6 +1,8 @@
 <script lang="ts">
   import "../app.css";
-  import "$lib/themes/themes.css";
+
+  // Alle Bausteine der Themes: Eine neue Datei in css/ ist sofort dabei
+  import.meta.glob("$lib/themes/css/**/*.css", { eager: true });
   let { children } = $props();
 </script>
 

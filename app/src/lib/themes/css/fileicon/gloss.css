@@ -1,0 +1,13 @@
+/* Aero: glänzende Kachel mit Rand */
+@layer parts {
+  @scope ([data-fileicon="gloss"]) to (:scope [data-fileicon]) {
+    .fi {
+      color: var(--on-hue);
+      background: linear-gradient(color-mix(in srgb, var(--glint) 66%, transparent), color-mix(in srgb, var(--glint) 16%, transparent) 49%, transparent 51%), linear-gradient(var(--a), var(--b));
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--glint) 45%, transparent), 0 0 0 1px color-mix(in srgb, var(--a) 60%, var(--shade)), 0 2px 4px color-mix(in srgb, var(--shade) 28%, transparent);
+    }
+    .fi svg {
+      filter: drop-shadow(0 1px 1px color-mix(in srgb, var(--shade) 45%, transparent));
+    }
+  }
+}

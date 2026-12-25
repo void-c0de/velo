@@ -31,7 +31,7 @@
     border-radius: 11px;
     display: grid;
     place-items: center;
-    color: var(--a);
+    color: color-mix(in srgb, var(--a) var(--hue), var(--shade));
     background:
       radial-gradient(120% 120% at 0% 0%, color-mix(in srgb, var(--a) 30%, transparent), transparent 60%),
       linear-gradient(135deg, color-mix(in srgb, var(--a) 16%, transparent), color-mix(in srgb, var(--b) 10%, transparent));

@@ -1,0 +1,12 @@
+/* Ruhige volle Fläche ohne Rand */
+@layer parts {
+  @scope ([data-button="flat"]) to (:scope [data-button]) {
+    :is(.btn:not(.primary), .actionbar > button, .mini) {
+      background: var(--fill-2);
+      box-shadow: none;
+    }
+    :is(.btn:not(.primary), .actionbar > button, .mini):hover:not(:disabled) {
+      background: var(--fill-3);
+    }
+  }
+}

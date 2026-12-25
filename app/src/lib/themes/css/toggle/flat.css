@@ -1,0 +1,40 @@
+/* Volle Fläche, ohne Rand */
+@layer parts {
+  @scope ([data-toggle="flat"]) to (:scope [data-toggle]) {
+    input[type="checkbox"] {
+      appearance: none;
+      display: inline-grid;
+      place-content: center;
+      width: 16px;
+      height: 16px;
+      background: var(--fill-3);
+      box-shadow: none;
+    }
+    input[type="checkbox"]::before {
+      content: "";
+      width: 11px;
+      height: 11px;
+      background: var(--on-accent);
+      clip-path: polygon(14% 47%, 39% 72%, 86% 21%, 96% 31%, 40% 90%, 4% 56%);
+      scale: 0;
+      transition: scale 140ms var(--ease);
+    }
+    input[type="checkbox"]:checked {
+      background: var(--accent);
+      box-shadow: none;
+    }
+    input[type="checkbox"]:checked::before {
+      scale: 1;
+    }
+    input[type="checkbox"]:disabled {
+      opacity: 0.45;
+    }
+    input[type="range"] {
+      background: var(--fill-3);
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      background: var(--accent);
+      box-shadow: none;
+    }
+  }
+}

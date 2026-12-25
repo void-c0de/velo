@@ -377,7 +377,7 @@
   .graph {
     border-radius: 8px;
     overflow: hidden;
-    background: rgba(255, 255, 255, 0.025);
+    background: var(--well);
     box-shadow: inset 0 0 0 1px var(--stroke);
   }
   .facts {

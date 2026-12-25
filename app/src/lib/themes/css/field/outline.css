@@ -1,0 +1,17 @@
+/* Nur die Kontur */
+@layer parts {
+  @scope ([data-field="outline"]) to (:scope [data-field]) {
+    :is(.add, .search, .meter, select, input:not([type="checkbox"], [type="range"], [type="radio"], .add input, .search input)) {
+      border-color: transparent;
+      background-color: transparent;
+      box-shadow: inset 0 0 0 1px var(--stroke-2);
+    }
+    :is(.add:focus-within, .search:focus-within, select:focus-visible, input:not([type="checkbox"], [type="range"], [type="radio"], .add input, .search input):focus) {
+      background-color: transparent;
+      box-shadow: inset 0 0 0 1.5px var(--accent);
+    }
+    input[aria-invalid="true"] {
+      box-shadow: inset 0 0 0 1px var(--bad);
+    }
+  }
+}

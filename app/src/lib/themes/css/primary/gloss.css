@@ -1,0 +1,10 @@
+/* Aero: gewölbter Knopf mit Glanz auf der oberen Hälfte */
+@layer parts {
+  @scope ([data-primary="gloss"]) to (:scope [data-primary]) {
+    .go, .btn.primary {
+      color: var(--on-accent);
+      background: linear-gradient(var(--gloss-1), var(--gloss-2) 48%, transparent 50%, var(--gloss-3)), var(--accent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 62%, var(--shade)), inset 0 0 0 2px color-mix(in srgb, var(--glint) 30%, transparent), 0 1px 2px color-mix(in srgb, var(--shade) 22%, transparent);
+    }
+  }
+}

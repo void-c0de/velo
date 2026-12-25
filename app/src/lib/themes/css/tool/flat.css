@@ -1,0 +1,17 @@
+/* Volle Fläche ohne Rand */
+@layer parts {
+  @scope ([data-tool="flat"]) to (:scope [data-tool]) {
+    .icon-btn {
+      background: var(--fill-2);
+    }
+    .icon-btn:hover {
+      background: var(--fill-3);
+    }
+
+    /* In Zeilen und Menüs erst beim Überfahren */
+    :is(.row, .menu, .copyable, .head, .state) .icon-btn:not(:hover) {
+      background: none;
+      box-shadow: none;
+    }
+  }
+}

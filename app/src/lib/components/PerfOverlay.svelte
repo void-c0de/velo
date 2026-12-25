@@ -72,7 +72,7 @@
     font-size: 11.5px;
     line-height: 1.6;
     color: var(--text-dim);
-    background: rgba(10, 12, 20, 0.88);
+    background: var(--pop);
     box-shadow: inset 0 0 0 1px var(--stroke-2);
     pointer-events: none;
   }

@@ -21,8 +21,8 @@
   <section class="jobs" aria-label={tr("Archive")} transition:slide={anim}>
     <header>
       <span class="title">{tr("Archive")} · {dl.archiveJobs.length}</span>
-      {#if offers > 1}<button onclick={() => dl.startArchives(null)}>{tr("Alle entpacken")}</button>{/if}
-      {#if idle > 1}<button onclick={() => dl.dismissArchives(null)}>{tr("Alle ausblenden")}</button>{/if}
+      {#if offers > 1}<button class="mini" onclick={() => dl.startArchives(null)}>{tr("Alle entpacken")}</button>{/if}
+      {#if idle > 1}<button class="mini" onclick={() => dl.dismissArchives(null)}>{tr("Alle ausblenden")}</button>{/if}
     </header>
     <div class="list">
       {#each shown as j (j.key)}
@@ -35,18 +35,18 @@
           {#if j.status === "running"}
             <span class="num">{j.percent} %</span>
             <div class="bar" role="progressbar" aria-label={status} aria-valuemin="0" aria-valuemax="100" aria-valuenow={j.percent}>
-              <span style:transform="scaleX({j.percent / 100})"></span>
+              <span class="fill" style:transform="scaleX({j.percent / 100})"></span>
             </div>
-            <button disabled={stopping} onclick={() => dl.dismissArchives([j.key])}>{tr("Abbrechen")}</button>
+            <button class="mini" disabled={stopping} onclick={() => dl.dismissArchives([j.key])}>{tr("Abbrechen")}</button>
           {:else if j.status === "offered"}
-            <button onclick={() => dl.startArchives([j.key])}>{tr("Entpacken")}</button>
+            <button class="mini" onclick={() => dl.startArchives([j.key])}>{tr("Entpacken")}</button>
           {:else if j.status === "password"}
-            <button onclick={() => dl.openArchiveJob(j)}>{tr("Eingeben")}</button>
+            <button class="mini" onclick={() => dl.openArchiveJob(j)}>{tr("Eingeben")}</button>
           {:else if j.status === "problem"}
-            <button onclick={() => dl.openArchiveJob(j)}>{tr("Ansehen")}</button>
-            {#if j.error}<button onclick={() => dl.startArchives([j.key])}>{tr("Erneut")}</button>{/if}
+            <button class="mini" onclick={() => dl.openArchiveJob(j)}>{tr("Ansehen")}</button>
+            {#if j.error}<button class="mini" onclick={() => dl.startArchives([j.key])}>{tr("Erneut")}</button>{/if}
           {:else if j.status === "done"}
-            <button onclick={() => dl.openFolder(j.folder)}>{tr("Ordner öffnen")}</button>
+            <button class="mini" onclick={() => dl.openFolder(j.folder)}>{tr("Ordner öffnen")}</button>
           {/if}
           {#if j.status !== "running" && j.status !== "cleaning"}
             {@const label = j.status === "waiting" ? tr("{name} nicht entpacken", { name: j.name }) : tr("{name} ausblenden", { name: j.name })}
@@ -170,7 +170,7 @@
   .bar span {
     display: block;
     height: 100%;
-    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    background: var(--flow);
     transform-origin: left;
     transition: transform 200ms var(--ease);
   }

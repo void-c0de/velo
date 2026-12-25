@@ -1,0 +1,14 @@
+/* Deckende Fläche ohne Rand, Auswahl voll in der Akzentfarbe */
+@layer parts {
+  @scope ([data-popup="flat"]) to (:scope [data-popup]) {
+    :is(.menu, .card[role="dialog"], dialog, .toast) {
+      border-color: transparent;
+      background: var(--dialog);
+      box-shadow: 0 10px 34px color-mix(in srgb, var(--shade) 44%, transparent);
+    }
+    :is(.menu button:hover, .menu.context button:focus) {
+      color: var(--on-accent);
+      background: var(--accent);
+    }
+  }
+}

@@ -2,8 +2,8 @@
 // zeigt je nach Theme eine bewegte Szene. Zeichnet nur, wenn sich etwas geändert hat.
 
 import { Drops } from "./drops";
-import type { Glass, Look } from "./looks";
-import { AURORA, BLUR, DROP_FRAG, DROP_VERT, GLASS, PRISMA, RAIN, VERT } from "./shaders";
+import type { Glass, Look } from "./glass";
+import { AURORA, BLUR, DROP_FRAG, DROP_VERT, GLASS, PLAIN, PRISMA, RAIN, VERT } from "./shaders";
 
 export interface Pane {
   x: number;
@@ -95,7 +95,7 @@ export class Stage {
 
   /** Bewegt sich die Szene von selbst? */
   get alive() {
-    return !!this.#look && this.#look.scene !== "wall";
+    return !!this.#look && this.#look.scene !== "wall" && this.#look.scene !== "plain";
   }
 
   touch() {
@@ -143,9 +143,10 @@ export class Stage {
       const k = look.scene === "rain" ? this.dpr : 0.6 * this.dpr;
       const scene = this.#target("scene", Math.round(this.w * k), Math.round(this.h * k));
       if (look.scene === "rain") this.#rain(dt);
-      this.#use(look.scene, { aurora: AURORA, prisma: PRISMA, rain: RAIN }[look.scene], scene, {
+      this.#use(look.scene, { aurora: AURORA, prisma: PRISMA, rain: RAIN, plain: PLAIN }[look.scene], scene, {
         ...this.#shared(),
         ...this.#textures(set),
+        ...(look.scene === "plain" ? { uBase: [...look.base, 1], uAccent: [...look.accent, 1] } : {}),
         ...(look.scene === "rain" ? { uDrops: this.#bind(3, this.#targets.get("drops")!.tex), uFog: this.#bind(4, this.#targets.get("fog")!.tex) } : {}),
       }, ["uW0", "uB1", "uB2", "uDrops", "uFog"]);
       this.#blur(scene.tex, "s", Math.round(this.w / 4), Math.round(this.h / 4));
@@ -160,13 +161,14 @@ export class Stage {
       ...this.#textures(set),
       uN: panes.length,
       uSpace: look.scene === "wall" ? 0 : 1,
+      uOpen: look.open ? 1 : 0,
       "uRect[0]": panes.flatMap((p) => [p.x, p.y, p.w, p.h]),
       "uInfo[0]": panes.flatMap((p) => [p.r, p.kind]),
       "uTint[0]": pick((g) => g.tint),
       "uOpt[0]": pick((g) => [g.blur, g.sat, g.bevel, g.bend]),
       "uLit[0]": pick((g) => [g.fringe ?? 0, g.rim, g.gloss ?? 0, g.shadow ?? 0]),
       "uExtra[0]": pick((g) => [g.hue ?? 0, g.depth ?? 0, g.glossHeight ?? 40, 0]),
-    }, ["uW0", "uB1", "uB2", "uN", "uSpace"]);
+    }, ["uW0", "uB1", "uB2", "uN", "uSpace", "uOpen"]);
     return this.alive || moving;
   }
 

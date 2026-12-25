@@ -353,7 +353,7 @@
     background: var(--fill-2);
   }
   option {
-    background: #1e1f2c;
+    background: var(--dialog);
   }
   .existing {
     margin-left: auto;
@@ -558,14 +558,14 @@
     background: var(--fill-2);
   }
   .tag.video {
-    color: #ff8fb0;
+    color: color-mix(in srgb, #ff8fb0 var(--hue), var(--shade));
   }
   .tag.hoster {
     color: var(--warn);
   }
   .tag.torrent,
   .tag.magnet {
-    color: #6fe3c1;
+    color: color-mix(in srgb, #6fe3c1 var(--hue), var(--shade));
   }
   .size {
     text-align: right;
@@ -595,7 +595,7 @@
   }
   .dot.online {
     background: var(--ok);
-    box-shadow: 0 0 10px rgba(93, 211, 158, 0.6);
+    box-shadow: 0 0 10px color-mix(in srgb, var(--ok) 60%, transparent);
   }
   .dot.browser {
     background: var(--accent);

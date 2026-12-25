@@ -1,0 +1,96 @@
+/* Bernstein auf Nachtblau */
+@layer palette {
+  [data-palette="terminal"][data-tone="dark"] {
+    --accent: #ffb454;
+    --accent-2: #ffb454;
+    --accent-soft: rgba(255, 180, 84, 0.18);
+    --accent-glow: transparent;
+    --knob: rgba(255, 180, 84, 0.45);
+    --on-accent: #1f1200;
+    --flow: linear-gradient(90deg, var(--accent), var(--accent-2));
+    --ok: #95e6cb;
+    --ok-2: #95e6cb;
+    --warn: #ffd580;
+    --bad: #f07178;
+    --text: rgba(214, 218, 228, 0.96);
+    --text-dim: rgba(214, 218, 228, 0.76);
+    --text-faint: rgba(214, 218, 228, 0.58);
+    --big: linear-gradient(var(--text), var(--text));
+    --fill-1: rgba(190, 205, 235, 0.05);
+    --fill-2: rgba(190, 205, 235, 0.09);
+    --fill-3: rgba(190, 205, 235, 0.15);
+    --stroke: rgba(190, 205, 235, 0.16);
+    --stroke-2: rgba(190, 205, 235, 0.28);
+    --base: #0b0e14;
+    --panel: #11151d;
+    --raised: #1c222d;
+    --sunken: #070a0f;
+    --pop: rgba(17, 21, 29, 0.975);
+    --pop-2: rgba(17, 21, 29, 0.985);
+    --dialog: #11151d;
+    --option: #11151d;
+    --drop: rgba(17, 21, 29, 0.94);
+    --scrim: rgba(0, 0, 0, 0.5);
+    --control: rgba(190, 205, 235, 0.08);
+    --control-hover: rgba(190, 205, 235, 0.1);
+    --well: rgba(190, 205, 235, 0.03);
+    --track: rgba(190, 205, 235, 0.06);
+    --shadow: 0 8px 32px rgba(0, 0, 0, 0.42);
+    --halo: rgba(0, 0, 0, 0.55);
+    --glint: #ffffff;
+    --shade: #000000;
+    --gloss-1: rgba(255, 255, 255, 0.34);
+    --gloss-2: rgba(255, 255, 255, 0.13);
+    --gloss-3: rgba(255, 255, 255, 0.08);
+    --on-hue: #ffffff;
+    --hue: 100%;
+    --lanes: #ffb454, #59c2ff, #d2a6ff, #95e6cb, #f07178, #e6b673, #39bae6, #ffd580;
+  }
+
+  [data-palette="terminal"][data-tone="light"] {
+    --accent: #8f4f00;
+    --accent-2: #8f4f00;
+    --accent-soft: rgba(143, 79, 0, 0.14);
+    --accent-glow: transparent;
+    --knob: rgba(143, 79, 0, 0.45);
+    --on-accent: #ffffff;
+    --flow: linear-gradient(90deg, var(--accent), var(--accent-2));
+    --ok: #1f7050;
+    --ok-2: #1f7050;
+    --warn: #8f5600;
+    --bad: #c4281f;
+    --text: rgba(28, 34, 46, 0.95);
+    --text-dim: rgba(28, 34, 46, 0.82);
+    --text-faint: rgba(28, 34, 46, 0.68);
+    --big: linear-gradient(var(--text), var(--text));
+    --fill-1: rgba(28, 34, 46, 0.05);
+    --fill-2: rgba(28, 34, 46, 0.085);
+    --fill-3: rgba(28, 34, 46, 0.14);
+    --stroke: rgba(28, 34, 46, 0.12);
+    --stroke-2: rgba(28, 34, 46, 0.22);
+    --base: #f7f8fa;
+    --panel: #ffffff;
+    --raised: #eceff3;
+    --sunken: #ffffff;
+    --pop: rgba(255, 255, 255, 0.98);
+    --pop-2: rgba(255, 255, 255, 0.985);
+    --dialog: #ffffff;
+    --option: #ffffff;
+    --drop: rgba(255, 255, 255, 0.95);
+    --scrim: rgba(34, 37, 43, 0.34);
+    --control: rgba(28, 34, 46, 0.08);
+    --control-hover: rgba(28, 34, 46, 0.1);
+    --well: rgba(255, 255, 255, 0.55);
+    --track: rgba(28, 34, 46, 0.09);
+    --shadow: 0 8px 28px rgba(28, 34, 46, 0.22);
+    --halo: rgba(255, 255, 255, 0.85);
+    --glint: #ffffff;
+    --shade: #1c222e;
+    --gloss-1: rgba(255, 255, 255, 0.9);
+    --gloss-2: rgba(255, 255, 255, 0.45);
+    --gloss-3: rgba(255, 255, 255, 0.4);
+    --on-hue: #ffffff;
+    --hue: 60%;
+    --lanes: #0a6fe0, #6a4fe0, #0a9384, #b87a00, #d43a70, #1a8fcc, #4f9a26, #d05f1f;
+  }
+}

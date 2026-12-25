@@ -213,7 +213,7 @@
     width: 14px;
     height: 14px;
     border-radius: 50%;
-    border: 2px solid rgba(0, 0, 0, 0.25);
+    border: 2px solid color-mix(in srgb, currentColor 25%, transparent);
     border-top-color: var(--on-accent);
     animation: spin 700ms linear infinite;
   }
@@ -280,7 +280,7 @@
     transform: translateY(-50%);
     font-weight: 600;
     font-size: 12.5px;
-    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+    text-shadow: 0 1px 6px var(--halo);
   }
   .limit {
     position: relative;

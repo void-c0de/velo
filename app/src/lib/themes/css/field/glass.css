@@ -1,0 +1,25 @@
+/* Eingelassene Glasmulde mit Lichtkante */
+@layer parts {
+  @scope ([data-field="glass"]) to (:scope [data-field]) {
+    :is(.add, .search, .meter, select, input:not([type="checkbox"], [type="range"], [type="radio"], .add input, .search input)) {
+      border-color: transparent;
+      background-color: var(--fill-2);
+      box-shadow: inset 0 1px 2px color-mix(in srgb, var(--shade) 16%, transparent), inset 0 0 0 1px var(--stroke);
+    }
+    :is(.add:focus-within, .search:focus-within, select:focus-visible, input:not([type="checkbox"], [type="range"], [type="radio"], .add input, .search input):focus) {
+      background-color: var(--fill-3);
+      box-shadow: inset 0 0 0 1.5px var(--accent);
+    }
+    input[aria-invalid="true"] {
+      box-shadow: inset 0 0 0 1px var(--bad);
+    }
+  }
+
+  /* In der Kopfzeile zeichnet die Leinwand die Scheibe */
+  :root[data-stage="glass"][data-field="glass"] main > header > :is(.add, .search, .meter) {
+    background: none;
+  }
+  :root[data-stage="glass"][data-field="glass"] main > header > :is(.add, .search, .meter):not(:focus-within) {
+    box-shadow: none;
+  }
+}

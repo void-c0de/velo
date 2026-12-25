@@ -28,7 +28,7 @@
     <div class="toast {t.kind}" use:slide out:out>
       <Icon name={t.kind === "error" ? "alert" : t.kind === "success" ? "check" : "bolt"} />
       <span>{t.text}</span>
-      {#if t.action}<button onclick={t.action.run}>{t.action.label}</button>{/if}
+      {#if t.action}<button class="mini" onclick={t.action.run}>{t.action.label}</button>{/if}
     </div>
   {/each}
 </div>

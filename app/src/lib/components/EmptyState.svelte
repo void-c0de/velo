@@ -24,8 +24,8 @@
     <svg class="arrow" viewBox="0 0 48 48" aria-hidden="true">
       <defs>
         <linearGradient id="eg" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stop-color="#7c9cff" />
-          <stop offset="1" stop-color="#b38cff" />
+          <stop offset="0" stop-color="var(--accent)" />
+          <stop offset="1" stop-color="var(--accent-2)" />
         </linearGradient>
       </defs>
       <path d="M24 8v24M14 23l10 10 10-10M12 40h24" fill="none" stroke="url(#eg)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
@@ -75,12 +75,12 @@
     position: absolute;
     inset: 0;
     border-radius: 50%;
-    border: 1.5px solid rgba(140, 150, 255, 0.45);
+    border: 1.5px solid color-mix(in srgb, var(--accent) 45%, transparent);
   }
   .arrow {
     width: 46px;
     height: 46px;
-    filter: drop-shadow(0 6px 18px rgba(124, 140, 255, 0.45));
+    filter: drop-shadow(0 6px 18px var(--accent-glow));
   }
   h2 {
     margin: 0;

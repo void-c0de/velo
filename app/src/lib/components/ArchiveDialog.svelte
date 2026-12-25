@@ -225,9 +225,9 @@
         <label for="archive-password">{tr(waits?.status === "password" ? "Passwort" : "Passwort (optional)")}</label>
         <div class="field">
           <input id="archive-password" type={show ? "text" : "password"} maxlength="4096" bind:value={password} disabled={busy} autocomplete="off" spellcheck="false" />
-          <button type="button" class="side" disabled={busy || !password} aria-pressed={show} onclick={() => (show = !show)}>{tr(show ? "Verbergen" : "Anzeigen")}</button>
+          <button type="button" class="side mini" disabled={busy || !password} aria-pressed={show} onclick={() => (show = !show)}>{tr(show ? "Verbergen" : "Anzeigen")}</button>
           {#if saved.length}
-            <button type="button" class="side" disabled={busy} aria-expanded={listOpen} aria-controls="saved-passwords" onclick={() => (listOpen = !listOpen)}>
+            <button type="button" class="side mini" disabled={busy} aria-expanded={listOpen} aria-controls="saved-passwords" onclick={() => (listOpen = !listOpen)}>
               {tr("Gemerkte")} <span class="chev" class:open={listOpen}>›</span>
             </button>
           {/if}
@@ -293,7 +293,7 @@
           <div class="run">
             <span class="num">{label} {percent} %</span>
             <div class="bar" role="progressbar" aria-label={label} aria-valuemin="0" aria-valuemax="100" aria-valuenow={percent}>
-              <span style:transform="scaleX({percent / 100})"></span>
+              <span class="fill" style:transform="scaleX({percent / 100})"></span>
             </div>
           </div>
         {/if}
@@ -316,7 +316,7 @@
     width: min(440px, calc(100vw - 32px));
     padding: 24px;
     color: var(--text);
-    background: #1e1f2c;
+    background: var(--dialog);
     border: 1px solid var(--stroke-2);
     border-radius: var(--radius-lg);
   }
@@ -390,7 +390,7 @@
   .bar span {
     display: block;
     height: 100%;
-    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    background: var(--flow);
     transform-origin: left;
     transition: transform 200ms var(--ease);
   }

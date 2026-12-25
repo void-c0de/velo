@@ -1,0 +1,12 @@
+/* Durchscheinende Kapsel mit feiner Lichtkante */
+@layer parts {
+  @scope ([data-button="glass"]) to (:scope [data-button]) {
+    :is(.btn:not(.primary), .actionbar > button, .mini) {
+      background: linear-gradient(color-mix(in srgb, var(--glint) 9%, transparent), transparent), var(--fill-2);
+      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glint) 20%, transparent), inset 0 0 0 1px var(--stroke);
+    }
+    :is(.btn:not(.primary), .actionbar > button, .mini):hover:not(:disabled) {
+      background: linear-gradient(color-mix(in srgb, var(--glint) 13%, transparent), transparent), var(--fill-3);
+    }
+  }
+}

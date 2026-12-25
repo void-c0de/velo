@@ -1,0 +1,19 @@
+/* Nur die Kontur */
+@layer parts {
+  @scope ([data-tool="outline"]) to (:scope [data-tool]) {
+    .icon-btn {
+      box-shadow: inset 0 0 0 1px var(--stroke-2);
+    }
+    .icon-btn:hover {
+      color: var(--accent);
+      background: none;
+      box-shadow: inset 0 0 0 1.5px var(--accent);
+    }
+
+    /* In Zeilen und Menüs erst beim Überfahren */
+    :is(.row, .menu, .copyable, .head, .state) .icon-btn:not(:hover) {
+      background: none;
+      box-shadow: none;
+    }
+  }
+}

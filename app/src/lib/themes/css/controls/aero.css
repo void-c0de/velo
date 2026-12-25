@@ -1,0 +1,39 @@
+/* Glänzende Leiste am oberen Rand wie bei Windows 7 */
+@layer frame {
+  @scope ([data-controls="aero"]) to (:scope [data-controls]) {
+    .titlebar {
+      align-items: flex-start;
+    }
+    .brand {
+      height: 100%;
+    }
+    .controls {
+      height: 20px;
+      margin-right: 9px;
+      overflow: hidden;
+      border-radius: 0 0 5px 5px;
+      box-shadow: 0 0 0 1px rgba(20, 50, 80, 0.5), 0 0 0 2px rgba(255, 255, 255, 0.3);
+    }
+    .controls button {
+      width: 29px;
+      color: #fff;
+      background: linear-gradient(rgba(255, 255, 255, 0.62), rgba(255, 255, 255, 0.2) 48%, rgba(40, 80, 120, 0.3) 50%, rgba(160, 205, 240, 0.4));
+      box-shadow: inset -1px 0 0 rgba(20, 50, 80, 0.42), inset 1px 1px 0 rgba(255, 255, 255, 0.5);
+    }
+    .controls button svg {
+      stroke-width: 1.9;
+      filter: drop-shadow(0 0 0.8px #12293d) drop-shadow(0 0 0.8px #12293d);
+    }
+    .controls button:hover {
+      color: #fff;
+      background: linear-gradient(#cdebfb, #7cc2ea 48%, #2b84bf 50%, #7be3fb);
+    }
+    .controls button.close {
+      width: 47px;
+      background: linear-gradient(#e7a99b, #cf6a56 48%, #ab2c13 50%, #dc8a62);
+    }
+    .controls button.close:hover {
+      background: linear-gradient(#ffc9b6, #f07c61 48%, #d3230a 50%, #ffb457);
+    }
+  }
+}

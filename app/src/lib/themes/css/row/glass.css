@@ -1,0 +1,13 @@
+/* Hebt sich beim Überfahren wie eine Glasplatte ab */
+@layer parts {
+  @scope ([data-row="glass"]) to (:scope [data-row]) {
+    .row:hover {
+      background: linear-gradient(color-mix(in srgb, var(--glint) 5%, transparent), transparent), var(--fill-1);
+      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glint) 12%, transparent);
+    }
+    .row.selected {
+      background: linear-gradient(color-mix(in srgb, var(--glint) 7%, transparent), transparent), var(--accent-soft);
+      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glint) 18%, transparent);
+    }
+  }
+}

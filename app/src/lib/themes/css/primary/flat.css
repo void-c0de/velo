@@ -1,0 +1,10 @@
+/* Volle Fläche ohne Verlauf und Schatten */
+@layer parts {
+  @scope ([data-primary="flat"]) to (:scope [data-primary]) {
+    .go, .btn.primary {
+      color: var(--on-accent);
+      background: var(--accent);
+      box-shadow: none;
+    }
+  }
+}

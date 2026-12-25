@@ -1,0 +1,17 @@
+/* Klares Glas mit starker Brechung am Rand */
+@layer frame {
+  /* Die Scheiben zeichnet die Leinwand */
+  :root[data-stage="glass"][data-glass="liquid"] aside:not(.hidden) {
+    background: none;
+    box-shadow: none;
+  }
+  :root[data-stage="glass"][data-glass="liquid"][data-layout="framed"] aside:not(.hidden) {
+    box-shadow: inset 1px 0 0 var(--stroke);
+  }
+  /* Ohne Leinwand bleiben deckende Flächen */
+  :root[data-stage="off"][data-glass="liquid"][data-layout="floating"] :is(nav, .list, aside:not(.hidden)),
+  :root[data-stage="off"][data-glass="liquid"][data-layout="classic"] aside:not(.hidden),
+  :root[data-stage="off"][data-glass="liquid"][data-layout="framed"] .content {
+    background: var(--panel);
+  }
+}

@@ -1,0 +1,26 @@
+/* Aero: heller Rahmen mit Glanz, das Blatt darin fast deckend */
+@layer frame {
+  /* Die Scheiben zeichnet die Leinwand */
+  :root[data-stage="glass"][data-glass="gloss"] aside:not(.hidden) {
+    background: none;
+    box-shadow: none;
+  }
+  :root[data-stage="glass"][data-glass="gloss"][data-layout="framed"] aside:not(.hidden) {
+    box-shadow: inset 1px 0 0 var(--stroke);
+  }
+  /* Ohne Leinwand bleiben deckende Flächen */
+  :root[data-stage="off"][data-glass="gloss"][data-layout="floating"] :is(nav, .list, aside:not(.hidden)),
+  :root[data-stage="off"][data-glass="gloss"][data-layout="classic"] aside:not(.hidden),
+  :root[data-stage="off"][data-glass="gloss"][data-layout="framed"] .content {
+    background: var(--panel);
+  }
+  /* Heller Schein hinter dem Titel wie bei Vista */
+  :root[data-stage="glass"][data-glass="gloss"] .brand span {
+    padding: 2px 16px 3px 6px;
+    margin-left: -6px;
+    background: radial-gradient(closest-side, color-mix(in srgb, var(--base) 78%, transparent), color-mix(in srgb, var(--base) 42%, transparent) 55%, transparent);
+  }
+  :root[data-stage="glass"][data-glass="gloss"][data-layout="framed"] .content {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--shade) 50%, transparent), 0 0 0 2px color-mix(in srgb, var(--glint) 42%, transparent);
+  }
+}

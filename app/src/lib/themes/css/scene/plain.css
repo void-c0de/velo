@@ -1,0 +1,7 @@
+/* Ruhige Fläche aus der Palette. Mit Glas darüber malt sie die Leinwand. */
+@layer frame {
+  :root[data-scene="plain"]:not([data-stage="glass"]) .shell {
+    border-radius: var(--window-radius);
+    background: radial-gradient(120% 90% at 85% -10%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 60%), var(--base);
+  }
+}
