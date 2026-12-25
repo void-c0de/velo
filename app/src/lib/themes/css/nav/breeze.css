@@ -1,4 +1,4 @@
-/* KDE: blaue Fläche mit Rahmen */
+/* KDE: blaue Fläche mit klarem Rand */
 @layer parts {
   @scope ([data-nav="breeze"]) to (:scope [data-nav]) {
     .pill {
@@ -11,6 +11,16 @@
 
     nav > button {
       color: var(--text);
+    }
+    nav > button:not(.net, .active):hover {
+      background: color-mix(in srgb, var(--accent) 12%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent);
+    }
+    nav > button:not(.net, .active):active {
+      background: color-mix(in srgb, var(--accent) 36%, transparent);
+    }
+    nav > button:focus-visible {
+      outline-offset: -2px;
     }
   }
 }

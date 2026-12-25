@@ -32,7 +32,7 @@
     content: "";
     position: absolute;
     inset: 0;
-    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--glint) 45%, transparent), transparent);
     background-size: 40% 100%;
     background-repeat: no-repeat;
     animation: sweep 1.6s var(--ease) infinite;

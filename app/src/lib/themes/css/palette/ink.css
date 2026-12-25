@@ -1,9 +1,9 @@
-/* Tiefes Schwarz, ein kräftiges Zinnoberrot */
+/* Tiefes Schwarz, ein kräftiges Zinnoberrot. Auswahl grau und Fehler rosa, damit Rot nur eines heißt: Es lädt. */
 @layer palette {
   [data-palette="ink"][data-tone="dark"] {
     --accent: #ff5a3c;
     --accent-2: #ff5a3c;
-    --accent-soft: rgba(255, 90, 60, 0.2);
+    --accent-soft: rgba(255, 255, 255, 0.13);
     --accent-glow: transparent;
     --knob: rgba(255, 90, 60, 0.45);
     --on-accent: #1c0500;
@@ -11,7 +11,7 @@
     --ok: #7ddc9a;
     --ok-2: #7ddc9a;
     --warn: #ffb03a;
-    --bad: #ff7d92;
+    --bad: #ff6fc0;
     --text: rgba(250, 250, 252, 0.96);
     --text-dim: rgba(250, 250, 252, 0.72);
     --text-faint: rgba(250, 250, 252, 0.56);
@@ -50,7 +50,7 @@
   [data-palette="ink"][data-tone="light"] {
     --accent: #c22f12;
     --accent-2: #c22f12;
-    --accent-soft: rgba(194, 47, 18, 0.14);
+    --accent-soft: rgba(8, 8, 10, 0.09);
     --accent-glow: transparent;
     --knob: rgba(194, 47, 18, 0.45);
     --on-accent: #ffffff;

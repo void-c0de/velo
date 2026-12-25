@@ -8,17 +8,21 @@
     }
     .fill {
       inset: 1px;
-      background: linear-gradient(var(--gloss-1), var(--gloss-2) 48%, transparent 50%, var(--gloss-3)), var(--flow);
+      background: linear-gradient(color-mix(in srgb, var(--glint) 58%, transparent), color-mix(in srgb, var(--glint) 20%, transparent) 48%, transparent 50%, color-mix(in srgb, var(--glint) 16%, transparent)), var(--flow);
       opacity: 1;
     }
     .done .fill {
-      background: linear-gradient(var(--gloss-1), var(--gloss-2) 48%, transparent 50%, var(--gloss-3)), var(--ok);
+      background: linear-gradient(color-mix(in srgb, var(--glint) 34%, transparent), color-mix(in srgb, var(--glint) 12%, transparent) 48%, transparent 50%, color-mix(in srgb, var(--glint) 10%, transparent)), var(--ok);
     }
     :is(.paused, .queued) .fill {
-      background: linear-gradient(var(--gloss-1), var(--gloss-2) 48%, transparent 50%, var(--gloss-3)), var(--warn);
+      background: linear-gradient(color-mix(in srgb, var(--glint) 34%, transparent), color-mix(in srgb, var(--glint) 12%, transparent) 48%, transparent 50%, color-mix(in srgb, var(--glint) 10%, transparent)), var(--warn);
     }
     .failed .fill {
-      background: linear-gradient(var(--gloss-1), var(--gloss-2) 48%, transparent 50%, var(--gloss-3)), var(--bad);
+      background: linear-gradient(color-mix(in srgb, var(--glint) 34%, transparent), color-mix(in srgb, var(--glint) 12%, transparent) 48%, transparent 50%, color-mix(in srgb, var(--glint) 10%, transparent)), var(--bad);
+    }
+    /* Hell sind die Zustandsfarben für Schrift abgedunkelt, als Leuchtbalken wirkten sie braun. --hue: 100 % dunkel, 60 % hell */
+    :is(.done, .paused, .queued, .failed) .fill {
+      filter: brightness(calc(270% - 1.7 * var(--hue)));
     }
 
     .fill::after {

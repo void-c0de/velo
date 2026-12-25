@@ -1,13 +1,19 @@
-/* Aero: glänzendes Auswahlband */
+/* Aero: glänzendes Auswahlband mit doppeltem Rand */
 @layer parts {
   @scope ([data-row="gloss"]) to (:scope [data-row]) {
     .row:hover {
       background: linear-gradient(var(--gloss-2), transparent), color-mix(in srgb, var(--accent) 9%, transparent);
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent), inset 0 0 0 2px color-mix(in srgb, var(--glint) 16%, transparent);
     }
     .row.selected {
-      background: linear-gradient(var(--gloss-2), transparent), color-mix(in srgb, var(--accent) 22%, transparent);
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent), inset 0 0 0 2px color-mix(in srgb, var(--glint) 20%, transparent);
+      background: linear-gradient(var(--gloss-1), var(--gloss-2) 49%, transparent 51%), color-mix(in srgb, var(--accent) 24%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent), inset 0 0 0 2px color-mix(in srgb, var(--glint) 30%, transparent);
+    }
+    .row:active:not(:has(button:active)) {
+      background: linear-gradient(color-mix(in srgb, var(--shade) 12%, transparent), transparent 30%), color-mix(in srgb, var(--accent) 30%, transparent);
+    }
+    .row:focus-visible {
+      outline-offset: -2px;
     }
   }
 }

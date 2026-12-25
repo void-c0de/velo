@@ -2,7 +2,7 @@
 @layer parts {
   @scope ([data-bar="flat"]) to (:scope [data-bar]) {
     .bar {
-      height: 4px;
+      height: 5px;
       background: var(--fill-2);
     }
     .fill {
@@ -10,7 +10,7 @@
       opacity: 1;
     }
     .done .fill {
-      background: color-mix(in srgb, var(--ok) 65%, transparent);
+      background: color-mix(in srgb, var(--ok) 60%, transparent);
     }
     :is(.paused, .queued) .fill {
       background: var(--text-faint);

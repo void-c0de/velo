@@ -13,5 +13,11 @@
       color: var(--accent);
       font-weight: 600;
     }
+    nav > button:not(.net, .active):active {
+      background: var(--fill-3);
+    }
+    nav > button:focus-visible {
+      outline-offset: -2px;
+    }
   }
 }

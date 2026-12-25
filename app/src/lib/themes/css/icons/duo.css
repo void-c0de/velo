@@ -1,9 +1,13 @@
-/* Linien mit weicher Füllung */
+/* Zweifarbig: Linien in der Schriftfarbe, weiche Füllung in der Akzentfarbe */
 @layer frame {
   @scope ([data-icons="duo"]) to (:scope [data-icons]) {
     .icon.closed {
+      fill: var(--accent);
+      fill-opacity: 0.3;
+    }
+    /* Auf farbigem Grund zählt dessen Farbe */
+    :is(.fi, .go, .primary, .net, .toast) .icon.closed {
       fill: currentColor;
-      fill-opacity: 0.24;
     }
   }
 }

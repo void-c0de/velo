@@ -32,9 +32,10 @@
     display: grid;
     place-items: center;
     color: color-mix(in srgb, var(--a) var(--hue), var(--shade));
+    /* --hue: 100 % dunkel, 60 % hell. Hell braucht die Kachel mehr Farbe. */
     background:
-      radial-gradient(120% 120% at 0% 0%, color-mix(in srgb, var(--a) 30%, transparent), transparent 60%),
-      linear-gradient(135deg, color-mix(in srgb, var(--a) 16%, transparent), color-mix(in srgb, var(--b) 10%, transparent));
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--a) 28%, transparent);
+      radial-gradient(120% 120% at 0% 0%, color-mix(in srgb, var(--a) calc(80% - 0.5 * var(--hue)), transparent), transparent 60%),
+      linear-gradient(135deg, color-mix(in srgb, var(--a) calc(36% - 0.2 * var(--hue)), transparent), color-mix(in srgb, var(--b) calc(20% - 0.1 * var(--hue)), transparent));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--a) calc(78% - 0.5 * var(--hue)), transparent);
   }
 </style>

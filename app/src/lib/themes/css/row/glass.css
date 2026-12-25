@@ -1,13 +1,19 @@
-/* Hebt sich beim Überfahren wie eine Glasplatte ab */
+/* Gewölbte Kapsel aus Glas: oben eine Lichtkante, unten ein Hauch Licht */
 @layer parts {
   @scope ([data-row="glass"]) to (:scope [data-row]) {
     .row:hover {
-      background: linear-gradient(color-mix(in srgb, var(--glint) 5%, transparent), transparent), var(--fill-1);
-      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glint) 12%, transparent);
+      background: linear-gradient(color-mix(in srgb, var(--glint) 8%, transparent), transparent 55%, color-mix(in srgb, var(--glint) 3%, transparent)), var(--fill-1);
+      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glint) 22%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--glint) 6%, transparent);
     }
     .row.selected {
-      background: linear-gradient(color-mix(in srgb, var(--glint) 7%, transparent), transparent), var(--accent-soft);
-      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glint) 18%, transparent);
+      background: linear-gradient(color-mix(in srgb, var(--glint) 12%, transparent), transparent 52%, color-mix(in srgb, var(--glint) 5%, transparent)), var(--accent-soft);
+      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glint) 38%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--glint) 13%, transparent), inset 0 -10px 18px -14px color-mix(in srgb, var(--accent) 60%, transparent);
+    }
+    .row:active:not(:has(button:active)) {
+      background: linear-gradient(color-mix(in srgb, var(--shade) 10%, transparent), transparent 40%), var(--fill-2);
+    }
+    .row:focus-visible {
+      outline-offset: -2px;
     }
   }
 }

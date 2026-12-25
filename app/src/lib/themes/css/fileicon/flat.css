@@ -1,8 +1,8 @@
-/* Zarte volle Fläche in der Farbe der Dateiart */
+/* Zarte volle Fläche in der Farbe der Dateiart. Hell braucht sie mehr davon. */
 @layer parts {
   @scope ([data-fileicon="flat"]) to (:scope [data-fileicon]) {
     .fi {
-      background: color-mix(in srgb, var(--a) 20%, transparent);
+      background: color-mix(in srgb, var(--a) calc(52% - 0.3 * var(--hue)), transparent);
       box-shadow: none;
     }
   }

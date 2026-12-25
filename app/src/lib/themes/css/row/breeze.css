@@ -1,4 +1,4 @@
-/* KDE: Auswahl blau mit Rahmen */
+/* KDE: Auswahl blau mit klarem Rand */
 @layer parts {
   @scope ([data-row="breeze"]) to (:scope [data-row]) {
     .row:hover {
@@ -6,8 +6,14 @@
       box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent);
     }
     .row.selected {
-      background: color-mix(in srgb, var(--accent) 28%, transparent);
+      background: color-mix(in srgb, var(--accent) 26%, transparent);
       box-shadow: inset 0 0 0 1px var(--accent);
+    }
+    .row:active:not(:has(button:active)) {
+      background: color-mix(in srgb, var(--accent) 36%, transparent);
+    }
+    .row:focus-visible {
+      outline-offset: -2px;
     }
   }
 }

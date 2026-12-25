@@ -3,7 +3,7 @@
   @scope ([data-fileicon="outline"]) to (:scope [data-fileicon]) {
     .fi {
       background: none;
-      box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--a) 60%, transparent);
+      box-shadow: inset 0 0 0 1.5px color-mix(in srgb, currentColor 62%, transparent);
     }
   }
 }

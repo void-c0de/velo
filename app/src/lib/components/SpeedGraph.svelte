@@ -44,15 +44,21 @@
     ctx.fill();
   }
 
-  /** Säulen, je eine für drei Messwerte. Von rechts gezählt, damit sie beim Weiterlaufen nicht flimmern. */
+  /** Säulen, je eine für mehrere Messwerte, ältere blasser. Von rechts gezählt, damit sie beim Weiterlaufen nicht flimmern. */
   function bars(ctx: CanvasRenderingContext2D, pts: number[], { grad, y, cw, ch, dpr }: Plot) {
-    const width = cw / 40;
+    // Klein in der Kopfzeile: weniger, dafür erkennbare Säulen, und blass, weil die Zahl darauf steht
+    const small = height < 40;
+    const per = small ? 6 : 3;
+    const count = 120 / per;
+    const width = cw / count;
     ctx.fillStyle = grad;
-    for (let k = 0; k < 40 && k * 3 < pts.length; k++) {
-      const part = pts.slice(Math.max(0, pts.length - 3 * (k + 1)), pts.length - 3 * k);
+    for (let k = 0; k < count && k * per < pts.length; k++) {
+      const part = pts.slice(Math.max(0, pts.length - per * (k + 1)), pts.length - per * k);
+      ctx.globalAlpha = (1 - (0.6 * k) / count) * (small ? 0.42 : 1);
       const top = y(part.reduce((s, v) => s + v, 0) / part.length);
       ctx.fillRect(cw - (k + 1) * width, top, Math.max(1, width - 1.5 * dpr), ch - top);
     }
+    ctx.globalAlpha = 1;
   }
 
   let shownMax = 1;

@@ -12,5 +12,13 @@
       background: none;
       box-shadow: inset 0 0 0 1.5px var(--accent);
     }
+    .row:active:not(:has(button:active)) {
+      background: var(--fill-1);
+    }
+    .row:focus-visible {
+      outline-style: dashed;
+      outline-width: 1.5px;
+      outline-offset: -5px;
+    }
   }
 }

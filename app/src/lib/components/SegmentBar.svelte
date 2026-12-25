@@ -1,6 +1,7 @@
 <script lang="ts">
   // Segment-Visualizer: die ganze Datei als Band. Jede Verbindung ist eine Spur in eigener
   // Farbe; aktive Spuren tragen einen leuchtenden Kopf, der sich vorwärts schiebt.
+  // Verlauf und Leuchten gibt es nur bei glänzenden Balken, sonst volle Farben (Baustein „bar“).
   import { theme } from "$lib/themes/theme.svelte";
   import type { SegView } from "$lib/types";
 
@@ -19,6 +20,8 @@
     let t0 = performance.now();
     let lastKey = "";
     let moving = true;
+    const look = canvas.closest<HTMLElement>("[data-bar]")?.dataset.bar ?? "velo";
+    const shiny = look === "velo" || look === "glass" || look === "gloss";
     const draw = (now: number) => {
       raf = requestAnimationFrame(draw);
       const dt = Math.min(0.1, (now - t0) / 1000);
@@ -39,7 +42,7 @@
         canvas.height = ch;
       }
       ctx.clearRect(0, 0, cw, ch);
-      const r = 6 * dpr;
+      const r = (parseFloat(css.borderTopLeftRadius) || 0) * dpr;
       ctx.save();
       roundRect(ctx, 0, 0, cw, ch, r);
       ctx.clip();
@@ -68,16 +71,16 @@
           const x1 = x(Math.min(next, s.end));
           const xe = x(s.end);
           // Rest des Segments als feine Spur
-          ctx.fillStyle = hexA(c, 0.1);
+          ctx.fillStyle = hexA(c, shiny ? 0.1 : 0.16);
           ctx.fillRect(x0, 0, xe - x0, ch);
           // geladener Teil
           const g = ctx.createLinearGradient(x0, 0, Math.max(x0 + 1, x1), 0);
-          g.addColorStop(0, hexA(c, 0.35));
-          g.addColorStop(1, hexA(c, s.active ? 0.95 : 0.6));
+          g.addColorStop(0, hexA(c, shiny ? 0.35 : s.active ? 0.9 : 0.55));
+          g.addColorStop(1, hexA(c, shiny ? (s.active ? 0.95 : 0.6) : s.active ? 0.9 : 0.55));
           ctx.fillStyle = g;
           ctx.fillRect(x0, 0, x1 - x0, ch);
           // leuchtender Kopf bei aktiven Verbindungen
-          if (s.active && next < s.end) {
+          if (s.active && next < s.end && shiny) {
             const pulse = 0.65 + 0.35 * Math.sin(now / 180 + i);
             const glow = ctx.createRadialGradient(x1, ch / 2, 0, x1, ch / 2, 14 * dpr);
             glow.addColorStop(0, hexA("#ffffff", 0.85 * pulse));
@@ -88,9 +91,11 @@
             ctx.fillStyle = "#fff";
             ctx.fillRect(x1 - dpr, 3 * dpr, 2 * dpr, ch - 6 * dpr);
           }
-          // Trennlinie zwischen Segmenten
-          ctx.fillStyle = "rgba(0,0,0,0.35)";
-          ctx.fillRect(x0, 0, Math.max(1, dpr), ch);
+          // Trennlinie zwischen Segmenten, ohne Glanz eine echte Lücke
+          if (shiny) {
+            ctx.fillStyle = "rgba(0,0,0,0.35)";
+            ctx.fillRect(x0, 0, Math.max(1, dpr), ch);
+          } else if (i) ctx.clearRect(x0, 0, 2 * dpr, ch);
         });
       }
       ctx.restore();
@@ -125,7 +130,8 @@
   }
   canvas {
     display: block;
-    border-radius: 6px;
+    /* ab Werk 6px. Eckig ist --radius 0 ohne Einheit: Das macht die Zeile ungültig, also auch keine Rundung */
+    border-radius: min(var(--radius) * 0.6, 9px);
     box-shadow: inset 0 0 0 1px var(--stroke);
   }
 </style>

@@ -2,8 +2,8 @@
 @layer parts {
   @scope ([data-nav="gloss"]) to (:scope [data-nav]) {
     .pill {
-      background: linear-gradient(var(--gloss-1), transparent), color-mix(in srgb, var(--accent) 26%, transparent);
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent), inset 0 0 0 2px color-mix(in srgb, var(--glint) 24%, transparent);
+      background: linear-gradient(var(--gloss-1), var(--gloss-2) 49%, transparent 51%), color-mix(in srgb, var(--accent) 26%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent), inset 0 0 0 2px color-mix(in srgb, var(--glint) 30%, transparent);
     }
     .pill::before {
       display: none;
@@ -12,8 +12,18 @@
     nav > button {
       color: var(--text);
     }
+    nav > button:not(.net, .active):hover {
+      background: linear-gradient(var(--gloss-2), transparent), color-mix(in srgb, var(--accent) 9%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+    }
+    nav > button:not(.net, .active):active {
+      background: linear-gradient(color-mix(in srgb, var(--shade) 12%, transparent), transparent 40%), color-mix(in srgb, var(--accent) 24%, transparent);
+    }
     .section {
       color: var(--accent);
+    }
+    nav > button:focus-visible {
+      outline-offset: -2px;
     }
   }
 }

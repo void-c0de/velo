@@ -8,5 +8,11 @@
       background: var(--accent-soft);
       box-shadow: none;
     }
+    .row:active:not(:has(button:active)) {
+      background: var(--fill-3);
+    }
+    .row:focus-visible {
+      outline-offset: -2px;
+    }
   }
 }

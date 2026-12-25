@@ -12,7 +12,7 @@
       opacity: 1;
     }
     .done .fill {
-      background: var(--ok);
+      background: color-mix(in srgb, var(--ok) 60%, transparent);
     }
     :is(.paused, .queued) .fill {
       background: var(--text-faint);
