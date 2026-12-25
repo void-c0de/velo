@@ -98,7 +98,30 @@ class Theme {
     shown.ready
       .then(() => document.documentElement.animate({ clipPath: [`circle(0 ${at})`, `circle(${far}px ${at})`] }, { duration: 520, easing: "cubic-bezier(0.22, 1, 0.36, 1)", pseudoElement: "::view-transition-new(root)" }))
       .catch(() => {}); // übersprungen, das Theme gilt trotzdem
+    this.#passClicks(shown);
   }
+
+  /** Beim Aufdecken trifft jeder Klick nur das ganze Dokument. Er beendet es deshalb und gilt dem, was darunter liegt. */
+  #passClicks(shown: ViewTransition) {
+    this.#covered?.abort();
+    const stop = (this.#covered = new AbortController());
+    const missed = (e: MouseEvent) => {
+      if (e.target !== document.documentElement) return;
+      e.preventDefault(); // der Fokus bleibt, wo er ist
+      shown.skipTransition();
+      if (e.type !== "click") return;
+      void shown.finished.then(() => {
+        const under = document.elementFromPoint(e.clientX, e.clientY);
+        if (!(under instanceof HTMLElement || under instanceof SVGElement) || under === document.documentElement) return;
+        under.closest<HTMLElement>("button, a, input, select, textarea")?.focus({ preventScroll: true });
+        under.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY }));
+      });
+    };
+    for (const type of ["mousedown", "click"] as const) window.addEventListener(type, missed, { capture: true, signal: stop.signal });
+    // Etwas länger: Das Drücken kann noch hineinfallen und das Loslassen nicht mehr
+    void shown.finished.then(() => setTimeout(() => stop.abort(), 400));
+  }
+  #covered: AbortController | undefined;
 
   /** Tauscht einen Baustein. null: wieder wie im Theme. */
   swap(block: Block, value: string | null) {

@@ -46,7 +46,8 @@
     try {
       s = new Stage(canvas);
     } catch (e) {
-      failed = WAIT.length; // kein WebGL auf diesem PC
+      // Gleich beim ersten Mal: kein WebGL auf diesem PC. Später startet nur der Grafiktreiber noch.
+      if (!failed) failed = WAIT.length;
       giveUp(e);
       return;
     }
