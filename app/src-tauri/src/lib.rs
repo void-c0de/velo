@@ -2,6 +2,7 @@
 //! Live-Status geht ueber einen Tauri-Channel (nicht Events), ~30x pro Sekunde.
 
 mod activity;
+mod appearance;
 mod archive;
 mod archive_cleanup;
 mod archive_jobs;
@@ -36,7 +37,6 @@ use tauri::{Emitter as _, Manager as _, State};
 use tauri_plugin_opener::OpenerExt;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::window::{Effect, EffectsBuilder};
 use velo_core::{AddOptions, Item, LinkCheck, Manager, NetStatus, Settings, Tick};
 use velo_bridge::{Reply, Request};
 use velo_engine::net::NetInterface;
@@ -626,8 +626,9 @@ async fn set_settings(app: tauri::AppHandle, s: State<'_, AppState>, settings: S
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = TURN.lock().await;
     let data = app.path().app_data_dir().map_err(err)?;
+    let mgr = s.mgr.clone();
     folders::save_settings(&s.mgr, &data, settings, |s| {
-        apply_effect(&app, &s.window_effect);
+        appearance::settings_changed(&app, &mgr, &s.window_effect);
         apply_autostart(s.autostart);
     })
     .await
@@ -644,18 +645,6 @@ async fn net_status(s: State<'_, AppState>) -> Res<NetStatus> {
     let status = blocking(move || m.net_status()).await?;
     logbook::vpn(&status);
     Ok(status)
-}
-
-/// Mica / Mica Alt / Acrylic zur Laufzeit umschalten.
-fn apply_effect(app: &tauri::AppHandle, name: &str) {
-    let effect = match name {
-        "mica-alt" => Effect::Tabbed,
-        "acrylic" => Effect::Acrylic,
-        _ => Effect::Mica,
-    };
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.set_effects(EffectsBuilder::new().effect(effect).build());
-    }
 }
 
 /// Fenster wieder zeigen (Tray-Klick).
@@ -825,7 +814,7 @@ pub fn run() {
             if let Err(e) = hoster_accounts::load(&mgr) {
                 logbook::error("Konten", e.to_string());
             }
-            apply_effect(app.handle(), &mgr.settings().window_effect);
+            appearance::start(app.handle(), &mgr);
             apply_autostart(mgr.settings().autostart);
             #[cfg(windows)]
             register_browser_host(&data);
@@ -980,6 +969,9 @@ pub fn run() {
             archive_passwords::archive_passwords,
             archive_passwords::forget_archive_password,
             subscribe,
+            appearance::apply_look,
+            appearance::backdrop,
+            appearance::backdrop_image,
             get_settings,
             set_language,
             set_settings,
