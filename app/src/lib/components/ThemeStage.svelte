@@ -115,6 +115,8 @@
     addEventListener("blur", blur);
     document.addEventListener("visibilitychange", wake);
     canvas.addEventListener("webglcontextlost", lost);
+    // Für die Vorschau, auch wenn sie erst später zuhört
+    if (import.meta.env.DEV) Object.assign(canvas, { stage: it });
     window.dispatchEvent(new CustomEvent("velo-stage", { detail: it }));
     return () => {
       cancelAnimationFrame(raf);
