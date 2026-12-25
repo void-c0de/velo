@@ -27,6 +27,7 @@ mod reload;
 mod trouble;
 mod updater;
 mod waiting;
+mod window_effects;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -629,6 +630,7 @@ async fn set_settings(app: tauri::AppHandle, s: State<'_, AppState>, settings: S
     let mgr = s.mgr.clone();
     folders::save_settings(&s.mgr, &data, settings, |s| {
         appearance::settings_changed(&app, &mgr, &s.window_effect);
+        window_effects::settings_changed(&s.look);
         apply_autostart(s.autostart);
     })
     .await
@@ -649,6 +651,9 @@ async fn net_status(s: State<'_, AppState>) -> Res<NetStatus> {
 
 /// Fenster wieder zeigen (Tray-Klick).
 fn show_main(app: &tauri::AppHandle) {
+    if window_effects::show() {
+        return;
+    }
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -815,6 +820,7 @@ pub fn run() {
                 logbook::error("Konten", e.to_string());
             }
             appearance::start(app.handle(), &mgr);
+            window_effects::start(app.handle(), &mgr.settings().look);
             apply_autostart(mgr.settings().autostart);
             #[cfg(windows)]
             register_browser_host(&data);
@@ -929,7 +935,7 @@ pub fn run() {
         .on_window_event(|w, e| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = e {
                 api.prevent_close();
-                let _ = w.hide();
+                window_effects::close(w);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -972,6 +978,10 @@ pub fn run() {
             appearance::apply_look,
             appearance::backdrop,
             appearance::backdrop_image,
+            window_effects::window_drag,
+            window_effects::window_minimize,
+            window_effects::window_close,
+            window_effects::window_effects,
             get_settings,
             set_language,
             set_settings,

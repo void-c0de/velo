@@ -268,6 +268,7 @@ fn put_on(app: &tauri::AppHandle, look: &WindowLook) -> f64 {
     #[cfg(not(windows))]
     let rounds = false;
     let shape = shape(look, rounds);
+    crate::window_effects::shape(shape.radius, shape.shadow);
     let (handle, look) = (app.clone(), look.clone());
     // Immer am Stueck im Haupt-Thread, sonst mischen sich zwei Looks
     let _ = app.run_on_main_thread(move || {
@@ -484,4 +485,4 @@ mod tests {
 }
 
 #[cfg(all(test, windows))]
-mod live_tests;
+pub(crate) mod live_tests;

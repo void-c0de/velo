@@ -27,14 +27,14 @@ fn werte_dieses_rechners() {
 const PLATE: [u8; 3] = [128, 128, 128];
 
 /// Bildschirmausschnitt als BGRA, Zeilen von oben
-struct Shot {
+pub(crate) struct Shot {
     w: i32,
     h: i32,
     px: Vec<u8>,
 }
 
 impl Shot {
-    fn take(r: RECT) -> Self {
+    pub(crate) fn take(r: RECT) -> Self {
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let mut px = vec![0u8; (w * h * 4) as usize];
         unsafe {
@@ -59,7 +59,7 @@ impl Shot {
         [self.px[i + 2], self.px[i + 1], self.px[i]]
     }
 
-    fn save(&self, name: &str) {
+    pub(crate) fn save(&self, name: &str) {
         let Some(dir) = std::env::var_os("VELO_FORM_BILDER") else { return };
         let mut f = b"BM".to_vec();
         for v in [54 + self.px.len() as u32, 0, 54, 40, self.w as u32, (-self.h) as u32, 1 | 32 << 16, 0, 0, 0, 0, 0, 0] {
