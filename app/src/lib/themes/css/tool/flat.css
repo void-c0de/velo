@@ -1,15 +1,31 @@
-/* Volle Fläche ohne Rand */
+/* Ruhige volle Fläche ohne Rand und Schatten */
 @layer parts {
   @scope ([data-tool="flat"]) to (:scope [data-tool]) {
     .icon-btn {
-      background: var(--fill-2);
+      background: color-mix(in srgb, var(--text) 11%, transparent);
+      box-shadow: none;
+      &:hover:not(:disabled) {
+        background: color-mix(in srgb, var(--text) 18%, transparent);
+      }
+      &[aria-expanded="true"]:not(:disabled) {
+        color: var(--on-accent);
+        background: var(--accent);
+      }
+      &:active:not(:disabled) {
+        background: color-mix(in srgb, var(--text) 25%, transparent);
+      }
     }
-    .icon-btn:hover {
-      background: var(--fill-3);
+
+    /* Aktives Limit behält seine Warnfarbe */
+    .icon-btn.on {
+      color: var(--warn);
+    }
+    .icon-btn.on[aria-expanded="true"] {
+      color: var(--on-accent);
     }
 
     /* In Zeilen und Menüs erst beim Überfahren */
-    :is(.row, .menu, .copyable, .head, .state) .icon-btn:not(:hover) {
+    :is(.row, .menu, .copyable, .head, .state) .icon-btn:not(:hover, :active) {
       background: none;
       box-shadow: none;
     }

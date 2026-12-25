@@ -1,31 +1,20 @@
-/* Leicht gerundet, wie bei KDE und Aero */
+/* Leicht gerundet, wie bei KDE und Aero. Welches Maß wohin gehört, steht in app.css. */
 @layer frame {
-  @scope ([data-corners="small"]) to (:scope [data-corners]) {
-    :scope {
-      --radius: 4px;
-      --radius-lg: 5px;
-      --panel-radius: 6px;
-    }
-    :is(.btn, .go, .icon-btn, .mini, .actionbar > button, .sort > .toggle, .menu button, nav > button, .pill, select, input:not([type="checkbox"], [type="range"], [type="radio"], .add input, .search input)) {
-      border-radius: 4px;
-    }
-    .add, .search, .meter {
-      border-radius: 4px;
-    }
-    :is(.menu, .card[role="dialog"], dialog, .toast, .jobs, .files, .hint:has(> .btn), .ifaces button, .seg button) {
-      border-radius: 6px;
-    }
-    .row {
-      border-radius: 4px;
-    }
-    .fi {
-      border-radius: 7px;
-    }
-    input[type="checkbox"] {
-      border-radius: 3px;
-    }
-    :is(.bar, .fill, .graph, input[type="range"]) {
-      border-radius: 3px;
-    }
+  [data-corners="small"] {
+    --radius: 4px;
+    --radius-lg: 5px;
+    --panel-radius: 6px;
+    --r-control: 4px;
+    --r-small: 3px;
+    --r-item: 3px;
+    --r-field: 4px;
+    --r-popup: 6px;
+    --r-dialog: 7px;
+    --r-box: 6px;
+    --r-row: 4px;
+    --r-tile: 7px;
+    --r-check: 3px;
+    --r-switch: 5px;
+    --r-bar: 3px;
   }
 }

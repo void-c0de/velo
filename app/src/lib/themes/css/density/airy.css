@@ -1,4 +1,4 @@
-/* Luftig: mehr Abstand. Abstand der Zeilen: metrics.ts */
+/* Luftig: mehr Abstand, größere Knöpfe. Abstand der Zeilen: metrics.ts */
 @layer frame {
   @scope ([data-density="airy"]) to (:scope [data-density]) {
     .row {
@@ -14,14 +14,49 @@
     .section {
       margin: 20px 12px 8px;
     }
-    :is(.btn:not(.plan), .actionbar > button) {
+    :is(.btn:not(.plan), .actionbar > button, .sort > .toggle) {
       height: 34px;
+    }
+    .sort > .menu {
+      top: 38px;
     }
     .menu button {
       padding-block: 9px;
     }
+    .menu .own button {
+      padding: 0;
+    }
     aside .body {
       gap: 23px;
+    }
+    .lrow {
+      height: 60px;
+    }
+    dialog {
+      padding: 30px;
+    }
+  }
+
+  /* Kopfzeile: gilt in jeder Anordnung, deshalb genauer als die Regeln unter css/layout */
+  :root[data-density="airy"][data-density][data-density] main > header {
+    gap: 12px;
+    & > .add {
+      height: 46px;
+    }
+    & > .add > :is(.go, .plan) {
+      height: 38px;
+      margin-right: 4px;
+    }
+    & > :is(.search, .meter) {
+      height: 40px;
+    }
+    & > .icon-btn,
+    & > .limit > .icon-btn {
+      width: 40px;
+      height: 40px;
+    }
+    & > .limit > .menu {
+      top: 46px;
     }
   }
 }

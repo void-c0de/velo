@@ -1,4 +1,4 @@
-/* Volle Fläche, ohne Rand */
+/* Volle Flächen ohne Rand, in den Einstellungen ein Schiebeschalter */
 @layer parts {
   @scope ([data-toggle="flat"]) to (:scope [data-toggle]) {
     input[type="checkbox"] {
@@ -7,34 +7,71 @@
       place-content: center;
       width: 16px;
       height: 16px;
-      background: var(--fill-3);
+      background: color-mix(in srgb, var(--text) 22%, transparent);
       box-shadow: none;
-    }
-    input[type="checkbox"]::before {
-      content: "";
-      width: 11px;
-      height: 11px;
-      background: var(--on-accent);
-      clip-path: polygon(14% 47%, 39% 72%, 86% 21%, 96% 31%, 40% 90%, 4% 56%);
-      scale: 0;
-      transition: scale 140ms var(--ease);
-    }
-    input[type="checkbox"]:checked {
-      background: var(--accent);
-      box-shadow: none;
-    }
-    input[type="checkbox"]:checked::before {
-      scale: 1;
-    }
-    input[type="checkbox"]:disabled {
-      opacity: 0.45;
+      transition: background 140ms var(--ease), box-shadow 140ms var(--ease);
+      &::before {
+        content: "";
+        width: 11px;
+        height: 11px;
+        background: var(--on-accent);
+        clip-path: polygon(14% 47%, 39% 72%, 86% 21%, 96% 31%, 40% 90%, 4% 56%);
+        scale: 0;
+        transition: scale 140ms var(--ease), translate 200ms var(--ease);
+      }
+      &:hover:not(:disabled) {
+        background: color-mix(in srgb, var(--text) 30%, transparent);
+      }
+      &:checked {
+        background: var(--accent);
+        box-shadow: none;
+      }
+      &:checked::before {
+        scale: 1;
+      }
+      &:active:not(:disabled)::before {
+        scale: 0.8;
+      }
+      &:disabled {
+        opacity: 0.45;
+      }
     }
     input[type="range"] {
-      background: var(--fill-3);
+      background: color-mix(in srgb, var(--text) 18%, transparent);
+      &::-webkit-slider-thumb {
+        background: var(--accent);
+        box-shadow: none;
+      }
+      &:hover::-webkit-slider-thumb {
+        background: color-mix(in srgb, var(--accent) 84%, var(--text));
+      }
+      &:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 6px;
+      }
+      &:disabled {
+        opacity: 0.45;
+      }
     }
-    input[type="range"]::-webkit-slider-thumb {
-      background: var(--accent);
-      box-shadow: none;
+
+    /* In den Einstellungen ein Schiebeschalter */
+    .check input[type="checkbox"] {
+      place-content: center start;
+      width: 32px;
+      height: 18px;
+      padding: 0 2px;
+      &::before {
+        width: 14px;
+        height: 14px;
+        clip-path: circle(50%);
+        scale: 0.8;
+        background: var(--text-dim);
+      }
+      &:checked::before {
+        translate: 14px 0;
+        scale: 0.9;
+        background: var(--on-accent);
+      }
     }
   }
 }

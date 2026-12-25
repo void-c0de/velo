@@ -4,14 +4,21 @@
     :is(.add, .search, .meter, select, input:not([type="checkbox"], [type="range"], [type="radio"], .add input, .search input)) {
       border-color: transparent;
       background-color: var(--sunken);
-      box-shadow: inset 0 0 0 1px var(--stroke-2);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 26%, transparent);
+      &:hover:not(.meter, :disabled) {
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent);
+      }
+      &:disabled {
+        opacity: 0.5;
+      }
     }
     :is(.add:focus-within, .search:focus-within, select:focus-visible, input:not([type="checkbox"], [type="range"], [type="radio"], .add input, .search input):focus) {
       background-color: var(--sunken);
       box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);
+      outline: 2px solid transparent;
     }
     input[aria-invalid="true"] {
-      box-shadow: inset 0 0 0 1px var(--bad);
+      box-shadow: inset 0 0 0 1.5px var(--bad);
     }
   }
 }

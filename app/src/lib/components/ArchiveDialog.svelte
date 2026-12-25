@@ -320,7 +320,7 @@
     border: 1px solid var(--stroke-2);
     border-radius: var(--radius-lg);
   }
-  dialog::backdrop { background: rgb(0 0 0 / 55%); }
+  dialog::backdrop { background: var(--scrim); }
   form { display: grid; gap: 8px; }
   h2, p { margin: 0; }
   .filename { overflow-wrap: anywhere; font-weight: 600; }

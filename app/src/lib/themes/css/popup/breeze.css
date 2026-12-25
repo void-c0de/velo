@@ -4,11 +4,11 @@
     :is(.menu, .card[role="dialog"], dialog, .toast) {
       border-color: transparent;
       background: var(--pop);
-      box-shadow: 0 6px 20px color-mix(in srgb, var(--shade) 34%, transparent), inset 0 0 0 1px var(--stroke-2);
+      box-shadow: 0 6px 20px color-mix(in srgb, var(--shade) 38%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--text) 26%, transparent);
     }
     :is(.menu button:hover, .menu.context button:focus) {
       color: var(--text);
-      background: var(--accent-soft);
+      background: color-mix(in srgb, var(--accent) 24%, transparent);
       box-shadow: inset 0 0 0 1px var(--accent);
     }
   }

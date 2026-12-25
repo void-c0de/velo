@@ -384,7 +384,7 @@
     flex-direction: column;
     border-radius: 18px;
     background: var(--pop-2);
-    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5), inset 0 0 0 1px var(--stroke-2);
+    box-shadow: 0 24px 70px color-mix(in srgb, var(--shade) 50%, transparent), inset 0 0 0 1px var(--stroke-2);
     overflow: hidden;
   }
   header {

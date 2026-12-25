@@ -24,6 +24,10 @@
       stroke-width: 1.9;
       filter: drop-shadow(0 0 0.8px #12293d) drop-shadow(0 0 0.8px #12293d);
     }
+    .controls button:focus-visible {
+      outline-color: #fff;
+      outline-offset: -4px;
+    }
     .controls button:hover {
       color: #fff;
       background: linear-gradient(#cdebfb, #7cc2ea 48%, #2b84bf 50%, #7be3fb);
@@ -34,6 +38,13 @@
     }
     .controls button.close:hover {
       background: linear-gradient(#ffc9b6, #f07c61 48%, #d3230a 50%, #ffb457);
+    }
+    .controls button:active {
+      opacity: 1;
+      background: linear-gradient(#7fa9c4, #3f7ea8 48%, #14557f 50%, #3fa3c4);
+    }
+    .controls button.close:active {
+      background: linear-gradient(#c98d7c, #a8442f 48%, #7d1403 50%, #c07a34);
     }
   }
 }

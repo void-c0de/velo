@@ -1,12 +1,21 @@
-/* KDE: leicht gewölbt, klarer Rand, beim Überfahren blau umrandet */
+/* KDE: fester Knopf mit klarem Rand, beim Überfahren blau umrandet */
 @layer parts {
   @scope ([data-button="breeze"]) to (:scope [data-button]) {
-    :is(.btn:not(.primary), .actionbar > button, .mini) {
-      background: linear-gradient(var(--raised), color-mix(in srgb, var(--raised) 90%, var(--shade)));
-      box-shadow: inset 0 0 0 1px var(--stroke-2), 0 1px 1px color-mix(in srgb, var(--shade) 22%, transparent);
-    }
-    :is(.btn:not(.primary), .actionbar > button, .mini):hover:not(:disabled) {
-      box-shadow: inset 0 0 0 1px var(--accent), 0 1px 1px color-mix(in srgb, var(--shade) 22%, transparent);
+    :is(.btn:not(.primary), .actionbar > button, .mini, .toast button, .chips button:not(.all), :is(.seg, .ifaces) button:not(.bad)) {
+      color: var(--text);
+      background: linear-gradient(var(--raised), color-mix(in srgb, var(--raised) 92%, var(--shade)));
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 26%, transparent), 0 1px 1px color-mix(in srgb, var(--shade) 22%, transparent);
+      &:hover:not(:disabled) {
+        box-shadow: inset 0 0 0 1px var(--accent), 0 1px 1px color-mix(in srgb, var(--shade) 22%, transparent);
+      }
+      &:is(.sel, [aria-pressed="true"], [aria-expanded="true"]):not(:disabled) {
+        background: color-mix(in srgb, var(--raised) 74%, var(--accent));
+        box-shadow: inset 0 0 0 1px var(--accent);
+      }
+      &:active:not(:disabled) {
+        background: color-mix(in srgb, var(--raised) 70%, var(--accent));
+        box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 2px color-mix(in srgb, var(--accent) 26%, transparent);
+      }
     }
   }
 }

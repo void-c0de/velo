@@ -1,31 +1,20 @@
-/* Ganz rund, wie bei Liquid Glass */
+/* Ganz rund, wie bei Liquid Glass. Welches Maß wohin gehört, steht in app.css. */
 @layer frame {
-  @scope ([data-corners="pill"]) to (:scope [data-corners]) {
-    :scope {
-      --radius: 12px;
-      --radius-lg: 16px;
-      --panel-radius: 20px;
-    }
-    :is(.btn, .go, .icon-btn, .mini, .actionbar > button, .sort > .toggle, .menu button, nav > button, .pill, select, input:not([type="checkbox"], [type="range"], [type="radio"], .add input, .search input)) {
-      border-radius: 999px;
-    }
-    .add, .search, .meter {
-      border-radius: 999px;
-    }
-    :is(.menu, .card[role="dialog"], dialog, .toast, .jobs, .files, .hint:has(> .btn), .ifaces button, .seg button) {
-      border-radius: 18px;
-    }
-    .row {
-      border-radius: 16px;
-    }
-    .fi {
-      border-radius: 27%;
-    }
-    input[type="checkbox"] {
-      border-radius: 6px;
-    }
-    :is(.bar, .fill, .graph, input[type="range"]) {
-      border-radius: 999px;
-    }
+  [data-corners="pill"] {
+    --radius: 12px;
+    --radius-lg: 22px;
+    --panel-radius: 20px;
+    --r-control: 999px;
+    --r-small: 999px;
+    --r-item: 12px;
+    --r-field: 999px;
+    --r-popup: 17px;
+    --r-dialog: 24px;
+    --r-box: 18px;
+    --r-row: 16px;
+    --r-tile: 27%;
+    --r-check: 5px;
+    --r-switch: 999px;
+    --r-bar: 999px;
   }
 }

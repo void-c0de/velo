@@ -1,4 +1,4 @@
-/* Schiebeschalter wie unter macOS, sonst runde Häkchen */
+/* Schiebeschalter wie unter macOS, sonst gläserne Häkchen */
 @layer parts {
   @scope ([data-toggle="glass"]) to (:scope [data-toggle]) {
     input[type="checkbox"] {
@@ -7,53 +7,71 @@
       place-content: center;
       width: 16px;
       height: 16px;
-      background: var(--fill-2);
-      box-shadow: inset 0 1px 2px color-mix(in srgb, var(--shade) 20%, transparent), inset 0 0 0 1px var(--stroke-2);
-    }
-    input[type="checkbox"]::before {
-      content: "";
-      width: 11px;
-      height: 11px;
-      background: var(--on-accent);
-      clip-path: polygon(14% 47%, 39% 72%, 86% 21%, 96% 31%, 40% 90%, 4% 56%);
-      scale: 0;
-      transition: scale 140ms var(--ease);
-    }
-    input[type="checkbox"]:checked {
-      background: var(--accent);
-      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glint) 35%, transparent);
-    }
-    input[type="checkbox"]:checked::before {
-      scale: 1;
-    }
-    input[type="checkbox"]:disabled {
-      opacity: 0.45;
+      background: var(--fill-3);
+      box-shadow: inset 0 1px 3px color-mix(in srgb, var(--shade) 30%, transparent), inset 0 0 0 1px var(--stroke-2);
+      transition: background 140ms var(--ease), box-shadow 140ms var(--ease);
+      &::before {
+        content: "";
+        width: 11px;
+        height: 11px;
+        background: var(--on-accent);
+        clip-path: polygon(14% 47%, 39% 72%, 86% 21%, 96% 31%, 40% 90%, 4% 56%);
+        scale: 0;
+        transition: scale 140ms var(--ease), translate 200ms var(--ease);
+      }
+      &:hover:not(:disabled) {
+        box-shadow: inset 0 1px 3px color-mix(in srgb, var(--shade) 30%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent);
+      }
+      &:checked {
+        background: linear-gradient(color-mix(in srgb, var(--shade) 10%, transparent), color-mix(in srgb, var(--glint) 16%, transparent)), var(--accent);
+        box-shadow: inset 0 1px 2px color-mix(in srgb, var(--shade) 22%, transparent), inset 0 -1px 0 color-mix(in srgb, var(--glint) 30%, transparent);
+      }
+      &:checked::before {
+        scale: 1;
+      }
+      &:active:not(:disabled)::before {
+        scale: 0.8;
+      }
+      &:disabled {
+        opacity: 0.45;
+      }
     }
     input[type="range"] {
       background: var(--fill-3);
-    }
-    input[type="range"]::-webkit-slider-thumb {
-      background: linear-gradient(var(--glint), color-mix(in srgb, var(--glint) 88%, var(--shade)));
-      box-shadow: 0 1px 4px color-mix(in srgb, var(--shade) 40%, transparent);
+      box-shadow: inset 0 1px 2px color-mix(in srgb, var(--shade) 30%, transparent);
+      &::-webkit-slider-thumb {
+        background: linear-gradient(var(--glint), color-mix(in srgb, var(--glint) 84%, var(--shade)));
+        box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--shade) 20%, transparent), 0 1px 5px color-mix(in srgb, var(--shade) 44%, transparent);
+      }
+      &:hover::-webkit-slider-thumb {
+        box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--shade) 20%, transparent), 0 0 0 5px color-mix(in srgb, var(--accent) 24%, transparent);
+      }
+      &:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 6px;
+      }
+      &:disabled {
+        opacity: 0.45;
+      }
     }
 
     /* In den Einstellungen ein Schiebeschalter */
     .check input[type="checkbox"] {
       place-content: center start;
       width: 32px;
-      height: 19px;
+      height: 18px;
       padding: 0 2px;
-    }
-    .check input[type="checkbox"]::before {
-      width: 15px;
-      height: 15px;
-      background: var(--glint);
-      clip-path: circle(50%);
-      scale: 1;
-      transition: translate 200ms var(--ease);
-    }
-    .check input[type="checkbox"]:checked::before {
-      translate: 13px 0;
+      &::before {
+        width: 14px;
+        height: 14px;
+        clip-path: circle(50%);
+        scale: 1;
+        background: var(--glint);
+      }
+      &:checked::before {
+        translate: 14px 0;
+        background: var(--glint);
+      }
     }
   }
 }

@@ -17,14 +17,49 @@
     .section {
       margin: 10px 12px 4px;
     }
-    :is(.btn, .actionbar > button) {
+    :is(.btn:not(.plan), .actionbar > button, .sort > .toggle) {
       height: 26px;
+    }
+    .sort > .menu {
+      top: 30px;
     }
     .menu button {
       padding-block: 5px;
     }
+    .menu .own button {
+      padding: 0;
+    }
     aside .body {
       gap: 13px;
+    }
+    .lrow {
+      height: 42px;
+    }
+    dialog {
+      padding: 18px;
+    }
+  }
+
+  /* Kopfzeile: gilt in jeder Anordnung, deshalb genauer als die Regeln unter css/layout */
+  :root[data-density="compact"][data-density][data-density] main > header {
+    gap: 6px;
+    & > .add {
+      height: 34px;
+    }
+    & > .add > :is(.go, .plan) {
+      height: 26px;
+      margin-right: 4px;
+    }
+    & > :is(.search, .meter) {
+      height: 30px;
+    }
+    & > .icon-btn,
+    & > .limit > .icon-btn {
+      width: 30px;
+      height: 30px;
+    }
+    & > .limit > .menu {
+      top: 36px;
     }
   }
 }

@@ -2,15 +2,31 @@
 @layer parts {
   @scope ([data-tool="glass"]) to (:scope [data-tool]) {
     .icon-btn {
-      background: linear-gradient(color-mix(in srgb, var(--glint) 9%, transparent), transparent), var(--fill-1);
-      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glint) 20%, transparent), inset 0 0 0 1px var(--stroke);
+      background: linear-gradient(var(--gloss-2), transparent 58%, var(--gloss-3)), var(--fill-1);
+      box-shadow: inset 1px 1px 1px -0.5px color-mix(in srgb, var(--glint) 55%, transparent), inset -1px -1px 1px -0.5px color-mix(in srgb, var(--glint) 26%, transparent), inset 0 0 0 1px var(--stroke), 0 2px 7px color-mix(in srgb, var(--shade) 14%, transparent);
+      &:hover:not(:disabled) {
+        color: var(--text);
+        background: linear-gradient(var(--gloss-1), var(--gloss-3) 58%, var(--gloss-2)), var(--fill-1);
+        box-shadow: inset 1px 1px 1px -0.5px color-mix(in srgb, var(--glint) 75%, transparent), inset -1px -1px 1px -0.5px color-mix(in srgb, var(--glint) 40%, transparent), inset 0 0 0 1px var(--stroke-2), 0 3px 10px color-mix(in srgb, var(--shade) 20%, transparent);
+      }
+      &[aria-expanded="true"]:not(:disabled) {
+        color: var(--text);
+        background: linear-gradient(var(--gloss-2), transparent 58%, var(--gloss-3)), color-mix(in srgb, var(--accent) 32%, transparent);
+        box-shadow: inset 1px 1px 1px -0.5px color-mix(in srgb, var(--glint) 60%, transparent), inset -1px -1px 1px -0.5px color-mix(in srgb, var(--glint) 30%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent);
+      }
+      &:active:not(:disabled) {
+        background: linear-gradient(color-mix(in srgb, var(--shade) 14%, transparent), transparent 70%), var(--fill-3);
+        box-shadow: inset 0 1px 4px color-mix(in srgb, var(--shade) 30%, transparent), inset -1px -1px 1px -0.5px color-mix(in srgb, var(--glint) 34%, transparent), inset 0 0 0 1px var(--stroke);
+      }
     }
-    .icon-btn:hover {
-      background: linear-gradient(color-mix(in srgb, var(--glint) 13%, transparent), transparent), var(--fill-3);
+
+    /* Aktives Limit behält seine Warnfarbe */
+    .icon-btn.on {
+      color: var(--warn);
     }
 
     /* In Zeilen und Menüs erst beim Überfahren */
-    :is(.row, .menu, .copyable, .head, .state) .icon-btn:not(:hover) {
+    :is(.row, .menu, .copyable, .head, .state) .icon-btn:not(:hover, :active) {
       background: none;
       box-shadow: none;
     }
@@ -21,7 +37,10 @@
     background: none;
     box-shadow: none;
   }
-  :root[data-stage="glass"][data-tool="glass"] :is(main > header, .limit) > .icon-btn:hover {
+  :root[data-stage="glass"][data-tool="glass"] :is(main > header, .limit) > .icon-btn:is(:hover, [aria-expanded="true"]) {
     background: var(--fill-2);
+  }
+  :root[data-stage="glass"][data-tool="glass"] :is(main > header, .limit) > .icon-btn:active {
+    background: var(--fill-3);
   }
 }

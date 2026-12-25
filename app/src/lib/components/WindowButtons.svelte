@@ -15,7 +15,7 @@
   <button aria-label={tr("Minimieren")} onclick={onminimize}>
     <svg viewBox="0 0 10 10"><path d="M1 5h8" /></svg>
   </button>
-  <button aria-label={tr(maximized ? "Verkleinern" : "Maximieren")} onclick={onmaximize}>
+  <button class:restore={maximized} aria-label={tr(maximized ? "Verkleinern" : "Maximieren")} onclick={onmaximize}>
     {#if maximized}
       <svg viewBox="0 0 10 10"><path d="M3 1h6v6M1 3h6v6H1z" /></svg>
     {:else}
@@ -29,6 +29,9 @@
 
 <style>
   .controls {
+    /* Rot und Weiß von Windows, in jedem Theme gleich */
+    --close: #c42b1c;
+    --on-close: #ffffff;
     display: flex;
     height: 100%;
   }
@@ -46,9 +49,15 @@
     background: var(--control-hover);
     color: var(--text);
   }
+  .controls button:active {
+    opacity: 0.7;
+  }
+  .controls button:focus-visible {
+    outline-offset: -3px;
+  }
   .controls button.close:hover {
-    background: #c42b1c;
-    color: #fff;
+    background: var(--close);
+    color: var(--on-close);
   }
   .controls svg {
     width: 10px;

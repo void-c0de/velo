@@ -4,11 +4,15 @@
     :is(.menu, .card[role="dialog"], dialog, .toast) {
       border-color: transparent;
       background: var(--dialog);
-      box-shadow: 0 10px 34px color-mix(in srgb, var(--shade) 44%, transparent);
+      box-shadow: 0 12px 38px color-mix(in srgb, var(--shade) 46%, transparent);
     }
     :is(.menu button:hover, .menu.context button:focus) {
       color: var(--on-accent);
       background: var(--accent);
+      box-shadow: none;
+    }
+    :is(.menu button:hover, .menu.context button:focus) kbd {
+      color: inherit;
     }
   }
 }

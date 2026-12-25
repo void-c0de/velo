@@ -156,6 +156,16 @@
       display: none;
     }
   }
+  /* Schwebende Karten bei kleinstem Fenster mit Detailfeld */
+  @container main (max-width: 400px) {
+    .actionbar {
+      gap: 3px;
+    }
+    .actionbar > button {
+      padding: 0 6px;
+      font-size: 12px;
+    }
+  }
   .keep {
     color: var(--text-dim);
   }

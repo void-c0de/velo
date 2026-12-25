@@ -61,6 +61,19 @@
     .controls button:nth-child(2) path {
       d: path("M1.2 6.6L5 3l3.8 3.6");
     }
+    .controls button.restore path {
+      d: path("M5 1.3L8.7 5L5 8.7L1.3 5z");
+    }
+    .controls button:active::before {
+      scale: 0.9;
+    }
+    .controls button:focus-visible {
+      outline: none;
+    }
+    .controls button:focus-visible::before {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
     .controls button.close path {
       d: path("M2 2l6 6M8 2l-6 6");
     }

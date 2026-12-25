@@ -1,12 +1,23 @@
-/* Ruhige volle Fläche ohne Rand */
+/* Ruhige volle Fläche ohne Rand und Schatten */
 @layer parts {
   @scope ([data-button="flat"]) to (:scope [data-button]) {
-    :is(.btn:not(.primary), .actionbar > button, .mini) {
-      background: var(--fill-2);
+    :is(.btn:not(.primary), .actionbar > button, .mini, .toast button, .chips button:not(.all), :is(.seg, .ifaces) button:not(.bad)) {
+      background: color-mix(in srgb, var(--text) 11%, transparent);
       box-shadow: none;
+      &:hover:not(:disabled) {
+        background: color-mix(in srgb, var(--text) 18%, transparent);
+      }
+      &:is(.sel, [aria-pressed="true"], [aria-expanded="true"]):not(:disabled) {
+        color: var(--on-accent);
+        background: var(--accent);
+      }
+      &:active:not(:disabled) {
+        background: color-mix(in srgb, var(--text) 25%, transparent);
+      }
     }
-    :is(.btn:not(.primary), .actionbar > button, .mini):hover:not(:disabled) {
-      background: var(--fill-3);
+    /* Beschriftung in ausgewählten Knöpfen */
+    :is(.btn:not(.primary), .actionbar > button, .mini, .toast button, .chips button:not(.all), :is(.seg, .ifaces) button:not(.bad)):is(.sel, [aria-pressed="true"], [aria-expanded="true"]) :is(b, .d, .ip) {
+      color: inherit;
     }
   }
 }

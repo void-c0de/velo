@@ -6,9 +6,14 @@
 @layer velo, palette, parts, frame;
 
 @layer velo {
-  :root {
+  /* „round“ sind die Maße aus den Komponenten. Steht hier auch für Proben mitten in anderen Ecken. */
+  :root,
+  [data-corners="round"] {
     --radius: 10px;
     --radius-lg: 14px;
+  }
+
+  :root {
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
     color-scheme: dark;
     font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
@@ -224,6 +229,57 @@
       transition-duration: 1ms !important;
       animation-duration: 1ms !important;
     }
+  }
+}
+
+/* Ecken: Jede Datei unter css/corners nennt nur Maße, hier steht, welches wohin gehört */
+@layer frame {
+  @scope ([data-corners]:not([data-corners="round"])) to (:scope [data-corners]) {
+    :is(.btn, .go, .icon-btn, .mini, .side, .actionbar > button, .sort > .toggle, .chips button, .phead, nav > button, .pill) {
+      border-radius: var(--r-control);
+    }
+    :is(.toast, .jobs, .files, .clear, .copyable, .state) button {
+      border-radius: var(--r-small);
+    }
+    :is(.menu button, .pick, .del, dialog li) {
+      border-radius: var(--r-item);
+    }
+    :is(.add, .search, .meter, select, input:not([type="checkbox"], [type="range"], [type="radio"], .add input, .search input)) {
+      border-radius: var(--r-field);
+    }
+    .clear {
+      border-radius: var(--r-small);
+    }
+    .menu {
+      border-radius: var(--r-popup);
+    }
+    :is(.card[role="dialog"], .overlay .card, dialog) {
+      border-radius: var(--r-dialog);
+    }
+    :is(.toast, .jobs, .files, .hint:has(> .btn), .ifaces button, .seg button) {
+      border-radius: var(--r-box);
+    }
+    :is(.row, .lrow) {
+      border-radius: var(--r-row);
+    }
+    .fi {
+      border-radius: var(--r-tile);
+    }
+    :is(.bar, .fill, .graph, input[type="range"]) {
+      border-radius: var(--r-bar);
+    }
+  }
+
+  /* Eigene Häkchen brauchen auch bei „round“ runde Ecken, die von Windows bringen ihre mit */
+  [data-toggle]:not([data-toggle="velo"]) input[type="checkbox"] {
+    border-radius: var(--r-check, 4px);
+  }
+  :is([data-toggle="glass"], [data-toggle="flat"], [data-toggle="outline"]) .check input[type="checkbox"] {
+    border-radius: var(--r-switch, 999px);
+  }
+
+  .btn.danger:hover:not(:disabled) {
+    color: var(--bad);
   }
 }
 

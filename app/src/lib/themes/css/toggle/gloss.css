@@ -8,33 +8,51 @@
       width: 16px;
       height: 16px;
       background: linear-gradient(var(--gloss-1), var(--gloss-2) 48%, transparent 50%, var(--gloss-3)), var(--sunken);
-      box-shadow: inset 0 0 0 1px var(--text-faint);
-    }
-    input[type="checkbox"]::before {
-      content: "";
-      width: 11px;
-      height: 11px;
-      background: var(--accent);
-      clip-path: polygon(14% 47%, 39% 72%, 86% 21%, 96% 31%, 40% 90%, 4% 56%);
-      scale: 0;
-      transition: scale 140ms var(--ease);
-    }
-    input[type="checkbox"]:checked {
-      background: linear-gradient(var(--gloss-1), var(--gloss-2) 48%, transparent 50%, var(--gloss-3)), var(--sunken);
-      box-shadow: inset 0 0 0 1px var(--accent);
-    }
-    input[type="checkbox"]:checked::before {
-      scale: 1;
-    }
-    input[type="checkbox"]:disabled {
-      opacity: 0.45;
+      box-shadow: inset 0 0 0 1px var(--text-faint), inset 0 0 0 2px color-mix(in srgb, var(--glint) 28%, transparent);
+      transition: background 140ms var(--ease), box-shadow 140ms var(--ease);
+      &::before {
+        content: "";
+        width: 11px;
+        height: 11px;
+        background: var(--accent);
+        clip-path: polygon(14% 47%, 39% 72%, 86% 21%, 96% 31%, 40% 90%, 4% 56%);
+        scale: 0;
+        transition: scale 140ms var(--ease), translate 200ms var(--ease);
+      }
+      &:hover:not(:disabled) {
+        box-shadow: inset 0 0 0 1px var(--accent), inset 0 0 4px color-mix(in srgb, var(--accent) 60%, transparent);
+      }
+      &:checked {
+        background: linear-gradient(var(--gloss-1), var(--gloss-2) 48%, transparent 50%, var(--gloss-3)), color-mix(in srgb, var(--sunken) 80%, var(--accent));
+        box-shadow: inset 0 0 0 1px var(--accent), inset 0 0 0 2px color-mix(in srgb, var(--glint) 28%, transparent);
+      }
+      &:checked::before {
+        scale: 1;
+      }
+      &:active:not(:disabled)::before {
+        scale: 0.8;
+      }
+      &:disabled {
+        opacity: 0.45;
+      }
     }
     input[type="range"] {
-      background: var(--fill-3);
-    }
-    input[type="range"]::-webkit-slider-thumb {
-      background: linear-gradient(var(--gloss-1), var(--gloss-2) 48%, transparent 50%, var(--gloss-3)), var(--accent);
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 62%, var(--shade)), 0 1px 2px color-mix(in srgb, var(--shade) 30%, transparent);
+      background: var(--sunken);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 26%, transparent), inset 0 1px 2px color-mix(in srgb, var(--shade) 26%, transparent);
+      &::-webkit-slider-thumb {
+        background: linear-gradient(var(--gloss-1), var(--gloss-2) 48%, transparent 50%, var(--gloss-3)), var(--accent);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 62%, var(--shade)), inset 0 0 0 2px color-mix(in srgb, var(--glint) 34%, transparent), 0 1px 2px color-mix(in srgb, var(--shade) 34%, transparent);
+      }
+      &:hover::-webkit-slider-thumb {
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 62%, var(--shade)), inset 0 0 0 2px color-mix(in srgb, var(--glint) 50%, transparent), 0 0 7px color-mix(in srgb, var(--accent) 70%, transparent);
+      }
+      &:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 6px;
+      }
+      &:disabled {
+        opacity: 0.45;
+      }
     }
   }
 }

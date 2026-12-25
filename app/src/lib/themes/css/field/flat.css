@@ -1,17 +1,24 @@
-/* Volle Fläche, im Fokus eine Linie unten */
+/* Volle Fläche ohne Rand, im Fokus in der Akzentfarbe */
 @layer parts {
   @scope ([data-field="flat"]) to (:scope [data-field]) {
     :is(.add, .search, .meter, select, input:not([type="checkbox"], [type="range"], [type="radio"], .add input, .search input)) {
       border-color: transparent;
-      background-color: var(--fill-2);
+      background-color: color-mix(in srgb, var(--text) 9%, transparent);
       box-shadow: none;
+      &:hover:not(.meter, :disabled) {
+      background-color: color-mix(in srgb, var(--text) 14%, transparent);
+      }
+      &:disabled {
+        opacity: 0.5;
+      }
     }
     :is(.add:focus-within, .search:focus-within, select:focus-visible, input:not([type="checkbox"], [type="range"], [type="radio"], .add input, .search input):focus) {
-      background-color: var(--fill-3);
-      box-shadow: inset 0 -2px 0 var(--accent);
+      background-color: color-mix(in srgb, var(--accent) 20%, transparent);
+      box-shadow: inset 0 0 0 2px var(--accent);
+      outline: 2px solid transparent;
     }
     input[aria-invalid="true"] {
-      box-shadow: inset 0 0 0 1px var(--bad);
+      box-shadow: inset 0 0 0 1.5px var(--bad);
     }
   }
 }

@@ -9,32 +9,50 @@
       height: 16px;
       background: var(--sunken);
       box-shadow: inset 0 0 0 1px var(--text-faint);
-    }
-    input[type="checkbox"]::before {
-      content: "";
-      width: 11px;
-      height: 11px;
-      background: var(--text);
-      clip-path: polygon(14% 47%, 39% 72%, 86% 21%, 96% 31%, 40% 90%, 4% 56%);
-      scale: 0;
-      transition: scale 140ms var(--ease);
-    }
-    input[type="checkbox"]:checked {
-      background: color-mix(in srgb, var(--accent) 34%, transparent);
-      box-shadow: inset 0 0 0 1px var(--accent);
-    }
-    input[type="checkbox"]:checked::before {
-      scale: 1;
-    }
-    input[type="checkbox"]:disabled {
-      opacity: 0.45;
+      transition: background 140ms var(--ease), box-shadow 140ms var(--ease);
+      &::before {
+        content: "";
+        width: 11px;
+        height: 11px;
+        background: var(--text);
+        clip-path: polygon(14% 47%, 39% 72%, 86% 21%, 96% 31%, 40% 90%, 4% 56%);
+        scale: 0;
+        transition: scale 140ms var(--ease), translate 200ms var(--ease);
+      }
+      &:hover:not(:disabled) {
+        box-shadow: inset 0 0 0 1px var(--accent);
+      }
+      &:checked {
+        background: color-mix(in srgb, var(--accent) 40%, transparent);
+        box-shadow: inset 0 0 0 1px var(--accent);
+      }
+      &:checked::before {
+        scale: 1;
+      }
+      &:active:not(:disabled)::before {
+        scale: 0.8;
+      }
+      &:disabled {
+        opacity: 0.45;
+      }
     }
     input[type="range"] {
       background: var(--fill-3);
-    }
-    input[type="range"]::-webkit-slider-thumb {
-      background: var(--raised);
-      box-shadow: inset 0 0 0 1px var(--accent), 0 1px 2px color-mix(in srgb, var(--shade) 30%, transparent);
+      box-shadow: inset 0 0 0 1px var(--stroke);
+      &::-webkit-slider-thumb {
+        background: var(--raised);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 46%, transparent), 0 1px 2px color-mix(in srgb, var(--shade) 30%, transparent);
+      }
+      &:hover::-webkit-slider-thumb {
+        box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);
+      }
+      &:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 6px;
+      }
+      &:disabled {
+        opacity: 0.45;
+      }
     }
   }
 }

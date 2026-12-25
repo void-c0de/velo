@@ -107,7 +107,7 @@
     z-index: 50;
     display: grid;
     place-items: center;
-    background: rgba(10, 12, 24, 0.55);
+    background: var(--scrim);
     pointer-events: none;
   }
   .card {

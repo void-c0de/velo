@@ -1,10 +1,22 @@
-/* Volle Fläche ohne Verlauf und Schatten */
+/* Ruhige volle Fläche, ohne Rand, Verlauf und Schatten */
 @layer parts {
   @scope ([data-primary="flat"]) to (:scope [data-primary]) {
-    .go, .btn.primary {
+    :is(.go, .btn.primary) {
       color: var(--on-accent);
       background: var(--accent);
       box-shadow: none;
+      &:hover:not(:disabled) {
+        background: color-mix(in srgb, var(--accent) 86%, var(--text));
+        filter: none;
+      }
+      &:active:not(:disabled) {
+        background: color-mix(in srgb, var(--accent) 84%, var(--shade));
+      }
+      &:disabled {
+        color: var(--text-dim);
+        background: color-mix(in srgb, var(--text) 14%, transparent);
+        opacity: 0.7;
+      }
     }
   }
 }
