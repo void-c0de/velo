@@ -2,6 +2,7 @@
 // zeigt je nach Theme eine bewegte Szene. Zeichnet nur, wenn sich etwas geändert hat.
 
 import { Drops } from "./drops";
+import type { LookSettings } from "./blocks";
 import type { Glass, Look } from "./glass";
 import { AURORA, BLUR, DROP_FRAG, DROP_VERT, GLASS, PLAIN, PRISMA, RAIN, VERT } from "./shaders";
 
@@ -28,6 +29,13 @@ interface Prog {
 }
 
 const MAX_PANES = 11;
+
+/** Bilder pro Sekunde (0: gar keine) und Tempo der Szene (0: steht) */
+export function pace(motion: LookSettings["motion"], now: { focused: boolean; hidden: boolean; reduced: boolean }): { fps: number; speed: number } {
+  const still = motion === "still" || now.reduced;
+  const top = motion === "calm" ? 30 : 60;
+  return { fps: now.hidden ? 0 : now.focused ? top : Math.min(top, 20), speed: still ? 0 : motion === "calm" ? 0.5 : 1 };
+}
 
 export class Stage {
   #gl: WebGL2RenderingContext;
@@ -58,6 +66,10 @@ export class Stage {
   /** 0 bis 1, wie schnell gerade geladen wird */
   energy = 0;
   #energy = 0;
+  /** Tempo der Szene, 0 = Standbild: Dann zeichnet die Leinwand nur bei Änderungen */
+  speed = 1;
+  /** Wird gerufen, sobald es etwas Neues zu zeichnen gibt */
+  wake = () => {};
 
   constructor(readonly canvas: HTMLCanvasElement) {
     const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, powerPreference: "low-power" });
@@ -88,18 +100,24 @@ export class Stage {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([30, 36, 52, 255]));
   }
 
+  /** Der Grafiktreiber hat die Leinwand weggenommen (Neustart des Treibers, Ruhezustand) */
+  get lost() {
+    return this.#gl.isContextLost();
+  }
+
   set look(look: Look) {
     this.#look = look;
-    this.#dirty = true;
+    this.touch();
   }
 
   /** Bewegt sich die Szene von selbst? */
   get alive() {
-    return !!this.#look && this.#look.scene !== "wall" && this.#look.scene !== "plain";
+    return this.speed > 0 && !!this.#look && this.#look.scene !== "wall" && this.#look.scene !== "plain";
   }
 
   touch() {
     this.#dirty = true;
+    this.wake();
   }
 
   size(w: number, h: number, dpr: number) {
@@ -123,26 +141,27 @@ export class Stage {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     const k = Math.min(1, 1440 / mon.h);
     this.#blur(this.#wall, "w", Math.round((mon.w * k) / 4), Math.round((mon.h * k) / 4));
-    this.#dirty = true;
+    this.touch();
   }
 
   /** Zeichnet ein Bild. Gibt zurück, ob gleich noch eins nötig ist. */
   frame(now: number): boolean {
     const look = this.#look;
     if (!look) return false;
-    const dt = Math.min(0.05, Math.max(0, (now - this.#last) / 1000));
+    const dt = Math.min(0.1, Math.max(0, (now - this.#last) / 1000));
     this.#last = now;
     const moving = this.#glide(dt);
     if (!this.#dirty && !this.alive && !moving) return false;
     this.#dirty = false;
-    this.#time += dt * (1 + 1.7 * this.#energy);
+    const step = dt * this.speed;
+    this.#time += step * (1 + 1.7 * this.#energy);
     const gl = this.#gl;
     gl.disable(gl.BLEND);
     let set = { sharp: this.#wall, mid: this.#targets.get("w1")?.tex ?? this.#wall, soft: this.#targets.get("w2")?.tex ?? this.#wall };
     if (look.scene !== "wall") {
       const k = look.scene === "rain" ? this.dpr : 0.6 * this.dpr;
       const scene = this.#target("scene", Math.round(this.w * k), Math.round(this.h * k));
-      if (look.scene === "rain") this.#rain(dt);
+      if (look.scene === "rain") this.#rain(step);
       this.#use(look.scene, { aurora: AURORA, prisma: PRISMA, rain: RAIN, plain: PLAIN }[look.scene], scene, {
         ...this.#shared(),
         ...this.#textures(set),
@@ -160,6 +179,7 @@ export class Stage {
       ...this.#shared(),
       ...this.#textures(set),
       uN: panes.length,
+      uLimit: [look.limit, look.light ? 1 : -1],
       uSpace: look.scene === "wall" ? 0 : 1,
       uOpen: look.open ? 1 : 0,
       "uRect[0]": panes.flatMap((p) => [p.x, p.y, p.w, p.h]),
@@ -178,6 +198,7 @@ export class Stage {
 
   /** Licht und Energie laufen ihrem Ziel weich hinterher */
   #glide(dt: number): boolean {
+    if (!this.speed) return false;
     const dx = this.mouse.x - this.w / 2;
     const dy = this.mouse.y - this.h * 0.62;
     const l = Math.hypot(dx, dy) || 1;
@@ -201,6 +222,7 @@ export class Stage {
       uTime: this.#time,
       uEnergy: this.#energy,
       uDpr: this.dpr,
+      uDay: this.#look?.light ? 1 : 0,
     };
   }
 
@@ -222,7 +244,8 @@ export class Stage {
     if (d.w !== this.w || d.h !== this.h) d.resize(this.w, this.h);
     // Beim ersten Mal ist die Scheibe schon nass
     if (!d.list.length) for (let i = 0; i < 260; i++) d.step(0.05, 0.6);
-    d.step(dt, this.#energy);
+    // Kleine Schritte, sonst springen die Tropfen bei wenigen Bildern
+    for (let left = dt; left > 0; left -= 0.05) d.step(Math.min(left, 0.05), this.#energy);
     let n = 0;
     for (const o of d.list) this.#dropData.set([o.x, o.y, o.r * 1.12, Math.min(1, o.r / 20), Math.min(0.55, o.v / 420)], n++ * 5);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.#dropBuf);

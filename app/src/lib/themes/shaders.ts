@@ -44,7 +44,7 @@ const COMMON = `#version 300 es
 precision highp float;
 in vec2 v; out vec4 o;
 uniform vec2 uRes, uWin, uMon, uMouse, uLight;
-uniform float uTime, uEnergy, uDpr;
+uniform float uTime, uEnergy, uDpr, uDay;
 uniform sampler2D uW0, uB1, uB2;
 ${NOISE}`;
 
@@ -102,10 +102,26 @@ void main() {
     c *= smoothstep(-.01, .02, r.y - near);
     c += vec3(.004, .010, .018);
   }
-  o = vec4(c / (1. + .32 * c), 1.);
+  c = c / (1. + .32 * c);
+  if (uDay > .5) {
+    // Heller Ton: derselbe See im Morgenlicht, das Nordlicht als zarter Farbschleier
+    vec3 dawn = mix(vec3(1., .915, .845), vec3(.70, .855, .965), smoothstep(.12, .95, p.y));
+    float far = ridge(p.x, 2.1, .16, .235), near = ridge(p.x + 9., 3.4, .13, .172);
+    vec2 r = p.y > shore ? p : vec2(p.x + (noise(vec2(p.x * 9., p.y * 160. - t)) - .5) * .02, shore + (shore - p.y) * 2.6);
+    vec3 veil = curtain(r, t) * (.55 + .5 * uEnergy); veil /= 1. + veil;
+    vec3 day = p.y > shore ? dawn : mix(vec3(.70, .855, .965), vec3(1., .915, .845), smoothstep(shore + .3, shore, r.y)) * .97;
+    float strong = max(veil.r, max(veil.g, veil.b));
+    day *= mix(vec3(1.), veil / max(strong, .001) * .55 + .45, strong * .85);
+    if (p.y > shore) {
+      day = mix(day, mix(vec3(.60, .74, .85), dawn, .30), smoothstep(.0025, -.0025, p.y - far));
+      day = mix(day, vec3(.40, .57, .69), smoothstep(.0025, -.0025, p.y - near) * .9);
+    } else day = mix(day, vec3(.50, .66, .77), .55 * smoothstep(.02, -.01, r.y - near));
+    c = day;
+  }
+  o = vec4(c, 1.);
 }`;
 
-/** Schwarzer Perlmutt: dunkle Seidenfalten, auf den Kämmen schimmert Licht in Perlfarben */
+/** Perlmutt: Seidenfalten, auf den Kämmen schimmert Licht in Perlfarben. Dunkel schwarz, hell weiß. */
 export const PRISMA = `${COMMON}
 ${PEARL}
 float fold(vec2 p, float t) {
@@ -126,7 +142,15 @@ void main() {
   c += film * pow(s, 7.) * smoothstep(.01, .42, slope) * (.66 + .34 * uEnergy);
   c += mix(film, vec3(1.), .35) * pow(s, 60.) * .42 * smoothstep(.02, .25, slope);
   c += film * .055 * exp(-dot(p - m, p - m) * 2.4);
-  o = vec4(c / (1. + .3 * c), 1.);
+  c = c / (1. + .3 * c);
+  if (uDay > .5) {
+    // Auf Weiß färbt das Licht, statt zu leuchten
+    float crest = pow(s, 5.) * smoothstep(.01, .40, slope);
+    c = mix(vec3(.835, .830, .885), vec3(.992, .985, 1.), smoothstep(.05, .95, h * .72 + .28 * n.y + .14));
+    c *= mix(vec3(1.), film, .62 * crest + .16 * h);
+    c += .30 * pow(s, 60.) * smoothstep(.02, .25, slope);
+  }
+  o = vec4(c, 1.);
 }`;
 
 /** Ruhiger Verlauf aus der Palette, damit Glas auch ohne Bild etwas zum Brechen hat */
@@ -136,7 +160,9 @@ void main() {
   vec2 p = vec2(v.x * uRes.x / uRes.y, v.y);
   float glow = exp(-dot(p - vec2(uRes.x / uRes.y * .86, 1.05), p - vec2(uRes.x / uRes.y * .86, 1.05)) * 1.6);
   float low = exp(-dot(p - vec2(.1, -.1), p - vec2(.1, -.1)) * 2.2);
-  o = vec4(mix(uBase.rgb, uAccent.rgb, .16 * glow + .07 * low), 1.);
+  // Breite Lichtbahnen, sonst hat das Glas nichts zum Brechen
+  float band = smoothstep(.0, 1., sin((p.x * .8 + p.y * 1.3) * 3.4 + .6 * sin(p.x * 2.1)) * .5 + .5);
+  o = vec4(mix(uBase.rgb, uAccent.rgb, .26 * glow + .12 * low + .055 * band), 1.);
 }`;
 
 /** Regen auf der Scheibe: beschlagenes Glas, Tropfen wischen es frei und brechen das Bild dahinter */
@@ -151,6 +177,8 @@ void main() {
   vec3 c = mix(near, mix(mid, far, .62) * .92 + vec3(.022, .028, .040), smoothstep(.05, .95, fog));
   float grain = noise(q * .9) * noise(q * .31 + 9.);
   c += fog * (grain - .25) * .022;
+  // Heller Ton: weißer Nebel statt Nacht
+  if (uDay > .5) c = mix(sqrt(c), vec3(.90, .93, .97), .42 + .28 * fog);
   vec4 d = texture(uDrops, v);
   if (d.a > .02) {
     vec2 n = (d.rg / d.a - .5) * 2.;
@@ -162,6 +190,7 @@ void main() {
     s *= mix(1.10, .34, smoothstep(.40, 1.04, r));
     s += pow(max(dot(normalize(vec3(n, .72)), normalize(vec3(-.45, -.62, .75))), 0.), 30.) * .95;
     s += smoothstep(.50, .92, r) * max(n.y, 0.) * (far * 1.3 + .05);
+    if (uDay > .5) s = mix(sqrt(clamp(s, 0., 1.)), vec3(.96, .98, 1.), .30);
     c = mix(c, s, smoothstep(.25, .62, d.a));
   }
   o = vec4(c, 1.);
@@ -200,7 +229,7 @@ const int MAX = 12;
 uniform int uN, uSpace, uOpen;
 uniform vec4 uRect[MAX]; uniform vec2 uInfo[MAX];
 uniform vec4 uTint[4], uOpt[4], uLit[4], uExtra[4];
-uniform vec4 uInset;
+uniform vec2 uLimit;
 
 vec4 cubic(sampler2D s, vec2 uv) {
   vec2 sz = vec2(textureSize(s, 0)); vec2 p = uv * sz - .5; vec2 f = fract(p); p -= f;
@@ -222,32 +251,51 @@ float box(vec2 q, vec4 r, float rad, out vec2 n) {
   return l + min(max(d.x, d.y), 0.) - rad;
 }
 ${PEARL}
-vec3 glass(vec2 q, vec4 r, float d, vec2 n, int k) {
+// Grund unter Schrift: nie heller (dunkler Ton) oder dunkler (heller Ton) als die Grenze, weich ab dem Knie.
+// Dieselbe Rechnung steht als tame() in glass.ts, dort prüft ein Test alle Mischungen.
+vec3 tame(vec3 c, vec3 to) {
+  const vec3 W = vec3(.2126, .7152, .0722);
+  vec3 a = pow(clamp(c, 0., 1.), vec3(2.2)), b = pow(to, vec3(2.2));
+  float s = uLimit.y > 0. ? 1. : 0.;
+  float d = abs(s - dot(a, W)), top = abs(s - uLimit.x), knee = top * .55;
+  if (d <= knee) return c;
+  float want = knee + (top - knee) * (1. - exp(-(d - knee) / (top - knee)));
+  float t = clamp((want - d) / min(abs(s - dot(b, W)) - d, -1e-4), 0., 1.);
+  return pow(mix(a, b, t), vec3(1. / 2.2));
+}
+/** Licht auf der Scheibe, getrennt von ihrer Fläche: Vor dem Glas von Windows malen wir nur das Licht */
+vec4 glass(vec2 q, vec4 r, float d, vec2 n, int k) {
   vec4 opt = uOpt[k], lit = uLit[k], ex = uExtra[k];
   float bevel = opt.z, t = clamp(-d / bevel, 0., 1.), p = pow(1. - t, 2.6);
   // Wölbung: am Rand zeigt das Glas, was weiter innen liegt
   vec2 off = -n * opt.w * p;
   float blur = opt.x * (1. - .55 * p);
-  vec3 c = back(q + off, blur);
-  if (lit.x > 0.) c = vec3(back(q + off * (1. - lit.x), blur).r, c.g, back(q + off * (1. + lit.x), blur).b);
-  float l = dot(c, vec3(.2126, .7152, .0722));
-  c = max(mix(vec3(l), c, opt.y), 0.);
   vec4 tint = uTint[k];
+  vec3 c = uOpen == 1 ? tint.rgb : back(q + off, blur);
+  if (lit.x > 0. && uOpen == 0) c = vec3(back(q + off * (1. - lit.x), blur).r, c.g, back(q + off * (1. + lit.x), blur).b);
+  float l = dot(c, vec3(.2126, .7152, .0722));
+  if (uOpen == 0) c = max(mix(vec3(l), c, opt.y), 0.);
   c = mix(c, tint.rgb, tint.a * (1. - .30 * p));
   // Glanzkante folgt dem Licht, gegenüber ein schwächerer Widerschein
   float a = dot(n, uLight);
   float rim = smoothstep(1.35, .25, abs(d + .75));
   float spec = pow(max(a, 0.), 1.6) + .55 * pow(max(-a, 0.), 2.4) + .09;
   vec3 hue = mix(vec3(1.), pearl(atan(n.y, n.x) * .16 + dot(q, vec2(.0011, .0007)) + uLight.x * .2), ex.x);
-  c += hue * lit.y * rim * spec;
-  c += hue * lit.y * .20 * exp(d / (bevel * .30)) * (pow(max(a, 0.), 1.4) + .5 * pow(max(-a, 0.), 2.));
+  c = min(c, 1.);
+  vec3 shine = hue * lit.y * rim * spec;
+  vec3 glow = hue * lit.y * .20 * exp(d / (bevel * .30)) * (pow(max(a, 0.), 1.4) + .5 * pow(max(-a, 0.), 2.));
   // Dunkler Saum innen gibt dem Glas Dicke
   c *= 1. - ex.y * exp(-abs(d + bevel * .42) / (bevel * .22)) * .5;
   if (lit.z > 0.) {
     float y = (q.y - r.y) / max(ex.z, 1.);
-    c += lit.z * (y < .5 ? mix(.46, .20, y * 2.) : .04 * max(0., 1. - y)) * step(0., y) * smoothstep(1., .92, y);
+    glow += lit.z * (y < .5 ? mix(.46, .20, y * 2.) : .04 * max(0., 1. - y)) * step(0., y) * smoothstep(1., .92, y);
   }
-  return c;
+  if (uOpen == 1) {
+    float a = tint.a * (1. - .30 * p), m = clamp(max(glow.r + shine.r, max(glow.g + shine.g, glow.b + shine.b)), 0., 1.);
+    a = a + (1. - a) * m;
+    return vec4(tame(c + glow, tint.rgb) + shine, a);
+  }
+  return vec4(tame(c + glow, tint.rgb) + shine, 1.);
 }
 void main() {
   vec2 q = vec2(v.x, 1. - v.y) * uRes, n;
@@ -255,18 +303,19 @@ void main() {
   float d = box(q, uRect[0], uInfo[0].x, n);
   float alpha = smoothstep(aa, -aa, d);
   if (alpha <= 0.) { o = vec4(0.); return; }
-  vec3 c = glass(q, uRect[0], d, n, 0);
-  // „offen“: Zwischen den Scheiben bleibt das Fensterglas von Windows sichtbar
-  float cover = uOpen == 1 ? 0. : 1.;
+  // „offen“: Zwischen den Scheiben bleibt das Fensterglas von Windows sichtbar. Alles vormultipliziert.
+  vec4 c = uOpen == 1 ? vec4(0.) : glass(q, uRect[0], d, n, 0);
   for (int i = 1; i < uN; i++) {
     int k = int(uInfo[i].y); vec4 r = uRect[i]; float rad = uInfo[i].x;
     float ds = box(q - vec2(0., uLit[k].w * 10.), r, rad, n);
     float dp = box(q, r, rad, n);
-    if (dp > 0.) c *= 1. - .34 * uLit[k].w * exp(-max(ds, 0.) / (6. + 20. * uLit[k].w));
-    cover = max(cover, smoothstep(aa, -aa, dp));
-    if (dp < aa) c = mix(c, glass(q, r, dp, n, k), smoothstep(aa, -aa, dp));
+    if (dp > 0.) {
+      float dark = .34 * uLit[k].w * exp(-max(ds, 0.) / (6. + 20. * uLit[k].w));
+      c = vec4(c.rgb * (1. - dark), c.a + (1. - c.a) * dark);
+    }
+    if (dp < aa) { vec4 g = glass(q, r, dp, n, k); c = mix(c, vec4(g.rgb * g.a, g.a), smoothstep(aa, -aa, dp)); }
   }
-  alpha *= cover;
-  c += (hash(q + fract(uTime)) - .5) / 200.;
-  o = vec4(clamp(c, 0., 1.) * alpha, alpha);
+  c.rgb += (hash(q + fract(uTime)) - .5) / 200. * c.a;
+  c = clamp(c, 0., 1.);
+  o = vec4(min(c.rgb, c.a), c.a) * alpha;
 }`;

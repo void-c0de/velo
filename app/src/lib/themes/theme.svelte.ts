@@ -128,9 +128,9 @@ class Theme {
     this.#trial = value === null ? rest : { ...rest, [block]: value };
   }
 
-  /** Die Leinwand geht hier nicht: deckende Flächen statt Glas */
-  withoutStage() {
-    this.#noStage = true;
+  /** Die Leinwand geht hier nicht: deckende Flächen statt Glas. `false`: neuer Versuch. */
+  withoutStage(off = true) {
+    this.#noStage = off;
   }
 
   /** Überträgt alles ans Dokument. Läuft in einem Effekt der Hauptseite. */
@@ -147,7 +147,7 @@ class Theme {
     else root.dataset.stage = this.#noStage ? "off" : isGlass(blocks) ? "glass" : "scene";
     const css = getComputedStyle(root);
     const color = (name: string) => parseHex(css.getPropertyValue(name)) ?? [0.1, 0.1, 0.13];
-    this.look = wanted && !this.#noStage ? compose(blocks, { base: color("--base"), panel: color("--panel"), accent: color("--accent") }) : null;
+    this.look = wanted && !this.#noStage ? compose(blocks, { base: color("--base"), panel: color("--panel"), accent: color("--accent"), dim: css.getPropertyValue("--text-dim").trim(), faint: css.getPropertyValue("--text-faint").trim() }) : null;
     this.#remember(blocks, vars);
     this.#tell();
     this.rev = ++this.#count;

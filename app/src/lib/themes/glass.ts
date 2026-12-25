@@ -1,7 +1,7 @@
 // Baut aus den Bausteinen, was der Glas-Zeichner (stage.ts) wissen muss.
 
 import type { Blocks } from "./blocks";
-import type { Rgb } from "./color";
+import { contrast, over, type Rgb } from "./color";
 import { windowRadius } from "./resolve";
 
 /** Eigenschaften einer Glassorte */
@@ -33,6 +33,10 @@ export interface Look {
   scene: "wall" | "aurora" | "prisma" | "rain" | "plain";
   /** Nur die Scheiben zeichnen, dazwischen bleibt das Fensterglas von Windows sichtbar */
   open: boolean;
+  /** Braucht das Hintergrundbild von Windows */
+  picture: boolean;
+  /** Hellste (dunkler Ton) oder dunkelste (heller Ton) Fläche unter Schrift, als Leuchtdichte nach WCAG */
+  limit: number;
   /** Eckenradius des Fensters */
   radius: number;
   light: boolean;
@@ -51,6 +55,9 @@ export interface Paint {
   base: Rgb;
   panel: Rgb;
   accent: Rgb;
+  /** Gedämpfte Schrift, wie sie im CSS steht („#rrggbb“ oder „rgba(…)“) */
+  dim: string;
+  faint: string;
 }
 
 type Sort = Omit<Glass, "tint"> & { a: number };
@@ -109,6 +116,47 @@ function panes(b: Blocks): Look["panes"] {
   return out;
 }
 
+const gray = (v: number) => "#" + Math.round(v * 255).toString(16).padStart(2, "0").repeat(3);
+
+/**
+ * Wie hell der Grund werden darf, damit gedämpfte Schrift lesbar bleibt. Etwas strenger als 4,5 und 3,
+ * weil bunte Flächen gleicher Leuchtdichte schlechter tragen als graue.
+ */
+function limitFor(paint: Paint, light: boolean): number {
+  const good = (v: number) => contrast(over(paint.dim, gray(v)), gray(v)) >= 5 && contrast(over(paint.faint, gray(v)), gray(v)) >= 3.35;
+  // Akzent und Zustandsfarben brauchen auch noch Abstand: nie heller als 0,08, nie dunkler als 0,5
+  let v = light ? 0.735 : 0.313;
+  while (!good(v) && v > 0.02 && v < 0.98) v += light ? 0.01 : -0.01;
+  return v ** 2.2;
+}
+
+const lum = (c: number[]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+
+/** Dieselbe Rechnung wie `tame` im Shader GLASS: hält den Grund unter Schrift in der Grenze, weich ab dem Knie. */
+function tame(c: Rgb, to: Rgb, { limit, light }: Pick<Look, "limit" | "light">): Rgb {
+  const a = c.map((v) => v ** 2.2);
+  const b = to.map((v) => v ** 2.2);
+  const far = (l: number) => (light ? 1 - l : l);
+  const d = far(lum(a));
+  const max = far(limit);
+  const knee = max * 0.55;
+  if (d <= knee) return c;
+  const want = knee + (max - knee) * (1 - Math.exp(-(d - knee) / (max - knee)));
+  const t = Math.min(1, Math.max(0, (want - d) / Math.min(far(lum(b)) - d, -1e-4)));
+  return a.map((v, i) => (v + (b[i] - v) * t) ** (1 / 2.2)) as Rgb;
+}
+
+/** Farbe einer Glasfläche vor einem einfarbigen Bild, `gloss` 1 = mitten im Lackglanz. Für die Prüfung der Lesbarkeit. */
+export function shade(picture: Rgb, g: Glass, look: Pick<Look, "limit" | "light">, gloss: number): Rgb {
+  const l = lum(picture);
+  const to = g.tint.slice(0, 3) as Rgb;
+  const c = picture.map((v, i) => {
+    const s = Math.max(0, l + (v - l) * g.sat);
+    return Math.min(1, s + (to[i] - s) * g.tint[3] + (g.gloss ?? 0) * 0.46 * gloss);
+  }) as Rgb;
+  return tame(c, to, look);
+}
+
 export function compose(b: Blocks, paint: Paint): Look {
   const light = b.tone === "light";
   const sort = SORTS[b.glass];
@@ -125,13 +173,19 @@ export function compose(b: Blocks, paint: Paint): Look {
   const more = (a: number) => (light ? Math.min(1, a + (1 - a) * 0.35) : a);
   let ground = make(sort.window, paint.base, b.glass === "gloss" ? sort.window.a : more(sort.window.a));
   if (moves(b.scene)) {
-    // Die Szene selbst ist die Schau. Ohne Scheiben liegt der Text direkt darauf und braucht Ruhe.
-    const bare = b.glass === "none" ? 0.62 : 0;
-    ground = { ...make({ blur: bare ? 1.3 : 0, sat: 1.05, bevel: 14, bend: 10, rim: b.scene === "prisma" ? 0.7 : 0.36, a: 0 }, paint.base), tint: [...paint.base, light ? Math.max(0.6, bare) : bare] };
+    // Die Szene selbst ist die Schau. Wo Schrift direkt auf ihr liegt, braucht sie Ruhe.
+    const calm = b.glass === "none" || b.layout === "classic";
+    const gloss = b.glass === "gloss";
+    ground = {
+      ...make({ ...(gloss ? sort.window : {}), blur: calm ? 1.35 : 0, sat: 1.05, bevel: gloss ? 9 : 14, bend: 10, rim: b.scene === "prisma" ? 0.7 : gloss ? 0.6 : 0.36, a: 0 }, paint.base),
+      tint: [...paint.base, calm ? (b.glass === "none" ? 0.5 : 0.34) : light ? 0.12 : 0],
+    };
   }
   return {
     scene: b.scene === "wallpaper" || b.scene === "window" ? "wall" : b.scene,
     open: b.scene === "window",
+    picture: b.scene === "wallpaper" || b.scene === "rain",
+    limit: limitFor(paint, light),
     radius: windowRadius(b),
     light,
     base: paint.base,

@@ -1,7 +1,14 @@
 /* Deckend, ganz ohne Glas */
 @layer frame {
   :root[data-glass="solid"] {
-    &[data-layout="classic"] .shell {
+    /* Mit Leinwand bleibt der Hintergrund an Titelleiste und Seitenleiste sichtbar, sonst sähe man ihn nie */
+    &[data-stage="scene"][data-layout="classic"] main {
+      background: var(--base);
+      border-top-left-radius: var(--panel-radius, 10px);
+      border-bottom-right-radius: var(--window-radius);
+      box-shadow: 0 0 0 1px var(--stroke);
+    }
+    &:not([data-stage="scene"])[data-layout="classic"] .shell {
       border-radius: var(--window-radius);
       background: var(--base);
     }
