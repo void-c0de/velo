@@ -27,7 +27,7 @@
   import ThemeStage from "$lib/components/ThemeStage.svelte";
   import { dl } from "$lib/downloads.svelte";
   import { extension } from "$lib/extension.svelte";
-  import { dialogOpen, inField, isReload, isTyping, listFocus, nativeDialogOpen, onButton, rowOf } from "$lib/focus";
+  import { dialogOpen, inField, inPanel, isReload, isTyping, listFocus, nativeDialogOpen, onButton, rowOf } from "$lib/focus";
   import { keyAction, rowToFold } from "$lib/keys";
   import { grabber } from "$lib/linkgrabber.svelte";
   import { gsap, reduced } from "$lib/motion";
@@ -66,7 +66,7 @@
   function onKey(e: KeyboardEvent) {
     const focus = rowOf(e.target);
     const row = dl.rowForKey(focus, listFocus.framed);
-    const action = keyAction(e, { dialog: dialogOpen(), field: inField(e), button: onButton(e), row, marked: dl.markedItems.length });
+    const action = keyAction(e, { dialog: dialogOpen(), field: inField(e) || inPanel(e), button: onButton(e), row, marked: dl.markedItems.length });
     if (!action) return;
     if (action === "select") {
       if (dl.selectByKey(e)) e.preventDefault();

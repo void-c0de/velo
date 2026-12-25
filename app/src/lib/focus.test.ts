@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dialogOpen, freshClick, inField, isReload, isTyping, menu, menuStep, nativeDialogOpen, onButton } from "./focus";
+import { dialogOpen, freshClick, inField, inPanel, isReload, isTyping, menu, menuStep, nativeDialogOpen, onButton } from "./focus";
 
 afterEach(() => void vi.unstubAllGlobals());
 
@@ -74,6 +74,18 @@ describe("inField und onButton", () => {
     for (const tag of ["input", "textarea", "select", "[contenteditable]"]) expect([inField(at(tag)), onButton(at(tag))]).toEqual([true, false]);
     for (const tag of ["button", "a"]) expect([inField(at(tag)), onButton(at(tag))]).toEqual([false, true]);
     expect([inField(at("div")), inField({ target: null } as unknown as Event)]).toEqual([false, false]);
+  });
+});
+
+describe("inPanel", () => {
+  it("erkennt die Leiste „Aussehen“, dort trifft Entf keinen Download", () => {
+    class El {
+      constructor(public inside: string) {}
+      closest = (q: string) => (q === this.inside ? this : null);
+    }
+    vi.stubGlobal("Element", El);
+    const at = (inside: string) => ({ target: new El(inside) }) as unknown as Event;
+    expect([inPanel(at("[data-pick-ignore]")), inPanel(at("div"))]).toEqual([true, false]);
   });
 });
 

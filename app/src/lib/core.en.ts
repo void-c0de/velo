@@ -216,9 +216,6 @@ export const CORE_EN = {
   "Google verlangt eine Anmeldung oder die Datei ist privat": "Google requires a sign-in, or the file is private",
   "Das Hintergrundbild gibt es nur unter Windows.": "The desktop wallpaper is only available on Windows.",
 
-  // Aussehen
-  "Das Hintergrundbild gibt es nur unter Windows.": "The desktop background is only available on Windows.",
-
   // Fenster-Effekte
   "In Windows sind Animationseffekte ausgeschaltet.": "Animation effects are turned off in Windows.",
   "Über eine Fernverbindung gibt es keine Fenster-Effekte.": "Window effects are not available over a remote connection.",

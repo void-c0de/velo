@@ -32,6 +32,8 @@ export function isTyping(e: Event): boolean {
 
 /** Auf einem Bedienfeld, das Pfeile, Entf und Leertaste selbst braucht (auch Kästchen und Auswahl) */
 export const inField = (e: Event) => within(e, FIELD);
+/** In der Leiste „Aussehen“: Entf und Pfeile gelten dort nicht der Liste */
+export const inPanel = (e: Event) => within(e, "[data-pick-ignore]");
 /** Hier bleibt der Fokus, auch wenn sich die Auswahl ändert */
 export const keepsFocus = (el: Element | null) => !!el?.closest(`${FIELD}, dialog, [role="dialog"], [role="menu"]`);
 export const onButton = (e: Event) => within(e, "button, a");
