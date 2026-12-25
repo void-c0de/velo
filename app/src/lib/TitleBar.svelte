@@ -1,6 +1,8 @@
 <script lang="ts">
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import WindowButtons from "./components/WindowButtons.svelte";
+  import { theme } from "./themes/theme.svelte";
+  import { closeWindow, dragWindow, minimizeWindow, pressed, zoneOf } from "./themes/window";
 
   const win = getCurrentWindow();
   let maximized = $state(false);
@@ -12,10 +14,25 @@
       un.then((f) => f());
     };
   });
+
+  // Mit Wackeln zieht Velo das Fenster selbst, ohne bleibt es bei Tauri
+  const wobble = $derived(theme.settings.wobble);
+  const region = $derived(wobble ? undefined : "");
+
+  function press(e: MouseEvent) {
+    const action = pressed({ button: e.button, detail: e.detail, zone: zoneOf(e.target, e.clientY) }, { wobble, floating: theme.blocks.layout === "floating" });
+    if (!action) return;
+    e.preventDefault();
+    if (action === "maximize") void win.toggleMaximize();
+    else void (action === "wobble" ? dragWindow() : win.startDragging());
+  }
 </script>
 
-<header class="titlebar" data-tauri-drag-region>
-  <div class="brand" data-tauri-drag-region>
+<!-- mousedown wie bei Tauri selbst: Nur dort steht in detail, der wievielte Klick es ist -->
+<svelte:window onmousedown={press} />
+
+<header class="titlebar" data-tauri-drag-region={region}>
+  <div class="brand" data-tauri-drag-region={region}>
     <svg class="logo" viewBox="0 0 24 24" aria-hidden="true">
       <defs>
         <linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
@@ -25,9 +42,9 @@
       </defs>
       <path d="M4 5l8 14 8-14" fill="none" stroke="url(#lg)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
     </svg>
-    <span data-tauri-drag-region>Velo</span>
+    <span data-tauri-drag-region={region}>Velo</span>
   </div>
-  <WindowButtons {maximized} onminimize={() => win.minimize()} onmaximize={() => win.toggleMaximize()} onclose={() => win.close()} />
+  <WindowButtons {maximized} onminimize={minimizeWindow} onmaximize={() => win.toggleMaximize()} onclose={closeWindow} />
 </header>
 
 <style>
