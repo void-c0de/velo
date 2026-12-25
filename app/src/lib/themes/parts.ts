@@ -42,7 +42,7 @@ export function partOf<T extends Node>(start: T): { part: Part; el: T } | null {
   let last = start;
   for (let el: T | null = start; el; el = el.parentElement as T | null) {
     if (el.matches(IGNORE)) return null;
-    const part = found ? undefined : PARTS.find((p) => el!.matches(p.selector));
+    const part: Part | undefined = found ? undefined : PARTS.find((p) => el!.matches(p.selector));
     if (part) found = { part, el };
     last = el;
   }

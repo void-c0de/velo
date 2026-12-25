@@ -6,6 +6,7 @@ import { i18n, resolveLang, tr, trm, trn } from "./i18n.svelte";
 import { SORTS } from "./listview";
 import { describeBatch } from "./notices";
 import { GROUPS } from "./themes/blocks";
+import { PARTS, SCENE } from "./themes/parts";
 import { PRESETS } from "./themes/presets";
 
 const ui = import.meta.glob<string>(["./**/*.svelte", "./*.ts", "../routes/*.svelte", "!./*.test.ts", "!./en.ts", "!./core.en.ts", "!./i18n.svelte.ts"], { query: "?raw", import: "default", eager: true });
@@ -67,7 +68,7 @@ describe("Übersetzung", () => {
 
   it("kennt jeden Text der Oberfläche", () => {
     const used = new Set(Object.values(ui).flatMap((code) => [...usedKeys(code), ...constants(code)]));
-    for (const label of [...Object.values(KIND_LABEL), ...Object.values(STATE_LABEL), ...SORTS.map((s) => s.label), ...PRESETS.map((p) => p.text), ...GROUPS.map((g) => g.title)]) used.add(label);
+    for (const label of [...Object.values(KIND_LABEL), ...Object.values(STATE_LABEL), ...SORTS.map((s) => s.label), ...PRESETS.map((p) => p.text), ...GROUPS.map((g) => g.title), ...[...PARTS, SCENE].map((p) => p.label)]) used.add(label);
     for (const what of ["Starttermin", "Pausentermin"]) for (const end of ["(Ortszeit)", "entfernen", "speichern"]) used.add(`${what} ${end}`);
     expect(used.size).toBeGreaterThan(250);
     expect([...used].filter((k) => !(k in all) && !SAME.test(k) && !/^M\d/.test(k))).toEqual([]);
