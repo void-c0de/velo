@@ -45,3 +45,11 @@ pub fn shape(w: &tauri::WebviewWindow, shape: Shape) {
     set(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, corner.0 as u32);
     set(hwnd, DWMWA_BORDER_COLOR, if shape.shadow { DWMWA_COLOR_DEFAULT } else { DWMWA_COLOR_NONE });
 }
+
+#[cfg(test)]
+pub fn is_dark(w: &tauri::WebviewWindow) -> bool {
+    use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmGetWindowAttribute};
+    let mut dark = 0u32;
+    unsafe { DwmGetWindowAttribute(w.hwnd().unwrap(), DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw mut dark).cast(), 4) }.unwrap();
+    dark != 0
+}

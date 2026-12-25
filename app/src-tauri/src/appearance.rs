@@ -152,7 +152,9 @@ impl Format {
 #[serde(rename_all = "lowercase")]
 enum Fit {
     Fill,
-    Fit,
+    /// Ganz zu sehen, mit Raendern
+    #[serde(rename = "fit")]
+    Inside,
     Stretch,
     Tile,
     Center,
@@ -166,7 +168,7 @@ impl Fit {
             ("0", "1") => Self::Tile,
             ("0", _) => Self::Center,
             ("2", _) => Self::Stretch,
-            ("6", _) => Self::Fit,
+            ("6", _) => Self::Inside,
             ("22", _) => Self::Span,
             _ => Self::Fill,
         }
@@ -178,7 +180,7 @@ impl Fit {
             0 => Self::Center,
             1 => Self::Tile,
             2 => Self::Stretch,
-            3 => Self::Fit,
+            3 => Self::Inside,
             5 => Self::Span,
             _ => Self::Fill,
         }
@@ -443,10 +445,11 @@ mod tests {
     #[test]
     fn anpassung_aus_registry_und_windows() {
         let r = Fit::from_registry;
-        assert_eq!([r("0", "0"), r("0", "1"), r("2", "0"), r("6", "0"), r("10", "0"), r("22", "0")], [Fit::Center, Fit::Tile, Fit::Stretch, Fit::Fit, Fit::Fill, Fit::Span]);
+        assert_eq!([r("0", "0"), r("0", "1"), r("2", "0"), r("6", "0"), r("10", "0"), r("22", "0")], [Fit::Center, Fit::Tile, Fit::Stretch, Fit::Inside, Fit::Fill, Fit::Span]);
         assert_eq!(r("", ""), Fit::Fill);
-        assert_eq!([0, 1, 2, 3, 4, 5].map(Fit::from_position), [Fit::Center, Fit::Tile, Fit::Stretch, Fit::Fit, Fit::Fill, Fit::Span]);
-        assert_eq!(serde_json::to_value(Fit::Center).unwrap(), "center");
+        assert_eq!([0, 1, 2, 3, 4, 5].map(Fit::from_position), [Fit::Center, Fit::Tile, Fit::Stretch, Fit::Inside, Fit::Fill, Fit::Span]);
+        let names = [Fit::Fill, Fit::Inside, Fit::Stretch, Fit::Tile, Fit::Center, Fit::Span].map(|f| serde_json::to_value(f).unwrap());
+        assert_eq!(names, ["fill", "fit", "stretch", "tile", "center", "span"]);
     }
 
     #[test]
@@ -479,3 +482,6 @@ mod tests {
         assert!(!is_share(r"C:\a.jpg") && !is_share(r"\\?\C:\a.jpg"));
     }
 }
+
+#[cfg(all(test, windows))]
+mod live_tests;

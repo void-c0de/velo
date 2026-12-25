@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use tauri::Emitter as _;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo};
 use windows::Win32::Graphics::Gdi::{
     COLOR_BACKGROUND, ClientToScreen, DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, GetSysColor, HDC, HMONITOR,
     MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow,
@@ -199,11 +199,22 @@ fn report(app: &tauri::AppHandle) {
             let _ = app.emit(EVENT, b);
         }
         // Bis zum naechsten Bild: Mehr sieht niemand, und die letzte Lage kommt trotzdem an
-        if unsafe { DwmFlush() }.is_err() {
-            std::thread::sleep(Duration::from_millis(8));
-        }
+        let start = Instant::now();
+        let _ = unsafe { DwmFlush() };
+        // `DwmFlush` kehrt manchmal zu frueh zurueck
+        std::thread::sleep(frame().saturating_sub(start.elapsed()));
         g = lock(&FEED);
     }
+}
+
+/// Dauer eines Bildes am Bildschirm
+fn frame() -> Duration {
+    let mut t = DWM_TIMING_INFO { cbSize: size_of::<DWM_TIMING_INFO>() as u32, ..Default::default() };
+    let rate = match unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut t) } {
+        Ok(()) if t.rateRefresh.uiDenominator > 0 => f64::from(t.rateRefresh.uiNumerator) / f64::from(t.rateRefresh.uiDenominator),
+        _ => 60.0,
+    };
+    Duration::from_secs_f64(1.0 / rate.clamp(30.0, 500.0))
 }
 
 fn in_view(hwnd: HWND) -> bool {
@@ -355,4 +366,26 @@ fn copy_of(path: &str) -> Option<PathBuf> {
         .chain(numbered)
         .find(|(value, _)| registry(value, RRF_RT_REG_BINARY).and_then(|b| cached_source(&b)).is_some_and(|s| s.eq_ignore_ascii_case(path)))
         .map(|(_, file)| dir.join(file))
+}
+
+/// Fuer den Blick auf einen echten Rechner: Masse und Arten, keine Pfade
+#[cfg(test)]
+pub fn describe() {
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let start = Instant::now();
+    let pictures = ask_windows().expect("IDesktopWallpaper");
+    let took = start.elapsed();
+    for (name, p) in [("Windows", pictures), ("Registry", ask_registry())] {
+        println!("{name}: Anpassung {:?}, Farbe {}, Diaschau {}", p.fit, p.color, p.slideshow);
+        for (i, (_, f)) in p.of.iter().enumerate() {
+            let size = f.as_ref().and_then(|f| load(&f.path)).map(|d| d.len());
+            println!("  Bildschirm {i}: {:?}, {size:?} Bytes, Kennung mit {:?} Zeichen", f.as_ref().map(|f| f.format), f.as_ref().map(|f| f.id.len()));
+        }
+    }
+    println!("Dauer ueber COM: {} ms", took.as_millis());
+    println!("Flaeche: {:?}", locate(HWND::default(), &ask_registry(), None).map(|b| (b.monitor, b.desktop)));
+    for i in std::iter::once("TranscodedImageCache".to_string()).chain((0..4).map(|n| format!("TranscodedImageCache_{n:03}"))) {
+        let source = registry(&i, RRF_RT_REG_BINARY).and_then(|b| cached_source(&b));
+        println!("{i}: Original genannt {}, Kopie brauchbar {:?}", source.is_some(), source.and_then(|s| usable(&copy_of(&s)?)).map(|f| f.format));
+    }
 }
