@@ -122,4 +122,37 @@ describe("Theme", () => {
     theme.choose("aero");
     expect(theme.window).toMatchObject({ material: "none", light: true });
   });
+
+  it("zählt nur, was wirklich getauscht ist, und kein Ausprobieren", async () => {
+    const { theme } = await load({ theme: "aero", own: { nav: "flat", accent: "#112233", kommt_erst_noch: "x", bar: "gibt-es-nicht" } });
+    expect(theme.swapped.toSorted()).toEqual(["accent", "nav"]);
+    theme.preview("row", "outline");
+    expect(theme.blocks.row).toBe("outline");
+    expect(theme.settled.row).toBe("gloss");
+    expect(theme.swapped).toHaveLength(2);
+    theme.reset();
+    expect(theme.swapped).toEqual([]);
+  });
+
+  it("erkennt das eigene Theme, das gerade gilt", async () => {
+    const { theme } = await load({ theme: "rain", own: { bar: "flat", nav: "gloss" } });
+    theme.save("Meins");
+    const saved = theme.settings.saved[0];
+    expect(theme.uses(saved)).toBe(true);
+    theme.swap("bar", null);
+    expect(theme.uses(saved)).toBe(false);
+    theme.swap("bar", "flat");
+    expect(theme.uses(saved)).toBe(true);
+    theme.choose("aero");
+    expect(theme.uses(saved)).toBe(false);
+  });
+
+  it("zeigt die Farbe des Themes, auch wenn eine eigene gewählt ist", async () => {
+    const { theme } = await load({ own: { accent: "#112233" } });
+    expect(theme.color).toBe("#112233");
+    theme.preview("accent", "");
+    expect(theme.color).toBeNull();
+    theme.preview("accent", null);
+    expect(theme.color).toBe("#112233");
+  });
 });

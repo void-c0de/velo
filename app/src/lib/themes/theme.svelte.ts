@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { flushSync } from "svelte";
 import { dl } from "../downloads.svelte";
 import { reduced } from "../motion";
-import { type Block, type Blocks, type LookSettings, type Own, type SavedLook, type WindowLook } from "./blocks";
+import { BLOCKS, type Block, type Blocks, type LookSettings, type Own, type SavedLook, type WindowLook } from "./blocks";
 import { accentVars, parseHex } from "./color";
 import { compose, isGlass, needsStage, type Look } from "./glass";
 import { PRESETS } from "./presets";
@@ -41,12 +41,24 @@ class Theme {
   readonly blocks: Blocks = $derived(this.#now.blocks);
   /** Was das Theme ohne eigene Wahl hätte */
   readonly inherited: Blocks = $derived(this.#now.inherited);
+  /** Freie Akzentfarbe, die gerade gilt. null: die der Palette. */
+  readonly color: string | null = $derived(this.#now.accent);
+  readonly #kept = $derived(resolve(this.settings));
+  /** Was gewählt ist, ohne Ausprobiertes */
+  readonly settled: Blocks = $derived(this.#kept.blocks);
+  /** Was wirklich selbst getauscht ist */
+  readonly swapped: string[] = $derived(
+    Object.keys(this.settings.own).filter((k) => (k === "accent" ? this.#kept.accent !== null : k in BLOCKS && this.settled[k as Block] === this.settings.own[k])),
+  );
   /** Was das Fenster wissen muss */
   readonly window: WindowLook = $derived({
     material: this.blocks.scene === "window" ? (dl.settings?.window_effect ?? "acrylic") : "none",
     radius: windowRadius(this.blocks),
     light: this.blocks.tone === "light",
   });
+
+  /** Die Leiste „Aussehen anpassen“ ist offen */
+  customizing = $state(false);
 
   /** Für die Leinwand. null: Es braucht keine. */
   look = $state.raw<Look | null>(null);
@@ -121,7 +133,15 @@ class Theme {
     this.change({ saved: this.settings.saved.filter((s) => s.name !== name) });
   }
 
-  /** Zeigt einen Wert, ohne ihn zu speichern. null: diesen Baustein wieder zeigen, wie er ist. */
+  /** Gilt gerade genau dieses eigene Theme? */
+  uses(look: SavedLook): boolean {
+    const { theme, own } = this.settings;
+    const keys = Object.keys(own);
+    return look.theme === theme && keys.length === Object.keys(look.own).length && keys.every((k) => own[k] === look.own[k]);
+  }
+
+  /** Zeigt einen Wert, ohne ihn zu speichern. null: diesen Baustein wieder zeigen, wie er ist.
+   *  Bei „accent“ zeigt ein leerer Text die Farbe der Palette. */
   preview(block: Block | "accent", value: string | null) {
     const { [block]: had, ...rest } = this.#trial;
     if (had === undefined && value === null) return;

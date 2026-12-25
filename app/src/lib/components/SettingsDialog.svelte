@@ -10,11 +10,13 @@
   import { grabber } from "$lib/linkgrabber.svelte";
   import { dropsProtection, InterfaceProbe, probeHint, savedStatus, SEARCHING } from "$lib/interfaces";
   import { gsap } from "$lib/motion";
-  import type { NetInterface, Settings, WindowEffect } from "$lib/types";
+  import { theme } from "$lib/themes/theme.svelte";
+  import type { NetInterface, Settings } from "$lib/types";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import Icon from "./Icon.svelte";
   import ExtensionSettings from "./ExtensionSettings.svelte";
   import HelpSettings from "./HelpSettings.svelte";
+  import ThemeCard from "./ThemeCard.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
   import HosterAccounts from "./HosterAccounts.svelte";
 
@@ -25,12 +27,6 @@
   let askAll: ConfirmDialog;
   let choosing = $state(false);
   let visible = $state(false);
-
-  const EFFECTS: { v: WindowEffect; l: string; d: string }[] = [
-    { v: "mica", l: "Mica", d: "Ruhig, Farben vom Hintergrundbild" },
-    { v: "mica-alt", l: "Mica Alt", d: "Kräftigere Farben" },
-    { v: "acrylic", l: "Acrylic", d: "Durchsichtig, Desktop verwischt" },
-  ];
 
   // Öffnen/Schließen mit GSAP
   $effect(() => {
@@ -124,6 +120,14 @@
   function close() {
     dl.settingsOpen = false;
   }
+
+  /** Weiter in der Leiste am Rand. Der Dialog geht ohne Ausblenden, sonst holte er sich danach den Fokus zurück. */
+  async function customize() {
+    visible = false;
+    close();
+    await tick();
+    theme.customizing = true;
+  }
 </script>
 
 <svelte:window onkeydown={(e) => e.key === "Escape" && dl.settingsOpen && !grabber.open && !nativeDialogOpen() && close()} />
@@ -183,15 +187,15 @@
       </section>
 
       <section>
-        <h3>{tr("Fenster-Effekt")}</h3>
-        <div class="seg">
-          {#each EFFECTS as e}
-            <button class:sel={s.window_effect === e.v} onclick={() => dl.saveSettings({ window_effect: e.v })}>
-              <span class="l">{e.l}</span>
-              <span class="d">{tr(e.d)}</span>
-            </button>
-          {/each}
-        </div>
+        <h3>{tr("Aussehen")}</h3>
+        <button class="look" onclick={customize}>
+          <span class="shot"><ThemeCard blocks={theme.settled} accent={theme.swapped.includes("accent") ? theme.settings.own.accent : null} height={78} /></span>
+          <span class="about">
+            <span class="l">{tr("Aussehen anpassen")}</span>
+            <span class="d">{tr("Themes, Farben, Hintergrund und jeden Knopf einzeln")}</span>
+          </span>
+          <Icon name="chevron" />
+        </button>
       </section>
 
       <section>
@@ -463,34 +467,35 @@
   .status.bad {
     color: var(--bad);
   }
-  .seg {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 6px;
-  }
-  .seg button {
+  .look {
     display: flex;
-    flex-direction: column;
-    gap: 3px;
-    padding: 10px 12px;
-    border-radius: 10px;
+    align-items: center;
+    gap: 14px;
+    width: 100%;
+    padding: 10px 14px 10px 10px;
+    border-radius: 12px;
     text-align: left;
     background: var(--fill-1);
     box-shadow: inset 0 0 0 1px var(--stroke);
-    transition: background 150ms var(--ease), box-shadow 150ms var(--ease);
+    transition: background 150ms var(--ease);
   }
-  .seg button:hover {
+  .look:hover {
     background: var(--fill-2);
   }
-  .seg button.sel {
-    background: var(--accent-soft);
-    box-shadow: inset 0 0 0 1px var(--accent);
+  .shot {
+    flex: none;
+    width: 132px;
   }
-  .seg .l {
+  .about {
+    flex: 1;
+    display: grid;
+    gap: 3px;
+  }
+  .about .l {
     font-weight: 600;
   }
-  .seg .d {
-    font-size: 11.5px;
+  .about .d {
+    font-size: 12px;
     color: var(--text-dim);
   }
   .range {

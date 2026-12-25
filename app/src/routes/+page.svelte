@@ -8,12 +8,14 @@
   import BrowserJobs from "$lib/components/BrowserJobs.svelte";
   import ContextMenu from "$lib/components/ContextMenu.svelte";
   import TitleBar from "$lib/TitleBar.svelte";
+  import Customizer from "$lib/components/Customizer.svelte";
   import DetailPanel from "$lib/components/DetailPanel.svelte";
   import DownloadList from "$lib/components/DownloadList.svelte";
   import DropOverlay from "$lib/components/DropOverlay.svelte";
   import Sidebar from "$lib/components/Sidebar.svelte";
   import FileJobs from "$lib/components/FileJobs.svelte";
   import LinkGrabber from "$lib/components/LinkGrabber.svelte";
+  import PartPick from "$lib/components/PartPick.svelte";
   import PerfOverlay from "$lib/components/PerfOverlay.svelte";
   import DuplicateDialog from "$lib/components/DuplicateDialog.svelte";
   import ReloadDialog from "$lib/components/ReloadDialog.svelte";
@@ -28,8 +30,10 @@
   import { dialogOpen, inField, isReload, isTyping, listFocus, nativeDialogOpen, onButton, rowOf } from "$lib/focus";
   import { keyAction, rowToFold } from "$lib/keys";
   import { grabber } from "$lib/linkgrabber.svelte";
-  import { gsap } from "$lib/motion";
+  import { gsap, reduced } from "$lib/motion";
+  import { pick } from "$lib/themes/pick.svelte";
   import { theme } from "$lib/themes/theme.svelte";
+  import { slide } from "svelte/transition";
 
   let addInput = $state<HTMLInputElement>();
   let searchInput = $state<HTMLInputElement>();
@@ -40,7 +44,7 @@
 
   $effect(() => theme.apply());
   // Vorschau in der Entwicklung: Themes von außen umschalten
-  if (import.meta.env.DEV) Object.assign(window, { velo: { theme, dl } });
+  if (import.meta.env.DEV) Object.assign(window, { velo: { theme, dl, pick } });
 
   $effect(() => {
     extension.start().catch(onFault);
@@ -105,7 +109,7 @@
 {#if theme.look}<ThemeStage look={theme.look} />{/if}
 <div class="shell">
   <TitleBar />
-  <div class="content" bind:this={content} inert={dl.settingsOpen || grabber.open}>
+  <div class="content" class:narrow={theme.customizing} bind:this={content} inert={dl.settingsOpen || grabber.open}>
     <Sidebar />
     <main>
       <Toolbar bind:addInput bind:searchInput />
@@ -117,12 +121,16 @@
       <DownloadList />
     </main>
     <DetailPanel />
+    <!-- Hält der Leiste „Aussehen“ Platz frei. Sie selbst steht fest, damit sie beim Ausprobieren nicht wandert. -->
+    {#if theme.customizing}<div class="room" transition:slide={{ axis: "x", duration: reduced() ? 0 : 320 }}></div>{/if}
   </div>
 </div>
+{#if theme.customizing}<Customizer inert={dl.settingsOpen || grabber.open} />{/if}
 <DropOverlay />
 <SettingsDialog />
 <LinkGrabber />
 <PerfOverlay />
+<PartPick />
 <ContextMenu />
 <RemoveDialog />
 <ReloadDialog />
@@ -141,6 +149,16 @@
     flex: 1;
     min-height: 0;
     display: flex;
+  }
+  .room {
+    flex: none;
+    width: 344px;
+  }
+  /* Neben der Leiste ist nur auf breiten Fenstern Platz für die Details */
+  @media (max-width: 1320px) {
+    .narrow > :global(aside) {
+      display: none;
+    }
   }
   main {
     container: main / inline-size;
