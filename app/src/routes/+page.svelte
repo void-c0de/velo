@@ -33,6 +33,7 @@
   import { gsap, reduced } from "$lib/motion";
   import { pick } from "$lib/themes/pick.svelte";
   import { theme } from "$lib/themes/theme.svelte";
+  import { untrack } from "svelte";
   import { slide } from "svelte/transition";
 
   let addInput = $state<HTMLInputElement>();
@@ -46,11 +47,12 @@
   // Vorschau in der Entwicklung: Themes von außen umschalten
   if (import.meta.env.DEV) Object.assign(window, { velo: { theme, dl, pick } });
 
-  $effect(() => {
+  // Genau einmal: Sonst meldete ein Sprachwechsel alles ein zweites Mal an und lüde alte Einstellungen über neue
+  $effect(() => untrack(() => {
     extension.start().catch(onFault);
     dl.init().catch((e) => dl.toast("error", tr("Start fehlgeschlagen: {error}", { error: report(e) })));
     gsap.from(content, { opacity: 0, y: 8, duration: 0.6, ease: "power3.out", clearProps: "all" });
-  });
+  }));
 
   // Strg+V außerhalb eines Eingabefelds: Links aus der Zwischenablage direkt laden
   function onPaste(e: ClipboardEvent) {
