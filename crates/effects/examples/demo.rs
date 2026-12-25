@@ -139,6 +139,7 @@ l.innerHTML=['#7c6cff,#c86bff','#23c6ff,#5b8cff','#ff7a59,#ffb84d','#2fe0a0,#22b
         let n = s.len().max(1) as f64;
         let over = |g: f64| s.iter().filter(|x| **x > g).count();
         println!("{name}: Foto {}, bis getarnt {}, Loslassen bis echtes Fenster {}, bis Ebene weg {}", ms(r.start, r.photographed), ms(r.photographed, r.cloaked), ms(r.released, r.revealed), ms(r.released, r.done));
+        if r.target.w > 0.0 { println!("   Ziel in der Taskleiste {:?}", r.target) }
         println!("   {} Bilder: Mittel {:.2} ms, 99 % unter {:.2}, Maximum {:.2}; über 6 ms {}, über 10 ms {}, über 30 ms {}", s.len(), s.iter().sum::<f64>() / n, s.get(s.len() * 99 / 100).unwrap_or(&0.0), s.last().unwrap_or(&0.0), over(6.0), over(10.0), over(30.0));
     }
 
@@ -168,12 +169,14 @@ l.innerHTML=['#7c6cff,#c86bff','#23c6ff,#5b8cff','#ff7a59,#ffb84d','#2fe0a0,#22b
         place("steht");
         step("geist", &[0.14, 0.26, 0.38, 0.5, 0.6], &|| fx.minimize(None));
         step("zurueck", &[0.12, 0.25, 0.4], &|| fx.restore(None, || {}));
-        if out.is_none() {
-            place("wieder da");
-            step("andocken", &[], &|| drag(&[(1180., 320.), (700., 500.), (0., 700.)], 0.45, 0.3));
+        place("wieder da");
+        {
+            step("andocken", &[0.55, 0.7, 0.85], &|| drag(&[(1180., 320.), (700., 500.), (0., 700.)], 0.45, 0.3));
             place("angedockt");
             step("abdocken", &[], &|| drag(&[(600., 20.), (900., 160.), (1180., 320.)], 0.4, 0.0));
             place("alte Größe");
+        }
+        if out.is_none() {
             step("maximieren", &[], &|| drag(&[(1180., 320.), (1200., 100.), (1200., 0.)], 0.4, 0.15));
             place("oben");
             step("losziehen", &[], &|| drag(&[(1200., 14.), (1250., 150.), (1180., 320.)], 0.4, 0.0));
@@ -197,12 +200,12 @@ l.innerHTML=['#7c6cff,#c86bff','#23c6ff,#5b8cff','#ff7a59,#ffb84d','#2fe0a0,#22b
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
             let mut work = RECT::default();
             SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut _ as _), Default::default())?;
-            let b = RECT { left: 480, top: 40, right: 2080.min(work.right), bottom: work.bottom };
+            let b = RECT { left: 480, top: 40, right: 1920.min(work.right), bottom: work.bottom };
             let module = GetModuleHandleW(None)?;
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: module.into(), lpszClassName: w!("VeloEffectsDemo"), ..Default::default() });
             let back = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("VeloEffectsDemo"), w!(""), WS_POPUP, b.left, b.top, b.right - b.left, b.bottom - b.top, None, None, Some(module.into()), None)?;
             SetWindowLongPtrW(back, GWLP_USERDATA, 1);
-            let h = CreateWindowExW(WS_EX_TOPMOST, w!("VeloEffectsDemo"), w!("Effekt-Demo"), WS_OVERLAPPEDWINDOW, 640, 260, 1000, 640, None, None, Some(module.into()), None)?;
+            let h = CreateWindowExW(WS_EX_TOPMOST, w!("VeloEffectsDemo"), w!("demo"), WS_OVERLAPPEDWINDOW, 640, 260, 1000, 640, None, None, Some(module.into()), None)?;
             // durchsichtig wie Velo: Acrylic, runde Ecken, Schatten
             DwmEnableBlurBehindWindow(h, &DWM_BLURBEHIND { dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION, fEnable: true.into(), hRgnBlur: CreateRectRgn(0, 0, -1, -1), fTransitionOnMaximized: false.into() })?;
             for (a, n) in [(DWMWA_USE_IMMERSIVE_DARK_MODE, 1i32), (DWMWA_SYSTEMBACKDROP_TYPE, 3), (DWMWA_WINDOW_CORNER_PREFERENCE, 2)] { DwmSetWindowAttribute(h, a, &n as *const i32 as _, 4)?; }

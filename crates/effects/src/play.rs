@@ -83,7 +83,8 @@ impl Play<'_> {
         let t = Instant::now();
         let p = self.layer.photograph(self.h)?;
         self.report.photographed = now();
-        Ok((!self.load.photo(t.elapsed(), Instant::now())).then_some(p))
+        let pixels = p.1.w * p.1.h;
+        Ok((!self.load.photo(t.elapsed(), pixels, Instant::now())).then_some(p))
     }
 
     /// Ein Bild zeigen. Zurück kommen seine Dauer in Sekunden und ob es zu oft stockt.
@@ -289,6 +290,7 @@ impl Play<'_> {
     /// In die Taskleiste fließen und dann wirklich minimieren
     pub fn minimize(&mut self, target: Rect) -> Result<Option<Bottle>> {
         let Some((image, window)) = self.photograph()? else { return Ok(None) };
+        self.report.target = target;
         let _still = Still::new(self.h);
         let _curtain = self.layer.curtain();
         self.shape();

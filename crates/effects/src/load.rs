@@ -2,6 +2,8 @@
 use std::time::{Duration, Instant};
 
 const PHOTO: Duration = Duration::from_millis(40);
+/// Bis zu dieser Größe gilt die Grenze. Ein maximiertes Fenster auf einem 4K-Schirm darf entsprechend länger brauchen.
+const PIXELS: f64 = 2560.0 * 1440.0;
 const FRAME: Duration = Duration::from_millis(30);
 /// So viele langsame Bilder in einem Effekt sind zu viel
 const SLOW: u32 = 3;
@@ -28,8 +30,8 @@ impl Load {
         self.slow = 0;
     }
     /// `true`: Das Foto hat zu lange gedauert.
-    pub fn photo(&mut self, took: Duration, now: Instant) -> bool {
-        took > PHOTO && self.strike(now)
+    pub fn photo(&mut self, took: Duration, pixels: f64, now: Instant) -> bool {
+        took > PHOTO.mul_f64((pixels / PIXELS).max(1.0)) && self.strike(now)
     }
     /// `true`: Es stockt, jetzt abbrechen. Meldet das je Effekt nur einmal.
     pub fn frame(&mut self, took: Duration, now: Instant) -> bool {
@@ -61,14 +63,21 @@ mod tests {
     fn langsames_foto_pausiert_und_beim_zweiten_mal_ist_schluss() {
         let (mut l, t) = (Load::default(), Instant::now());
         l.begin();
-        assert!(!l.photo(39 * MS, t) && l.rest(t).is_none());
-        assert!(l.photo(41 * MS, t));
+        assert!(!l.photo(39 * MS, 1e6, t) && l.rest(t).is_none());
+        assert!(l.photo(41 * MS, 1e6, t));
         assert_eq!(l.rest(t), Some(Rest::Until(t + PAUSE)));
         let later = t + PAUSE + MS;
         assert_eq!(l.rest(later), None);
         l.begin();
-        assert!(l.photo(90 * MS, later));
+        assert!(l.photo(90 * MS, 1e6, later));
         assert_eq!(l.rest(later + PAUSE * 100), Some(Rest::Session));
+    }
+
+    #[test]
+    fn auf_4k_darf_das_foto_entsprechend_laenger_dauern() {
+        let (mut l, t) = (Load::default(), Instant::now());
+        let full = 3840.0 * 2160.0;
+        assert!(!l.photo(80 * MS, full, t) && l.photo(95 * MS, full, t));
     }
 
     #[test]

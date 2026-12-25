@@ -53,7 +53,10 @@ float4 paint(P p) {
   rest.rgb += exp(-ahead * 34) * rest.a * float3(1.6, 0.62, 0.12);
   // Unter dem verbrannten Teil gibt es keinen Schatten mehr
   rest.a += shade(p) * smoothstep(0, 0.12, d) * (1 - progress) * (1 - rest.a);
-  float f = fbm(float2(uv.x * 13, uv.y * 7 + time * 3.2)) * smoothstep(0.17, 0, -d) * smoothstep(-0.03, 0.012, -d) * step(0, uv.x) * step(uv.x, 1);
+  float f = fbm(float2(uv.x * 13, uv.y * 7 + time * 3.2)) * smoothstep(0.17, 0, -d) * smoothstep(-0.03, 0.012, -d);
+  // Außerhalb des Fensters laufen die Flammen aus, statt an einer Kante zu enden
+  float2 out_ = max(-p.at, p.at - image) / scale;
+  f *= smoothstep(1, 0, max(out_.x / 14, out_.y / 40));
   f = smoothstep(0.16, 0.62, f * 1.35) * smoothstep(1, 0.76, progress);
   float3 fire = lerp(float3(0.95, 0.16, 0.02), float3(1, 0.86, 0.36), smoothstep(0.1, 0.9, f));
   return rest + float4(fire * f * 1.5, f * 0.55);

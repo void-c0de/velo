@@ -1,4 +1,4 @@
-//! Sucht den Knopf eines Fensters in der Taskleiste, damit der Flaschengeist genau dort hineinfließt.
+//! Sucht Knopf und Tray-Symbol eines Fensters in der Taskleiste, damit der Flaschengeist genau dort hineinfließt.
 //! Das dauert rund 0,15 s, deshalb läuft es vorab in einem eigenen Thread.
 use crate::{geometry::Rect, system};
 use std::sync::{Arc, Mutex};
@@ -9,12 +9,20 @@ use windows::Win32::{
 };
 use windows::core::{Result, w};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Spots {
+    /// Knopf des offenen Fensters
+    pub button: Option<Rect>,
+    /// Symbol im Infobereich
+    pub tray: Option<Rect>,
+}
+
 /// Zuletzt gefundene Lage
 #[derive(Clone, Default)]
-pub(crate) struct Button(Arc<Mutex<Option<Rect>>>);
+pub(crate) struct Button(Arc<Mutex<Spots>>);
 
 impl Button {
-    pub fn get(&self) -> Option<Rect> {
+    pub fn get(&self) -> Spots {
         *self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -38,26 +46,30 @@ impl Button {
                 }
                 r
             };
-            *slot.lock().unwrap_or_else(|e| e.into_inner()) = found.ok().flatten();
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = found.unwrap_or_default();
         });
     }
 }
 
-/// Knopf, dessen Name mit dem Fenstertitel beginnt („Velo – 1 ausgeführtes Fenster“)
-fn find(title: &str) -> Result<Option<Rect>> {
+/// Namen beginnen mit dem Fenstertitel („Velo – 1 ausgeführtes Fenster“), nur Knöpfe von Programmen haben eine „Appid:“.
+fn find(title: &str) -> Result<Spots> {
     unsafe {
         let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
         let bar = automation.ElementFromHandle(FindWindowW(w!("Shell_TrayWnd"), None)?)?;
         let buttons = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_ButtonControlTypeId.0.into())?;
         let list = bar.FindAll(TreeScope_Descendants, &buttons)?;
+        let mut spots = Spots::default();
         for i in 0..list.Length()? {
             let e = list.GetElement(i)?;
             if belongs(&e.CurrentName()?.to_string(), title) {
                 let r = system::rect(e.CurrentBoundingRectangle()?);
-                return Ok((r.w > 0.0 && r.h > 0.0).then_some(r));
+                let spot = if e.CurrentAutomationId()?.to_string().starts_with("Appid:") { &mut spots.button } else { &mut spots.tray };
+                if r.w > 0.0 && r.h > 0.0 && spot.is_none() {
+                    *spot = Some(r);
+                }
             }
         }
-        Ok(None)
+        Ok(spots)
     }
 }
 
@@ -74,5 +86,19 @@ mod tests {
     fn nur_der_eigene_knopf_zaehlt() {
         assert!(belongs("Velo", "Velo") && belongs("Velo – 1 ausgeführtes Fenster", "Velo"));
         assert!(!belongs("Velociraptor", "Velo") && !belongs("Mein Velo", "Velo"));
+    }
+
+    /// Braucht ein laufendes Velo mit Knopf in der Taskleiste
+    #[test]
+    #[ignore = "braucht ein laufendes Velo"]
+    fn findet_den_knopf_von_velo() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+        let t = std::time::Instant::now();
+        let r = find("Velo").unwrap();
+        println!("{r:?} in {:?}", t.elapsed());
+        assert!(r != Spots::default());
     }
 }

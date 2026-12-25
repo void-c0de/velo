@@ -297,12 +297,8 @@ impl Worker {
         }
     }
 
-    fn target(&self, to: Option<Rect>) -> Rect {
-        to.or_else(|| self.button.get()).unwrap_or_else(|| system::taskbar(self.h))
-    }
-
     fn minimize(&mut self, to: Option<Rect>) {
-        let target = self.target(to);
+        let target = to.or(self.button.get().button).unwrap_or_else(|| system::taskbar(self.h));
         self.bottle = self.play(self.options.genie, "minimize", |p, _| p.minimize(target)).flatten();
         unsafe {
             if !IsIconic(self.h).as_bool() {
@@ -312,7 +308,9 @@ impl Worker {
     }
 
     fn close(&mut self) {
-        let target = self.target(None);
+        // Zurück kommt es über das Symbol im Infobereich
+        let spots = self.button.get();
+        let target = spots.tray.or(spots.button).unwrap_or_else(|| system::taskbar(self.h));
         let on = self.options.burn || self.options.genie;
         let genie = self.options.genie;
         self.bottle = self.play(on, "close", |p, _| p.close(target)).flatten().filter(|_| genie);

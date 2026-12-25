@@ -38,6 +38,8 @@ pub struct Report {
     pub released: f64,
     pub revealed: f64,
     pub done: f64,
+    /// Beim Minimieren: Knopf in der Taskleiste
+    pub target: Rect,
     /// Abstände zwischen den Bildern in ms
     pub frames: Vec<f64>,
 }
