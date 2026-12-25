@@ -4785,6 +4785,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "velo-effects"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "windows",
+ "wry",
+]
+
+[[package]]
 name = "velo-engine"
 version = "0.1.0"
 dependencies = [
