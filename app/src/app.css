@@ -256,7 +256,7 @@
     :is(.card[role="dialog"], .overlay .card, dialog) {
       border-radius: var(--r-dialog);
     }
-    :is(.toast, .jobs, .files, .hint:has(> .btn), .ifaces button, .seg button) {
+    :is(.toast, .jobs, .files, .hint:has(> .btn), .ifaces button, .seg button, .graph) {
       border-radius: var(--r-box);
     }
     :is(.row, .lrow) {
@@ -265,7 +265,7 @@
     .fi {
       border-radius: var(--r-tile);
     }
-    :is(.bar, .fill, .graph, input[type="range"]) {
+    :is(.bar, .fill, input[type="range"]) {
       border-radius: var(--r-bar);
     }
   }

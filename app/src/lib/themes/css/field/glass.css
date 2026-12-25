@@ -3,10 +3,10 @@
   @scope ([data-field="glass"]) to (:scope [data-field]) {
     :is(.add, .search, .meter, select, input:not([type="checkbox"], [type="range"], [type="radio"], .add input, .search input)) {
       border-color: transparent;
-      background-color: var(--fill-2);
-      box-shadow: inset 0 1px 4px color-mix(in srgb, var(--shade) 24%, transparent), inset 0 -1px 0 color-mix(in srgb, var(--glint) 22%, transparent), inset 0 0 0 1px var(--stroke);
+      background-color: var(--fill-1);
+      box-shadow: inset 0 1px 4px color-mix(in srgb, var(--shade) 20%, transparent), inset 0 -1px 0 color-mix(in srgb, var(--glint) 22%, transparent), inset 0 0 0 1px var(--stroke);
       &:hover:not(.meter, :disabled) {
-      background-color: var(--fill-3);
+        background-color: var(--fill-2);
       }
       &:disabled {
         opacity: 0.5;

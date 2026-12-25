@@ -6,7 +6,7 @@
       background-color: transparent;
       box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 34%, transparent);
       &:hover:not(.meter, :disabled) {
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 60%, transparent);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 60%, transparent);
       }
       &:disabled {
         opacity: 0.5;

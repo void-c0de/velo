@@ -6,7 +6,7 @@
       background-color: var(--sunken);
       box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 30%, transparent), inset 0 2px 4px color-mix(in srgb, var(--shade) 20%, transparent), 0 1px 0 color-mix(in srgb, var(--glint) 24%, transparent);
       &:hover:not(.meter, :disabled) {
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent), inset 0 2px 4px color-mix(in srgb, var(--shade) 16%, transparent), 0 1px 0 color-mix(in srgb, var(--glint) 24%, transparent);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent), inset 0 2px 4px color-mix(in srgb, var(--shade) 16%, transparent), 0 1px 0 color-mix(in srgb, var(--glint) 24%, transparent);
       }
       &:disabled {
         opacity: 0.5;
