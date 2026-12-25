@@ -1,6 +1,6 @@
 //! Fragen an Windows: Bildschirme, Fensterlage, Skalierung und ob Effekte hier überhaupt gehen.
 use crate::{geometry::*, snap::Screen};
-use std::{ffi::c_void, sync::OnceLock};
+use std::{ffi::c_void, sync::OnceLock, time::Duration};
 use windows::Win32::{
     Foundation::*,
     Graphics::{Dwm::*, Dxgi::Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, Dxgi::*, Gdi::*},
@@ -149,6 +149,18 @@ pub(crate) fn scale(h: HWND) -> f64 {
         d => d as f64 / 96.0,
     }
 }
+/// Dauer eines Bildes auf dem Bildschirm des Fensters. 0: unbekannt
+pub(crate) fn period(h: HWND) -> Duration {
+    unsafe {
+        let mut i = MONITORINFOEXW::default();
+        i.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        let mut m = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+        let known = GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), (&raw mut i).cast()).as_bool()
+            && EnumDisplaySettingsW(windows::core::PCWSTR(i.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut m).as_bool();
+        // 0 und 1 heißen „Vorgabe der Hardware“
+        if known && m.dmDisplayFrequency > 1 { Duration::from_secs(1) / m.dmDisplayFrequency } else { Duration::ZERO }
+    }
+}
 fn scale_at(r: Rect) -> Option<f64> {
     let (mut x, mut y) = (0, 0);
     unsafe { GetDpiForMonitor(MonitorFromRect(&raw(r), MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &mut x, &mut y).ok()? };
@@ -161,11 +173,13 @@ pub(crate) fn desktop() -> ((i32, i32), (u32, u32)) {
     ((m(SM_XVIRTUALSCREEN), m(SM_YVIRTUALSCREEN)), (m(SM_CXVIRTUALSCREEN).max(1) as u32, m(SM_CYVIRTUALSCREEN).max(1) as u32))
 }
 
-/// Bildschirm unter dem Zeiger, sofern Windows Fenster überhaupt andocken soll
+/// Soll Windows Fenster überhaupt andocken?
+pub(crate) fn snapping() -> bool {
+    flag(SPI_GETWINARRANGING, true)
+}
+
+/// Bildschirm unter dem Zeiger
 pub(crate) fn screen(p: V) -> Option<Screen> {
-    if !flag(SPI_GETWINARRANGING, true) {
-        return None;
-    }
     unsafe {
         let m = MonitorFromPoint(POINT { x: p.x as i32, y: p.y as i32 }, MONITOR_DEFAULTTONEAREST);
         let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -253,6 +267,9 @@ mod tests {
     fn die_abfragen_laufen_auf_diesem_pc() {
         println!("Hindernis: {:?}, Desktop {:?}, Schirm {:?}", obstacle(), desktop(), screen(v(10.0, 10.0)));
         assert!(clock().is_some());
+        let p = period(HWND::default());
+        println!("Bilddauer {p:?}");
+        assert!(p < Duration::from_millis(50));
         assert!(!arranged(HWND::default()));
     }
 }

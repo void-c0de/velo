@@ -5,13 +5,19 @@ const PHOTO: Duration = Duration::from_millis(40);
 /// Bis zu dieser Größe gilt die Grenze. Ein maximiertes Fenster auf einem 4K-Schirm darf entsprechend länger brauchen.
 const PIXELS: f64 = 2560.0 * 1440.0;
 const FRAME: Duration = Duration::from_millis(30);
-/// So viele langsame Bilder in einem Effekt sind zu viel
+/// So viele langsame Bilder kurz hintereinander sind zu viel
 const SLOW: u32 = 3;
+/// Nach so vielen flüssigen Bildern ist ein Hänger vergessen. Ein langer Zug sammelt sonst einzelne an.
+const SMOOTH: u32 = 60;
 const PAUSE: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Default)]
 pub struct Load {
+    /// Dauer eines Bildes am Bildschirm. Mit 30 Hz sind 33 ms ganz normal.
+    pub period: Duration,
     slow: u32,
+    smooth: u32,
+    told: bool,
     strikes: u32,
     until: Option<Instant>,
 }
@@ -27,7 +33,7 @@ pub enum Rest {
 impl Load {
     /// Ein neuer Effekt beginnt
     pub fn begin(&mut self) {
-        self.slow = 0;
+        (self.slow, self.smooth, self.told) = (0, 0, false);
     }
     /// `true`: Das Foto hat zu lange gedauert.
     pub fn photo(&mut self, took: Duration, pixels: f64, now: Instant) -> bool {
@@ -35,11 +41,20 @@ impl Load {
     }
     /// `true`: Es stockt, jetzt abbrechen. Meldet das je Effekt nur einmal.
     pub fn frame(&mut self, took: Duration, now: Instant) -> bool {
-        if took <= FRAME {
+        if took <= FRAME.max(self.period.mul_f64(1.8)) {
+            self.smooth += 1;
+            if self.smooth >= SMOOTH {
+                self.slow = 0;
+            }
             return false;
         }
+        self.smooth = 0;
         self.slow += 1;
-        self.slow == SLOW && self.strike(now)
+        if self.slow < SLOW || self.told {
+            return false;
+        }
+        self.told = true;
+        self.strike(now)
     }
     fn strike(&mut self, now: Instant) -> bool {
         self.strikes += 1;
@@ -91,5 +106,26 @@ mod tests {
         assert!(l.frame(31 * MS, t));
         assert!(!l.frame(31 * MS, t), "nur einmal melden");
         assert!(matches!(l.rest(t), Some(Rest::Until(_))));
+    }
+
+    #[test]
+    fn ein_bildschirm_mit_30_hz_gilt_nicht_als_ueberlastet() {
+        let (mut l, t) = (Load { period: Duration::from_secs(1) / 30, ..Load::default() }, Instant::now());
+        l.begin();
+        assert!((0..90).all(|_| !l.frame(34 * MS, t)));
+        assert!(!l.frame(70 * MS, t) && !l.frame(70 * MS, t) && l.frame(70 * MS, t), "echtes Stocken zaehlt weiter");
+    }
+
+    #[test]
+    fn einzelne_haenger_in_einem_langen_zug_sind_keine_ueberlastung() {
+        let (mut l, t) = (Load::default(), Instant::now());
+        l.begin();
+        for _ in 0..5 {
+            assert!(!l.frame(40 * MS, t), "ein Haenger je Sekunde bricht den Zug ab");
+            for _ in 0..140 {
+                assert!(!l.frame(7 * MS, t));
+            }
+        }
+        assert_eq!(l.rest(t), None);
     }
 }

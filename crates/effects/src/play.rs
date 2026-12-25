@@ -205,7 +205,7 @@ impl Play<'_> {
             }
             w.follow(p.at - behind * (1.0 - smooth((now() - begin) / 0.09)));
             w.step(dt);
-            let target = system::screen(p.at).and_then(|s| Some(match snap(p.at, &s)? {
+            let target = system::screen(p.at).filter(|_| system::snapping()).and_then(|s| Some(match snap(p.at, &s)? {
                 Snap::Maximize => s.work,
                 Snap::Place(r) => r,
             }));
@@ -222,7 +222,7 @@ impl Play<'_> {
     fn settle(&mut self, w: &mut Wobble, image: &Image, cloak: Cloak, p: crate::hand::Pointer, start: Rect, zoomed: bool, docked: &mut Option<Docked>) -> Result<()> {
         let free = w.goal();
         let screen = system::screen(p.at);
-        let snapped = screen.and_then(|s| snap(p.at, &s)).filter(|_| !p.cancel);
+        let snapped = screen.filter(|_| !p.cancel && system::snapping()).and_then(|s| snap(p.at, &s));
         let old = docked.take();
         let (goal, mut aim) = match (snapped, screen) {
             _ if p.cancel && zoomed => (Goal::Maximize(free), start),
@@ -238,6 +238,7 @@ impl Play<'_> {
             (Some(Snap::Place(r)), _) => (Goal::Place(r), r),
             _ => {
                 let r = system::for_screen(self.h, free.round(), p.at);
+                let r = screen.map_or(r, |s| s.reachable(r));
                 (Goal::Place(r), r)
             }
         };

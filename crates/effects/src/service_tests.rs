@@ -491,3 +491,17 @@ fn ausschalten_beendet_auch_einen_laufenden_effekt() {
     assert!(t.elapsed() < Duration::from_millis(400), "{:?}", t.elapsed());
     assert!(!visible(w.0) && !cloaked(w.0));
 }
+
+/// Landet kurz auf dem echten Bildschirm, sonst gibt es keine Taskleiste
+#[test]
+#[ignore = "zeigt kurz ein Fenster"]
+fn in_der_taskleiste_losgelassen_bleibt_die_titelleiste_erreichbar() {
+    let w = Window::new();
+    let s = system::screen(v(500.0, 500.0)).unwrap();
+    let low = s.full.y + s.full.h - 1.0;
+    let (mut k, _) = worker(&w, move |t| if t < 0.2 { press(100.0, 70.0, true) } else { Pointer { at: v(500.0, low), down: t < 0.4, cancel: false } });
+    k.handle(Order::Drag);
+    let r = w.at();
+    println!("Fenster oben bei {}, Taskleiste ab {}", r.y, s.work.y + s.work.h);
+    assert!(r.y + 30.0 < s.work.y + s.work.h && r.x > s.full.x, "{r:?}");
+}

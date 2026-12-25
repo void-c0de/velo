@@ -18,6 +18,20 @@ pub struct Screen {
     pub scale: f64,
 }
 
+/// So viel vom oberen Fensterrand bleibt über der Taskleiste (bei 100 %)
+const STRIP: f64 = 40.0;
+
+impl Screen {
+    /// Losgelassen wird nie so, dass die Titelleiste hinter der Taskleiste oder über dem oberen Rand liegt: Dort ließe
+    /// sich das Fenster nicht mehr greifen.
+    pub fn reachable(&self, r: Rect) -> Rect {
+        let work = self.work;
+        let y = r.y.min(work.y + (work.h - STRIP * self.scale).max(0.0));
+        let [_, top, _] = self.edge;
+        Rect { y: if top { y.max(work.y) } else { y }.round(), ..r }
+    }
+}
+
 pub fn snap(p: V, s: &Screen) -> Option<Snap> {
     let near = 2.0 * s.scale;
     let corner = 80.0 * s.scale;
@@ -94,6 +108,16 @@ mod tests {
     #[test]
     fn an_der_naht_zum_nachbarschirm_dockt_nichts_an() {
         assert_eq!(snap(v(2559.0, 700.0), &Screen { edge: [true, true, false], ..S }), None);
+    }
+
+    #[test]
+    fn die_titelleiste_bleibt_beim_loslassen_erreichbar() {
+        let at = |y| Rect { x: 300.0, y, w: 900.0, h: 560.0 };
+        assert_eq!(S.reachable(at(1430.0)), at(1352.0), "hinter der Taskleiste");
+        assert_eq!(S.reachable(at(-100.0)), at(0.0), "über dem Rand");
+        assert_eq!(S.reachable(at(900.0)), at(900.0), "unten hinausragen darf es");
+        // Darüber liegt noch ein Bildschirm: Dort ist es zu sehen
+        assert_eq!(Screen { edge: [true, false, true], ..S }.reachable(at(-100.0)), at(-100.0));
     }
 
     #[test]

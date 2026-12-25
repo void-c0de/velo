@@ -268,6 +268,7 @@ impl Worker {
             return None;
         }
         let layer = self.layer.as_mut()?;
+        self.load.period = system::period(self.h);
         self.load.begin();
         let mut p = Play { h: self.h, layer, hand: self.hand.as_mut(), load: &mut self.load, options: self.options, waiting: &self.shared.waiting, quit: &self.shared.quit, report: Report { kind, start: now(), ..Default::default() } };
         let r = f(&mut p, &mut self.docked);
