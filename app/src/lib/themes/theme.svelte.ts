@@ -6,7 +6,7 @@ import { flushSync } from "svelte";
 import { dl } from "../downloads.svelte";
 import { reduced } from "../motion";
 import { BLOCKS, type Block, type Blocks, type LookSettings, type Own, type SavedLook, type WindowLook } from "./blocks";
-import { accentVars, parseHex } from "./color";
+import { accentVars, parseColor, type Rgb } from "./color";
 import { compose, isGlass, needsStage, type Look } from "./glass";
 import { PRESETS } from "./presets";
 import { complete, resolve, windowRadius } from "./resolve";
@@ -196,7 +196,10 @@ class Theme {
     if (!wanted) delete root.dataset.stage;
     else root.dataset.stage = this.#noStage ? "off" : isGlass(blocks) ? "glass" : "scene";
     const css = getComputedStyle(root);
-    const color = (name: string) => parseHex(css.getPropertyValue(name)) ?? [0.1, 0.1, 0.13];
+    const color = (name: string): Rgb => {
+      const c = parseColor(css.getPropertyValue(name));
+      return c ? [c[0], c[1], c[2]] : [0.1, 0.1, 0.13];
+    };
     const ink = (name: string) => css.getPropertyValue(name).trim() || (blocks.tone === "light" ? "#000000" : "#ffffff");
     this.look = wanted && !this.#noStage ? { ...compose(blocks, { base: color("--base"), panel: color("--panel"), accent: color("--accent"), dim: ink("--text-dim"), faint: ink("--text-faint") }), radius: this.radius } : null;
     this.#remember(blocks, vars);

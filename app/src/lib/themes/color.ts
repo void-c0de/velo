@@ -10,14 +10,30 @@ export function parseHex(color: string): Rgb | null {
   return m && [parseInt(m[1], 16) / 255, parseInt(m[2], 16) / 255, parseInt(m[3], 16) / 255];
 }
 
+/**
+ * Farbe aus dem CSS als Anteile samt Deckkraft. Beim Bauen wird das CSS gekürzt: Aus
+ * „rgba(255, 255, 255, 0.5)“ wird „#ffffff80“, aus „#ffffff“ wird „#fff“.
+ */
+export function parseColor(color: string): [...Rgb, number] | null {
+  const text = color.trim();
+  let hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(text)?.[1];
+  if (hex) {
+    if (hex.length < 6) hex = hex.replace(/./g, "$&$&");
+    const [r, g, b, a = 1] = hex.match(/../g)!.map((v) => parseInt(v, 16) / 255);
+    return [r, g, b, a];
+  }
+  const m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)$/i.exec(text);
+  return m && [+m[1] / 255, +m[2] / 255, +m[3] / 255, m[4] ? +m[4] / (m[5] ? 100 : 1) : 1];
+}
+
 const toHex = (c: Rgb): string => "#" + c.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, "0")).join("");
 const mix = (a: Rgb, b: Rgb, t: number): Rgb => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
-/** Halbdurchsichtige Farbe („#rrggbb“ oder „rgba(r, g, b, a)“) auf einem deckenden Grund */
+/** Halbdurchsichtige Farbe auf einem deckenden Grund */
 export function over(color: string, ground: string): string {
-  const m = /^rgba\((\d+), (\d+), (\d+), ([\d.]+)\)$/.exec(color);
-  if (!m) return color;
-  return toHex(mix(parseHex(ground)!, [+m[1] / 255, +m[2] / 255, +m[3] / 255], +m[4]));
+  const c = parseColor(color);
+  if (!c) return color;
+  return toHex(mix(parseHex(ground)!, [c[0], c[1], c[2]], c[3]));
 }
 
 function luminance(c: Rgb): number {

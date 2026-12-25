@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accentVars, contrast, parseHex } from "./color";
+import { accentVars, contrast, over, parseColor, parseHex } from "./color";
 
 /** Farbwürfel samt Rändern, 9 Stufen je Kanal */
 const cube: string[] = [];
@@ -26,5 +26,20 @@ describe("Farbe", () => {
   it("leitet alle Farben ab, die am Akzent hängen", () => {
     expect(Object.keys(accentVars("#ff8800", "dark")).toSorted()).toEqual(["--accent", "--accent-2", "--accent-glow", "--accent-soft", "--flow", "--knob", "--on-accent"]);
     expect(accentVars("#ff8800", "dark")["--accent-soft"]).toMatch(/^rgba\(255, 136, 0, 0\.\d+\)$/);
+  });
+});
+
+describe("Farben aus dem fertig gebauten CSS", () => {
+  it("versteht die Kurzformen, die beim Bauen entstehen", () => {
+    expect(parseColor("#fff")).toEqual([1, 1, 1, 1]);
+    expect(parseColor(" #0008 ")).toEqual([0, 0, 0, 136 / 255]);
+    expect(parseColor("#ff000080")).toEqual([1, 0, 0, 128 / 255]);
+    expect(parseColor("rgba(255, 0, 0, 0.5)")).toEqual([1, 0, 0, 0.5]);
+    expect(parseColor("rgb(255 0 0 / 50%)")).toEqual([1, 0, 0, 0.5]);
+    expect(parseColor("quatsch")).toBeNull();
+  });
+  it("legt sie genauso auf den Grund wie die Langform", () => {
+    expect(over("#ffffff80", "#000000")).toBe(over("rgba(255, 255, 255, 0.502)", "#000000"));
+    expect(over("#fff", "#000000")).toBe("#ffffff");
   });
 });
