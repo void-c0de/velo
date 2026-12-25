@@ -216,6 +216,19 @@ export const CORE_EN = {
   "Google verlangt eine Anmeldung oder die Datei ist privat": "Google requires a sign-in, or the file is private",
   "Das Hintergrundbild gibt es nur unter Windows.": "The desktop wallpaper is only available on Windows.",
 
+  // Aussehen
+  "Das Hintergrundbild gibt es nur unter Windows.": "The desktop background is only available on Windows.",
+
+  // Fenster-Effekte
+  "In Windows sind Animationseffekte ausgeschaltet.": "Animation effects are turned off in Windows.",
+  "Über eine Fernverbindung gibt es keine Fenster-Effekte.": "Window effects are not available over a remote connection.",
+  "Im Energiesparmodus pausieren die Fenster-Effekte.": "Window effects pause while energy saver is on.",
+  "Mit HDR gibt es noch keine Fenster-Effekte.": "Window effects do not support HDR yet.",
+  "Fenster-Effekte brauchen Windows 11.": "Window effects require Windows 11.",
+  "Die Grafikkarte war ausgelastet. Die Fenster-Effekte pausieren ein paar Minuten.": "The graphics card was busy. Window effects are paused for a few minutes.",
+  "Die Grafikkarte ist zu stark ausgelastet. Die Fenster-Effekte bleiben bis zum Neustart von Velo aus.": "The graphics card is too busy. Window effects stay off until Velo restarts.",
+  "Die Grafikkarte unterstützt die Fenster-Effekte nicht.": "The graphics card does not support window effects.",
+
   // Name oder Adresse vor einer Meldung
   "{url}: {e}": "{url}: {e}",
 };

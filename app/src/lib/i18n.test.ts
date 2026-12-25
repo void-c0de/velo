@@ -10,7 +10,7 @@ import { PARTS, SCENE } from "./themes/parts";
 import { PRESETS } from "./themes/presets";
 
 const ui = import.meta.glob<string>(["./**/*.svelte", "./*.ts", "../routes/*.svelte", "!./*.test.ts", "!./en.ts", "!./core.en.ts", "!./i18n.svelte.ts"], { query: "?raw", import: "default", eager: true });
-const rust = import.meta.glob<string>(["../../src-tauri/src/*.rs", "../../../crates/{bridge,core,engine,hosters,nmhost,store}/src/*.rs"], { query: "?raw", import: "default", eager: true });
+const rust = import.meta.glob<string>(["../../src-tauri/src/*.rs", "../../../crates/{bridge,core,effects,engine,hosters,nmhost,store}/src/*.rs"], { query: "?raw", import: "default", eager: true });
 const extension = import.meta.glob<string>("../../../extension/core.en.js", { query: "?raw", import: "default", eager: true });
 const coreSource = import.meta.glob<string>("./core.en.ts", { query: "?raw", import: "default", eager: true });
 

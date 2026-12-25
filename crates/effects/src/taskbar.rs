@@ -1,7 +1,7 @@
 //! Sucht Knopf und Tray-Symbol eines Fensters in der Taskleiste, damit der Flaschengeist genau dort hineinfließt.
 //! Das dauert rund 0,15 s, deshalb läuft es vorab in einem eigenen Thread.
 use crate::{geometry::Rect, system};
-use std::sync::{Arc, Mutex};
+use std::{sync::{Arc, Condvar, Mutex}, time::Duration};
 use windows::Win32::{
     Foundation::*,
     System::Com::*,
@@ -17,13 +17,21 @@ pub(crate) struct Spots {
     pub tray: Option<Rect>,
 }
 
-/// Zuletzt gefundene Lage
+/// Zuletzt gefundene Lage, `None` vor der ersten Suche
 #[derive(Clone, Default)]
-pub(crate) struct Button(Arc<Mutex<Spots>>);
+pub(crate) struct Button(Arc<(Mutex<Option<Spots>>, Condvar)>);
 
 impl Button {
+    /// Läuft die erste Suche noch, wartet das kurz auf sie. Sonst flöge der erste Flaschengeist an die falsche Stelle.
     pub fn get(&self) -> Spots {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+        let (spots, found) = &*self.0;
+        let spots = spots.lock().unwrap_or_else(|e| e.into_inner());
+        let (spots, _) = found.wait_timeout_while(spots, Duration::from_millis(400), |s| s.is_none()).unwrap_or_else(|e| e.into_inner());
+        spots.unwrap_or_default()
+    }
+    fn put(&self, spots: Spots) {
+        *self.0.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(spots);
+        self.0.1.notify_all();
     }
 
     /// Im Hintergrund neu suchen
@@ -32,11 +40,11 @@ impl Button {
         let n = unsafe { InternalGetWindowText(h, &mut text) }.max(0) as usize;
         let title = String::from_utf16_lossy(text.get(..n).unwrap_or_default());
         if title.is_empty() {
-            return;
+            return self.put(Spots::default());
         }
-        let slot = self.0.clone();
+        let slot = self.clone();
         // Klappt der Thread nicht, bleibt die Mitte der Taskleiste
-        let _ = std::thread::Builder::new().name("effekt-taskleiste".into()).spawn(move || {
+        let started = std::thread::Builder::new().name("effekt-taskleiste".into()).spawn(move || {
             let found = unsafe {
                 SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
                 let com = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -46,8 +54,11 @@ impl Button {
                 }
                 r
             };
-            *slot.lock().unwrap_or_else(|e| e.into_inner()) = found.unwrap_or_default();
+            slot.put(found.unwrap_or_default());
         });
+        if started.is_err() {
+            self.put(Spots::default());
+        }
     }
 }
 
