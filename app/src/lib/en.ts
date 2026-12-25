@@ -9,6 +9,14 @@ export const EN: Record<string, string> = {
   Schließen: "Close",
   "Start fehlgeschlagen: {error}": "Velo could not start: {error}",
 
+  // Fenster-Effekte
+  "Fenster-Effekte": "Window effects",
+  "Wackeln beim Ziehen": "Wobble while dragging",
+  "Flaschengeist beim Minimieren": "Genie when minimizing",
+  "Verbrennen beim Schließen": "Burn when closing",
+  "Bei hoher Last lässt Velo die Effekte von selbst weg.": "Velo skips the effects by itself when your PC is busy.",
+  "Fenster-Effekte gehen auf diesem PC nicht.": "Window effects do not work on this PC.",
+
   // Themes
   "Der gewohnte Look mit Fensterglas von Windows": "The familiar look on Windows window glass",
   "Klares Glas, das den Hintergrund bricht": "Clear glass that bends what lies behind it",
@@ -17,6 +25,9 @@ export const EN: Record<string, string> = {
   "Glänzende Knöpfe und grüne Balken wie bei Windows 7": "Glossy buttons and green bars, like Windows 7",
   "Schwarze Seide mit schillernden Kanten": "Black silk with iridescent edges",
   "Tropfen auf der Scheibe, dahinter die Stadt": "Drops on the window, the city behind it",
+  "Tiefes Schwarz mit einem Schlag Zinnober": "Deep black with a stroke of vermilion",
+  "Weißes Blatt mit feinen Konturen in Tintenblau": "A white sheet with fine outlines in ink blue",
+  "Feste Schrift, harte Kanten und Balken aus Blöcken": "Fixed-width type, hard edges and bars made of blocks",
   Farben: "Colors",
   Hintergrund: "Background",
   Fenster: "Window",
