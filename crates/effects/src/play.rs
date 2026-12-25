@@ -3,7 +3,7 @@ use crate::{
     burn::Burn, effect::Effect, genie::Genie, geometry::*, hand::{Hand, Report}, layer::{Cloak, Layer, Still}, load::Load, renderer::Image, service::Options,
     snap::{Preview, Snap, snap}, system::{self, now}, wobble::Wobble,
 };
-use std::{sync::{atomic::{AtomicUsize, Ordering::SeqCst}, mpsc}, time::{Duration, Instant}};
+use std::{sync::{atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst}, mpsc}, time::{Duration, Instant}};
 use windows::Win32::{Foundation::*, UI::{HiDpi::*, WindowsAndMessaging::*}};
 use windows::core::Result;
 
@@ -45,6 +45,8 @@ pub(crate) struct Play<'a> {
     pub options: Options,
     /// So viele Aufträge warten schon
     pub waiting: &'a AtomicUsize,
+    /// Die Effekte wurden gerade ausgeschaltet
+    pub quit: &'a AtomicBool,
     pub report: Report,
 }
 
@@ -104,7 +106,7 @@ impl Play<'_> {
         while e.step(dt) {
             let slow;
             (dt, slow) = self.frame(e, image, None, &mut since)?;
-            if slow {
+            if slow || self.quit.load(SeqCst) {
                 dt = f64::MAX;
             }
         }
@@ -210,7 +212,7 @@ impl Play<'_> {
             preview.step(dt, p.at, target);
             let slow;
             (dt, slow) = self.frame(w, image, Some(&preview), &mut since)?;
-            if slow {
+            if slow || self.quit.load(SeqCst) {
                 return Ok(None);
             }
         }

@@ -226,6 +226,13 @@ pub(crate) fn taskbar(h: HWND) -> Rect {
     Rect { x: bar.x + (bar.w - w) / 2.0, y: bar.y + (bar.h - hh) / 2.0, w, h: hh }
 }
 
+/// Anfang des Infobereichs, wenn das Symbol von Velo hinter dem Pfeil steckt
+pub(crate) fn tray(h: HWND) -> Rect {
+    let bar = taskbar(h);
+    let area = unsafe { FindWindowW(w!("Shell_TrayWnd"), None).and_then(|b| FindWindowExW(Some(b), None, w!("TrayNotifyWnd"), None)) }.and_then(outer);
+    area.ok().filter(|a| a.w > 0.0 && a.h > 0.0).map_or(bar, |a| Rect { x: a.x, w: bar.w.min(a.w), ..bar })
+}
+
 /// `Option` von Windows, in der nie nichts stehen dürfte
 pub(crate) fn some<T>(o: Option<T>) -> Result<T> {
     o.ok_or_else(|| Error::from(E_POINTER))

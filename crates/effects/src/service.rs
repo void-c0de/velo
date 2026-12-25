@@ -3,7 +3,7 @@ use crate::{
     geometry::*, hand::{Hand, Mouse, Report}, layer::{self, Layer}, load::{Load, Rest},
     play::{Bottle, Docked, End, Play, bring_back}, system::{self, Reason, now}, taskbar::Button,
 };
-use std::{sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering::SeqCst}, mpsc}, time::{Duration, Instant}};
+use std::{sync::{Arc, Mutex, atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst}, mpsc}, time::{Duration, Instant}};
 use windows::Win32::{Foundation::*, System::Threading::*, UI::{HiDpi::*, WindowsAndMessaging::*}};
 
 /// Bildpuffer frei nach so viel Ruhe, Bild für den Rückweg aus der Taskleiste weg nach dieser Zeit
@@ -62,6 +62,8 @@ enum Order {
 struct Shared {
     rest: Mutex<(Option<Rest>, bool)>,
     waiting: AtomicUsize,
+    /// Alles aus: Auch ein laufender Effekt springt ans Ende.
+    quit: AtomicBool,
 }
 
 /// Weckt den Thread, der zugleich auf Fensternachrichten wartet
@@ -147,6 +149,7 @@ impl Effects {
 }
 impl Drop for Effects {
     fn drop(&mut self) {
+        self.shared.quit.store(true, SeqCst);
         self.send(Order::Quit);
     }
 }
@@ -266,7 +269,7 @@ impl Worker {
         }
         let layer = self.layer.as_mut()?;
         self.load.begin();
-        let mut p = Play { h: self.h, layer, hand: self.hand.as_mut(), load: &mut self.load, options: self.options, waiting: &self.shared.waiting, report: Report { kind, start: now(), ..Default::default() } };
+        let mut p = Play { h: self.h, layer, hand: self.hand.as_mut(), load: &mut self.load, options: self.options, waiting: &self.shared.waiting, quit: &self.shared.quit, report: Report { kind, start: now(), ..Default::default() } };
         let r = f(&mut p, &mut self.docked);
         let report = std::mem::take(&mut p.report);
         self.hand.report(&report);
@@ -298,7 +301,7 @@ impl Worker {
     }
 
     fn minimize(&mut self, to: Option<Rect>) {
-        let target = to.or(self.button.get().button).unwrap_or_else(|| system::taskbar(self.h));
+        let target = to.or_else(|| self.options.genie.then(|| self.button.get().button).flatten()).unwrap_or_else(|| system::taskbar(self.h));
         self.bottle = self.play(self.options.genie, "minimize", |p, _| p.minimize(target)).flatten();
         unsafe {
             if !IsIconic(self.h).as_bool() {
@@ -309,10 +312,9 @@ impl Worker {
 
     fn close(&mut self) {
         // Zurück kommt es über das Symbol im Infobereich
-        let spots = self.button.get();
-        let target = spots.tray.or(spots.button).unwrap_or_else(|| system::taskbar(self.h));
-        let on = self.options.burn || self.options.genie;
         let genie = self.options.genie;
+        let target = genie.then(|| self.button.get().tray).flatten().unwrap_or_else(|| system::tray(self.h));
+        let on = self.options.burn || genie;
         self.bottle = self.play(on, "close", |p, _| p.close(target)).flatten().filter(|_| genie);
         unsafe {
             if IsWindowVisible(self.h).as_bool() {

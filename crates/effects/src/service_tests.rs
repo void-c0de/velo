@@ -453,3 +453,41 @@ fn viele_zuege_sammeln_nichts_an() {
     println!("Handles/GDI/USER {a:?} -> {b:?}");
     assert!(b.0 <= a.0 + 6 && b.1 <= a.1 + 1 && b.2 <= a.2 + 1, "{a:?} -> {b:?}");
 }
+
+#[test]
+fn ausschalten_beendet_auch_einen_laufenden_effekt() {
+    let w = Window::new();
+    let seen = Arc::<Mutex<Seen>>::default();
+    let hand = |seconds| Box::new(Script { path: pull(seconds), start: None, seen: seen.clone() });
+    // Mitten im Ziehen: Windows zieht weiter, das Fenster ist sofort wieder echt
+    let e = Effects::with_hand(w.0, hand(5.0)).unwrap();
+    e.set(ALL);
+    e.drag();
+    let t = Instant::now();
+    while !cloaked(w.0) && t.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(cloaked(w.0));
+    drop(e);
+    let t = Instant::now();
+    // `seen` gehört noch dem Test, dem Drehbuch hier und bis zu seinem Ende dem Thread
+    while Arc::strong_count(&seen) > 1 && t.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(t.elapsed() < Duration::from_millis(600), "{:?}", t.elapsed());
+    assert!(visible(w.0) && seen.lock().unwrap().native == 1);
+    // Mitten im Verbrennen: versteckt und Bescheid gegeben, nur früher
+    let e = Effects::with_hand(w.0, hand(0.0)).unwrap();
+    let (tx, rx) = mpsc::channel();
+    e.set(ALL);
+    e.close(move || tx.send(()).unwrap());
+    let t = Instant::now();
+    while !cloaked(w.0) && t.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(e);
+    let t = Instant::now();
+    rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(t.elapsed() < Duration::from_millis(400), "{:?}", t.elapsed());
+    assert!(!visible(w.0) && !cloaked(w.0));
+}
