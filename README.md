@@ -15,6 +15,7 @@
 - **VPN protection:** pick your VPN and Velo downloads only through it. If it drops, Velo stops.
 - **Archives:** checks ZIP, 7z and RAR, finds missing or damaged parts, downloads them again and extracts in the background, automatically if you like. Tries your saved passwords and can clear away the archive files afterwards.
 - **Tidy:** drag downloads into order, move and rename files, queue, start times, speed limit, checksums. Nothing is downloaded twice.
+- **Your look:** themes are only a starting point. Swap colors, background, every kind of button, progress bars, icons and window buttons one by one, or point at a part and pick another style. Glass is optional, and so are the wobble, genie and burn effects for the window.
 - **English and German**, no ads, no account.
 
 ## Install

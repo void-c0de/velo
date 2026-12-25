@@ -15,6 +15,7 @@
 - **VPN-Schutz:** Wählst du dein VPN aus, lädt Velo nur darüber. Fällt es aus, hält Velo an.
 - **Archive:** prüft ZIP, 7z und RAR, findet fehlende oder kaputte Teile, lädt sie neu und entpackt im Hintergrund, auf Wunsch automatisch. Probiert gemerkte Passwörter und räumt die Archivdateien danach auf Wunsch weg.
 - **Ordnung:** Reihenfolge per Ziehen, Dateien verschieben und umbenennen, Warteschlange, Starttermine, Tempolimit, Prüfsummen. Nichts wird doppelt geladen.
+- **Dein Look:** Ein Theme ist nur der Anfang. Farben, Hintergrund, jede Art von Knopf, Balken, Symbole und Fensterknöpfe tauschst du einzeln, oder du tippst ein Teil an und wählst eine andere Machart. Glas ist kein Muss, ebenso wenig Wackeln, Flaschengeist und Verbrennen des Fensters.
 - **Deutsch und Englisch**, ohne Werbung, ohne Konto.
 
 ## Installieren

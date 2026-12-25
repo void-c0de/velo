@@ -38,10 +38,12 @@ Alles liegt im Projektordner. Nicht im Git: `target/` (Build), `dist/` (Erweiter
 | `crates/links` | Link-Erkennung aus Text/HTML: `grab`, `grab_html`, `normalize` (Weiterleitungen, Tracking), `classify` (Direct/Video/Torrent/Magnet/Hoster/Page), `packages` (part1/2.rar) |
 | `crates/hosters` | Filehoster → Direktlink: Pixeldrain (Datei+Liste), Mediafire (auch `data-scrambled-url`), Google Drive (Virenscan-Formular), Dropbox (`dl=1`), OneDrive (Shares-API). `generic.rs`: allgemeiner Auflöser für alle anderen Seiten |
 | `crates/bridge` | Native-Messaging-Protokoll, Named Pipe `\\.\pipe\velo-bridge-{USER}`, Registry-Anmeldung der Browser + Autostart |
+| `crates/effects` | Fenster-Effekte: Wackeln, Flaschengeist, Verbrennen, mit Lastgrenze |
 | `crates/nmhost` | `velo-host.exe`: Browser ↔ Pipe, startet Velo bei Bedarf |
 | `crates/testserver` | Lokaler Testserver (Range, Drosselung, Abbrüche, 429, Cookies) + `spawn_pages` für gespeicherte Hoster-Seiten |
 | `app/src-tauri` | Tauri-Shell: Commands, Tray, Single-Instance, Fenster-Effekt, Pipe-Server, `--minimized`, `--unregister` |
 | `app/src` | Svelte-UI: Liste, Sidebar, Detail-Panel (Segment-Visualizer, Speed-Graph), LinkGrabber, Einstellungen |
+| `app/src/lib/themes` | Baukasten fürs Aussehen: `blocks.ts` (Bausteine), `presets/` (Themes), `css/<baustein>/<wert>.css`, `theme.svelte.ts` (Zustand), `parts.ts` (Element → Baustein) |
 | `extension/` | MV3-Erweiterung (Chromium + Firefox): Kontextmenü „Mit Velo laden", Download-Übernahme, Popup |
 | `tools/` | `publish_release.py` (Version veröffentlichen), `build_release.py` (Installer), `build_extension.py`, `sign_firefox.py` |
 
@@ -73,6 +75,8 @@ Alles liegt im Projektordner. Nicht im Git: `target/` (Build), `dist/` (Erweiter
 - **Verschieben und Umbenennen** (`relocate.rs`): Vor dem ersten Handgriff steht `umzug:<id>` in `kv`, das Original bleibt, bis der Eintrag auf die neue Datei zeigt. Kopiert wird nur auf ein anderes Laufwerk, bei Teildateien nur das Geladene. Nach einem Absturz klärt `mend`, wo die Daten liegen, vorher startet der Eintrag nicht (`away`). Eine kopierte Teildatei zählt ohne ihr Original nie als Stand (`copied`), und Reste eines gescheiterten Umzugs räumt Velo nur noch weg (`given_up`). Archivteile bekommen nie einen anderen Namen.
 - **Voller Datenträger** (`room.rs`): Was nicht passt, wartet in `no_space`, statt zu scheitern. Gerechnet wird pro Laufwerk, 500 MB bleiben frei. `tend` fragt nur den freien Platz ab, nie den Server.
 - **LinkGrabber** (`grabfilter.ts`): zeigt nur Downloads, Webseiten auf Wunsch. Sind nur Webseiten da, werden sie gezeigt. Dateinamen hinter `#` zählen als Name.
+- **Themes** (`lib/themes`, Vorgabe des Nutzers: alles modular): Ein Theme ist nur eine Vorauswahl von Bausteinen. Gespeichert wird in `Settings.look` das Theme und nur das selbst Getauschte (`own`), das bleibt beim Themewechsel. Neuer Wert: in `BLOCKS` eintragen und `css/<baustein>/<wert>.css` anlegen. Neues Theme: eine Datei unter `presets/`. Beides wird von selbst eingesammelt, `files.test.ts` prüft es. Teile nehmen nur Farben der Palette, `border-radius` gehört zu `corners`. Neue Bedienelemente bekommen eine Zeile in `parts.ts`, sonst lassen sie sich nicht antippen. Beim Antippen (`PartPick`) kommt kein Klick und keine Taste durch, außer in `data-pick-ignore`.
+- **Fenster-Effekte** (`themes/window.ts`, `WindowEffects.svelte`): gehören zu keinem Theme, einzeln schaltbar, ab Werk aus. Ohne Wackeln zieht Tauri das Fenster (`data-tauri-drag-region`), mit Wackeln `window_drag`. Fehlt ein Befehl, macht es das Fenster selbst.
 - Hoster-Tests laufen offline gegen gespeicherte Seiten (`Hosters::with_override`, `Manager::override_hoster`).
 - Keine Captcha-Umgehung, keine Umgehung verschleierter Schutzmechanismen (z. B. Gofile `wt.obf.js` → nicht unterstützt).
 - Cookies aus dem Browser gehen nur an die Download-URL selbst, nie an gesammelte fremde Links.
