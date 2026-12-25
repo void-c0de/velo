@@ -166,6 +166,18 @@
       font-size: 12px;
     }
   }
+  /* Neben der Leiste „Aussehen“: Symbole statt Text, sonst liegen Ordner und Sortierung darunter */
+  @container main (max-width: 340px) {
+    .short {
+      display: none;
+    }
+    .actionbar > button {
+      padding: 0 8px;
+    }
+    .actionbar > button:not(.drop) :global(svg) {
+      display: block;
+    }
+  }
   .keep {
     color: var(--text-dim);
   }

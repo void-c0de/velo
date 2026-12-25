@@ -123,8 +123,9 @@
 
   /** Weiter in der Leiste am Rand. Der Dialog geht ohne Ausblenden, sonst holte er sich danach den Fokus zurück. */
   async function customize() {
-    visible = false;
     close();
+    await tick(); // Das Fenster ist erst jetzt wieder frei, vorher ginge der Fokus nicht zurück ans Zahnrad
+    visible = false;
     await tick();
     theme.customizing = true;
   }

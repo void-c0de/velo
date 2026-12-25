@@ -4,7 +4,8 @@
   // Die Machart (Fläche, Linie, Säulen) steht am nächsten Element mit data-graph.
   import { theme } from "$lib/themes/theme.svelte";
 
-  let { data, height = 64, fill = true }: { data: number[]; height?: number; fill?: boolean } = $props();
+  /** `sample`: kleine Probe in der Auswahl. Ihre Fläche ist kräftiger, sonst sähe sie aus wie die Linie. */
+  let { data, height = 64, fill = true, sample = false }: { data: number[]; height?: number; fill?: boolean; sample?: boolean } = $props();
 
   let canvas: HTMLCanvasElement;
   let w = $state(0);
@@ -38,8 +39,13 @@
     const g2 = ctx.createLinearGradient(0, 0, 0, ch);
     // color-mix() mit 0 % läuft ins Schwarze aus: dunkel gewollt, hell sähe es grau aus
     const light = theme.blocks.tone === "light";
-    g2.addColorStop(0, light ? `${under}47` : `color-mix(in srgb, ${under} 28%, transparent)`);
-    g2.addColorStop(1, light ? `${under}00` : `color-mix(in srgb, ${under} 0%, transparent)`);
+    if (sample) {
+      g2.addColorStop(0, `color-mix(in srgb, ${under} 65%, transparent)`);
+      g2.addColorStop(1, `color-mix(in srgb, ${under} 30%, transparent)`);
+    } else {
+      g2.addColorStop(0, light ? `${under}47` : `color-mix(in srgb, ${under} 28%, transparent)`);
+      g2.addColorStop(1, light ? `${under}00` : `color-mix(in srgb, ${under} 0%, transparent)`);
+    }
     ctx.fillStyle = g2;
     ctx.fill();
   }

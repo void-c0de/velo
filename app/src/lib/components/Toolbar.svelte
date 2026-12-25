@@ -178,6 +178,7 @@
     outline: 0;
     background: none;
     user-select: text;
+    text-overflow: ellipsis;
   }
   .add input::placeholder,
   .search input::placeholder {
@@ -304,6 +305,12 @@
     .search {
       flex: 1;
       min-width: 120px;
+    }
+  }
+  /* Kleinstes Fenster neben der Leiste „Aussehen“: das Zahnrad bleibt in der Reihe */
+  @container main (max-width: 400px) {
+    .search {
+      min-width: 60px;
     }
   }
   .icon-btn.on {

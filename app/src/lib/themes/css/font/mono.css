@@ -14,6 +14,22 @@
     .actionbar > button {
       padding-inline: 8px;
     }
+    @container main (max-width: 680px) {
+      .actionbar .long {
+        display: none;
+      }
+      .actionbar .short {
+        display: inline;
+      }
+    }
+    @container main (max-width: 400px) {
+      .actionbar .short {
+        display: none;
+      }
+      .actionbar > button:not(.drop) svg {
+        display: block;
+      }
+    }
     :is(.section, aside .label) {
       font-weight: 600;
       font-size: 12px;

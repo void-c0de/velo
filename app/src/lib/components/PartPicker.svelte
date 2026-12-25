@@ -99,7 +99,7 @@
       {:else if block === "nav"}
         <span class="entry"><span class="pill" style="left:0;right:0"></span><Icon name="down" /><span class="word">{tr("Aktiv")}</span></span>
       {:else if block === "graph"}
-        <span class="curve"><SpeedGraph data={CURVE} height={38} /></span>
+        <span class="curve"><SpeedGraph data={CURVE} height={38} sample /></span>
       {:else if block === "controls"}
         <span class="titlebar" style="position:relative;inset:auto;height:30px;width:100%;padding:0;justify-content:center"><WindowButtons /></span>
       {:else if block === "corners"}
