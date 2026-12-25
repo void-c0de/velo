@@ -311,6 +311,8 @@ pub struct Look {
     pub theme: String,
     /// Baustein -> Wert, nur selbst getauschte
     pub own: std::collections::BTreeMap<String, String>,
+    /// Eigene, unter einem Namen gespeicherte Themes
+    pub saved: Vec<SavedLook>,
     /// Bewegte Hintergruende: "full", "calm" oder "still"
     pub motion: String,
     /// Fenster wackelt beim Ziehen
@@ -321,9 +323,18 @@ pub struct Look {
     pub burn: bool,
 }
 
+/// Eigenes Theme: ein fertiges samt den selbst getauschten Bausteinen.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SavedLook {
+    pub name: String,
+    pub theme: String,
+    pub own: std::collections::BTreeMap<String, String>,
+}
+
 impl Default for Look {
     fn default() -> Self {
-        Self { theme: "standard".into(), own: Default::default(), motion: "full".into(), wobble: false, genie: false, burn: false }
+        Self { theme: "standard".into(), own: Default::default(), saved: Vec::new(), motion: "full".into(), wobble: false, genie: false, burn: false }
     }
 }
 
@@ -2816,16 +2827,17 @@ mod tests {
         v.as_object_mut().unwrap().remove("look");
         let old = serde_json::from_value::<Settings>(v).unwrap();
         assert_eq!(old, Settings::new("C:/dl".into()), "wie bei einer neuen Installation");
-        assert_eq!(serde_json::to_value(old.look).unwrap(), serde_json::json!({ "theme": "standard", "own": {}, "motion": "full", "wobble": false, "genie": false, "burn": false }));
+        assert_eq!(serde_json::to_value(old.look).unwrap(), serde_json::json!({ "theme": "standard", "own": {}, "saved": [], "motion": "full", "wobble": false, "genie": false, "burn": false }));
     }
 
     #[test]
     fn selbst_getauschte_bausteine_ueberleben_das_speichern_auch_unbekannte() {
         let mut v = serde_json::to_value(Settings::new("C:/dl".into())).unwrap();
-        v["look"] = serde_json::json!({ "theme": "liquid", "own": { "buttons": "windows", "kommt_erst_noch": "x" }, "wobble": true });
+        v["look"] = serde_json::json!({ "theme": "liquid", "own": { "controls": "windows", "kommt_erst_noch": "x" }, "wobble": true, "saved": [{ "name": "Meins", "theme": "aero", "own": { "bar": "flat" } }] });
         let look = serde_json::from_value::<Settings>(v).unwrap().look;
-        assert_eq!((look.theme.as_str(), look.own["buttons"].as_str(), look.own["kommt_erst_noch"].as_str()), ("liquid", "windows", "x"));
+        assert_eq!((look.theme.as_str(), look.own["controls"].as_str(), look.own["kommt_erst_noch"].as_str()), ("liquid", "windows", "x"));
         assert_eq!((look.motion.as_str(), look.wobble, look.genie, look.burn), ("full", true, false, false));
+        assert_eq!((look.saved[0].name.as_str(), look.saved[0].theme.as_str(), look.saved[0].own["bar"].as_str()), ("Meins", "aero", "flat"));
     }
 
     #[test]
