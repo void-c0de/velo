@@ -2,9 +2,9 @@
 
 **A fast download manager for Windows 11.** Paste links or click in your browser. Velo does the rest.
 
-[![Velo in action](docs/velo-preview.webp)](docs/velo-trailer.mp4)
+[![Velo in action](docs/velo-preview.webp)](https://github.com/void-c0de/velo/raw/main/docs/velo-trailer.mp4)
 
-[**⬇ Download Velo**](https://github.com/void-c0de/velo/releases/latest) · [Trailer with sound](docs/velo-trailer.mp4) · [Deutsch](README.de.md)
+[**⬇ Download Velo**](https://github.com/void-c0de/velo/releases/latest) · [Trailer with sound](https://github.com/void-c0de/velo/raw/main/docs/velo-trailer.mp4) · [Deutsch](README.de.md)
 
 ## What Velo does
 

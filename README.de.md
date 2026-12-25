@@ -2,9 +2,9 @@
 
 **Schneller Download-Manager für Windows 11.** Links einfügen oder im Browser klicken, den Rest macht Velo.
 
-[![Velo in Aktion](docs/velo-preview.webp)](docs/velo-trailer.mp4)
+[![Velo in Aktion](docs/velo-preview.webp)](https://github.com/void-c0de/velo/raw/main/docs/velo-trailer.mp4)
 
-[**⬇ Velo herunterladen**](https://github.com/void-c0de/velo/releases/latest) · [Trailer mit Ton](docs/velo-trailer.mp4) · [English](README.md)
+[**⬇ Velo herunterladen**](https://github.com/void-c0de/velo/releases/latest) · [Trailer mit Ton](https://github.com/void-c0de/velo/raw/main/docs/velo-trailer.mp4) · [English](README.md)
 
 ## Was Velo kann
 
