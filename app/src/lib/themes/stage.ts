@@ -168,6 +168,11 @@ export class Stage {
         ...(look.scene === "plain" ? { uBase: [...look.base, 1], uAccent: [...look.accent, 1] } : {}),
         ...(look.scene === "rain" ? { uDrops: this.#bind(3, this.#targets.get("drops")!.tex), uFog: this.#bind(4, this.#targets.get("fog")!.tex) } : {}),
       }, ["uW0", "uB1", "uB2", "uDrops", "uFog"]);
+      // Verkleinerte Fassungen, sonst wird beim Weichzeichnen aus jedem kleinen Tropfen ein Punktgitter
+      gl.activeTexture(gl.TEXTURE7);
+      gl.bindTexture(gl.TEXTURE_2D, scene.tex);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
       this.#blur(scene.tex, "s", Math.round(this.w / 4), Math.round(this.h / 4));
       set = { sharp: scene.tex, mid: this.#targets.get("s1")!.tex, soft: this.#targets.get("s2")!.tex };
     }

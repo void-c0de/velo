@@ -2,12 +2,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_LOOK, type LookSettings } from "./blocks";
 
-const api = vi.hoisted(() => ({ calls: [] as { cmd: string; args: Record<string, unknown> }[], look: undefined as unknown }));
+const api = vi.hoisted(() => ({ calls: [] as { cmd: string; args: Record<string, unknown> }[], look: undefined as unknown, radius: null as number | null }));
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {},
   invoke: async (cmd: string, args: Record<string, unknown> = {}) => {
     api.calls.push({ cmd, args });
     if (cmd === "get_settings") return { download_dir: "C:/D", window_effect: "acrylic", ...(api.look ? { look: api.look } : {}) };
+    if (cmd === "apply_look") return api.radius;
     if (cmd === "set_settings") return { interface: null, ip: null, blocked: false };
     if (cmd === "net_status") return { interface: null, ip: null, blocked: false };
     return [];
@@ -121,6 +122,27 @@ describe("Theme", () => {
     expect(theme.window).toEqual({ material: "acrylic", radius: 8, light: false });
     theme.choose("aero");
     expect(theme.window).toMatchObject({ material: "none", light: true });
+  });
+
+  it("richtet die Ecken nach dem, was Windows wirklich rundet", async () => {
+    const vars = new Map<string, string>();
+    const style = { setProperty: (k: string, v: string) => vars.set(k, v), removeProperty: (k: string) => vars.delete(k), [Symbol.iterator]: () => vars.keys() };
+    vi.stubGlobal("document", { documentElement: { dataset: {}, style } });
+    vi.stubGlobal("getComputedStyle", () => ({ getPropertyValue: () => "" }));
+    const { theme } = await load({ theme: "plasma" });
+    api.radius = 8;
+    expect(theme.window.radius).toBe(9);
+    theme.apply();
+    expect(vars.get("--window-radius")).toBe("9px");
+    await settle();
+    theme.apply();
+    expect(vars.get("--window-radius")).toBe("8px");
+    expect(theme.look?.radius).toBe(8);
+    theme.maximized = true;
+    theme.apply();
+    expect(vars.get("--window-radius")).toBe("0px");
+    api.radius = null;
+    vi.unstubAllGlobals();
   });
 
   it("zählt nur, was wirklich getauscht ist, und kein Ausprobieren", async () => {

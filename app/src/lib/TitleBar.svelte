@@ -15,6 +15,9 @@
     };
   });
 
+  // Im Vollbild sind die Ecken eckig
+  $effect(() => void (theme.maximized = maximized));
+
   // Mit Wackeln zieht Velo das Fenster selbst, ohne bleibt es bei Tauri
   const wobble = $derived(theme.settings.wobble);
   const region = $derived(wobble ? undefined : "");

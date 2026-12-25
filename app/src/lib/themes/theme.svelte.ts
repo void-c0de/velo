@@ -57,6 +57,13 @@ class Theme {
     light: this.blocks.tone === "light",
   });
 
+  /** Im Vollbild rundet Windows nicht. Setzt die Titelleiste. */
+  maximized = $state(false);
+  /** Antwort von Windows auf `apply_look`: die Rundung, die das Fenster wirklich hat */
+  #real = $state.raw<{ key: string; radius: number } | null>(null);
+  /** Rundung, nach der sich die Oberfläche richtet */
+  readonly radius: number = $derived(this.maximized ? 0 : this.#real?.key === JSON.stringify(this.window) ? this.#real.radius : this.window.radius);
+
   /** Die Leiste „Aussehen anpassen“ ist offen */
   customizing = $state(false);
 
@@ -158,7 +165,7 @@ class Theme {
     const { blocks, accent } = this.#now;
     const root = document.documentElement;
     for (const [block, value] of Object.entries(blocks)) root.dataset[block] = value;
-    const vars: Record<string, string> = { ...(accent && accentVars(accent, blocks.tone)), "--window-radius": `${this.window.radius}px` };
+    const vars: Record<string, string> = { ...(accent && accentVars(accent, blocks.tone)), "--window-radius": `${this.radius}px` };
     for (const name of Array.from(root.style)) if (name.startsWith("--") && !(name in vars)) root.style.removeProperty(name);
     for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value);
 
@@ -167,7 +174,8 @@ class Theme {
     else root.dataset.stage = this.#noStage ? "off" : isGlass(blocks) ? "glass" : "scene";
     const css = getComputedStyle(root);
     const color = (name: string) => parseHex(css.getPropertyValue(name)) ?? [0.1, 0.1, 0.13];
-    this.look = wanted && !this.#noStage ? compose(blocks, { base: color("--base"), panel: color("--panel"), accent: color("--accent"), dim: css.getPropertyValue("--text-dim").trim(), faint: css.getPropertyValue("--text-faint").trim() }) : null;
+    const ink = (name: string) => css.getPropertyValue(name).trim() || (blocks.tone === "light" ? "#000000" : "#ffffff");
+    this.look = wanted && !this.#noStage ? { ...compose(blocks, { base: color("--base"), panel: color("--panel"), accent: color("--accent"), dim: ink("--text-dim"), faint: ink("--text-faint") }), radius: this.radius } : null;
     this.#remember(blocks, vars);
     this.#tell();
     this.rev = ++this.#count;
@@ -190,7 +198,9 @@ class Theme {
     const key = JSON.stringify(look);
     if (!dl.settings || key === this.#told) return;
     this.#told = key;
-    void Promise.resolve(invoke("apply_look", { look })).catch(() => {});
+    void Promise.resolve(invoke<number | null>("apply_look", { look }))
+      .then((radius) => typeof radius === "number" && (this.#real = { key, radius }))
+      .catch(() => {});
   }
 }
 

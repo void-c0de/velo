@@ -286,6 +286,7 @@
 /* Ohne WebGL: die Grundfarbe der Palette statt der Leinwand */
 @layer frame {
   :root[data-stage="off"]:not([data-scene="window"]) .shell {
+    border-radius: var(--window-radius);
     background: var(--base);
   }
 }

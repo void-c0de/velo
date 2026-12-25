@@ -1,5 +1,10 @@
 /* Klares Glas mit starker Brechung am Rand */
 @layer frame {
+  /* Velos gedämpfte Schrift ist für ruhiges Fensterglas gemacht. Vor einem Bild braucht sie mehr Kraft, sonst müsste das Glas fast schwarz sein. */
+  :root[data-stage="glass"][data-glass="liquid"][data-palette="velo"][data-tone="dark"] {
+    --text-dim: rgba(255, 255, 255, 0.74);
+    --text-faint: rgba(255, 255, 255, 0.56);
+  }
   /* Die Scheiben zeichnet die Leinwand */
   :root[data-stage="glass"][data-glass="liquid"] aside:not(.hidden) {
     background: none;

@@ -1,5 +1,10 @@
 /* Aero: heller Rahmen mit Glanz, das Blatt darin fast deckend */
 @layer frame {
+  /* Velos gedämpfte Schrift ist für ruhiges Fensterglas gemacht. Vor einem Bild braucht sie mehr Kraft, sonst müsste das Glas fast schwarz sein. */
+  :root[data-stage="glass"][data-glass="gloss"][data-palette="velo"][data-tone="dark"] {
+    --text-dim: rgba(255, 255, 255, 0.74);
+    --text-faint: rgba(255, 255, 255, 0.56);
+  }
   /* Die Scheiben zeichnet die Leinwand */
   :root[data-stage="glass"][data-glass="gloss"] aside:not(.hidden) {
     background: none;

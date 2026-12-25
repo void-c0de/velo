@@ -47,6 +47,7 @@ describe("Leinwand", () => {
 
 describe("Lesbarkeit", () => {
   const raw = import.meta.glob<string>("./css/palette/*.css", { query: "?raw", import: "default", eager: true });
+  const glassCss = import.meta.glob<string>("./css/glass/*.css", { query: "?raw", import: "default", eager: true });
   const hex = (c: Rgb) => "#" + c.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, "0")).join("");
   const rgb = (c: string) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16) / 255) as Rgb;
   /** Weiß, Schwarz und kräftige Farben. Bei bunten Flächen täuscht die Helligkeit am ehesten. */
@@ -58,13 +59,14 @@ describe("Lesbarkeit", () => {
     for (const palette of BLOCKS.palette)
       for (const tone of BLOCKS.tone) {
         const css = raw[`./css/palette/${palette}.css`].split(`[data-tone="${tone}"]`)[1].split("}")[0];
-        const v = (name: string) => css.match(new RegExp(`${name}: ([^;]+);`))![1];
-        const real: Paint = { base: rgb(v("--base")), panel: rgb(v("--panel")), accent: rgb(v("--accent")), dim: v("--text-dim"), faint: v("--text-faint") };
         const seen = new Set<string>(); // viele Mischungen teilen sich dieselbe Fläche
         for (const scene of BLOCKS.scene) for (const glass of BLOCKS.glass) for (const layout of BLOCKS.layout) for (const corners of BLOCKS.corners) {
           const b: Blocks = { ...standard, palette, tone, scene, glass, layout, corners, field: "glass", tool: "glass" };
           if (!needsStage(b)) continue;
-          const look = compose(b, real);
+          // Eine Glassorte darf die Schrift einer Palette kräftigen
+          const more = glassCss[`./css/glass/${glass}.css`]?.split(`[data-palette="${palette}"][data-tone="${tone}"]`)[1]?.split("}")[0] ?? "";
+          const v = (name: string) => (more.match(new RegExp(`${name}: ([^;]+);`)) ?? css.match(new RegExp(`${name}: ([^;]+);`)))![1];
+          const look = compose(b, { base: rgb(v("--base")), panel: rgb(v("--panel")), accent: rgb(v("--accent")), dim: v("--text-dim"), faint: v("--text-faint") });
           count++;
           // Bei „offen“ malt Windows den Grund. Unsere Scheiben tönen ihn nur in Richtung der Palette.
           const grounds = look.open ? [] : [look.window, ...look.kinds].filter((g) => !seen.has(JSON.stringify([g, look.limit])) && seen.add(JSON.stringify([g, look.limit]))).flatMap((g) => PICTURES.flatMap((p) => [shade(p, g, look, 0), shade(p, g, look, 1)]));

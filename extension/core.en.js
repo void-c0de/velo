@@ -214,6 +214,7 @@ export const CORE_EN = {
   "Mediafire meldet: Datei entfernt": "Mediafire reports: file removed",
   "Google Drive: {status} (gelöscht oder nicht freigegeben)": "Google Drive: {status} (deleted or not shared)",
   "Google verlangt eine Anmeldung oder die Datei ist privat": "Google requires a sign-in, or the file is private",
+  "Das Hintergrundbild gibt es nur unter Windows.": "The desktop wallpaper is only available on Windows.",
 
   // Name oder Adresse vor einer Meldung
   "{url}: {e}": "{url}: {e}",
