@@ -4,7 +4,11 @@
 
 [![Velo in action](docs/velo-preview.webp)](https://github.com/void-c0de/velo/raw/main/docs/velo-trailer.mp4)
 
-[**⬇ Download Velo**](https://github.com/void-c0de/velo/releases/latest) · [Trailer with sound](https://github.com/void-c0de/velo/raw/main/docs/velo-trailer.mp4) · [Deutsch](README.de.md)
+[**⬇ Download Velo**](https://github.com/void-c0de/velo/releases/latest) · [Deutsch](README.de.md)
+
+**Trailer with sound:**
+
+https://github.com/user-attachments/assets/45b47da6-261e-4c13-80be-ede298d7a799
 
 ## What Velo does
 
