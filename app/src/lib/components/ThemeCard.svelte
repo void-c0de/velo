@@ -16,7 +16,7 @@
 </script>
 
 <!-- Maße der Titelzeile stehen direkt am Element: Regeln für die echte Titelzeile gelten sonst auch hier -->
-<div class="mini" {...attrs} {style} style:height="{height}px" style:--round="{windowRadius(blocks)}px" aria-hidden="true" inert>
+<div class="tiny" {...attrs} {style} style:height="{height}px" style:--round="{windowRadius(blocks)}px" aria-hidden="true" inert>
   <div class="wall"></div>
   <div class="win" style:zoom>
     <div class="titlebar" style="position:relative;inset:auto;height:34px;padding:0 0 0 14px">
@@ -24,7 +24,7 @@
       <WindowButtons />
     </div>
     <div class="sheet">
-      <div class="side plate">
+      <div class="left plate">
         <div class="pill" style="left:8px;right:8px"></div>
         {#each ["all", "down", "done", "clock"] as icon, i (icon)}
           <div class="entry" class:on={!i}><Icon name={icon} /><i></i></div>
@@ -56,7 +56,7 @@
 </div>
 
 <style>
-  .mini {
+  .tiny {
     position: relative;
     overflow: hidden;
     border-radius: 8px;
@@ -65,7 +65,7 @@
     contain: strict;
   }
   /* „Rund“ hat keine eigene Datei und erbte sonst die Ecken des laufenden Themes */
-  .mini[data-corners="round"] {
+  .tiny[data-corners="round"] {
     --radius: 10px;
     --radius-lg: 14px;
     --panel-radius: 16px;
@@ -145,7 +145,7 @@
     display: flex;
     overflow: hidden;
   }
-  .side {
+  .left {
     position: relative;
     flex: none;
     width: 104px;
@@ -279,7 +279,7 @@
     border-radius: calc(var(--panel-radius, 10px) * 0.8);
     box-shadow: inset 0 0 0 1px var(--stroke);
   }
-  [data-layout="framed"] .side {
+  [data-layout="framed"] .left {
     border-right: 1px solid var(--stroke);
   }
   [data-layout="framed"] .head {
@@ -288,27 +288,27 @@
   }
 
   /* Glassorten: Deckkraft der Scheiben und ihre Lichtkante */
-  .mini {
+  .tiny {
     --plate: 0%;
     --edge: transparent;
   }
-  .mini[data-glass="soft"] {
+  .tiny[data-glass="soft"] {
     --plate: 50%;
     --edge: color-mix(in srgb, var(--glint) 22%, transparent);
   }
-  .mini[data-glass="liquid"] {
+  .tiny[data-glass="liquid"] {
     --plate: 26%;
     --edge: color-mix(in srgb, var(--glint) 48%, transparent);
   }
-  .mini[data-glass="gloss"] {
+  .tiny[data-glass="gloss"] {
     --plate: 93%;
     --edge: color-mix(in srgb, var(--glint) 60%, transparent);
   }
-  .mini[data-glass="solid"] {
+  .tiny[data-glass="solid"] {
     --plate: 100%;
     --edge: var(--stroke-2);
   }
-  .mini[data-glass="solid"][data-layout="classic"] .win {
+  .tiny[data-glass="solid"][data-layout="classic"] .win {
     background: var(--base);
   }
   [data-layout="floating"]:not([data-glass="none"]) .plate,

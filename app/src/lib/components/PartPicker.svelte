@@ -35,7 +35,7 @@
     if (block === "glass") Object.assign(b, { layout: b.layout === "classic" ? "floating" : b.layout, scene: b.scene === "window" || b.scene === "plain" ? "wallpaper" : b.scene });
     return b;
   }
-  const CURVE = [2, 3, 5, 4, 6, 9, 8, 11, 9, 7, 8, 12, 14, 12, 13, 10, 11, 15, 17, 16, 14, 16, 19, 18].flatMap((v, i, a) => [0, 1, 2, 3, 4].map((k) => v + (((a[i + 1] ?? v) - v) * k) / 5));
+  const CURVE = [9, 12, 15, 13, 11, 14, 18, 20, 17, 14, 15, 19, 22, 20, 16, 13, 15, 19, 21, 18, 16, 19, 22, 21].flatMap((v, i, a) => [0, 1, 2, 3, 4].map((k) => v + (((a[i + 1] ?? v) - v) * k) / 5));
 
   // Nur echte Mausbewegung zählt (pointermove), sonst probierte schon das Scrollen alles aus, was unter den Zeiger gerät.
   // Kurz warten: Wer nur darüberfährt, soll nicht jede Möglichkeit aufblitzen sehen
@@ -99,7 +99,7 @@
       {:else if block === "nav"}
         <span class="entry"><span class="pill" style="left:0;right:0"></span><Icon name="down" /><span class="word">{tr("Aktiv")}</span></span>
       {:else if block === "graph"}
-        <span class="curve"><SpeedGraph data={CURVE} height={34} /></span>
+        <span class="curve"><SpeedGraph data={CURVE} height={38} /></span>
       {:else if block === "controls"}
         <span class="titlebar" style="position:relative;inset:auto;height:30px;width:100%;padding:0;justify-content:center"><WindowButtons /></span>
       {:else if block === "corners"}
@@ -120,7 +120,9 @@
   }
   .part.marked {
     background: var(--accent-soft);
-    box-shadow: 0 0 0 8px var(--accent-soft), 0 0 0 9.5px var(--accent);
+    box-shadow: 0 0 0 8px var(--accent-soft);
+    outline: 1.5px solid var(--accent);
+    outline-offset: 7px;
   }
   .name {
     display: flex;
@@ -264,7 +266,9 @@
     box-shadow: 0 2px 8px var(--knob);
   }
   .menu {
+    position: static;
     display: grid;
+    min-width: 0;
     gap: 6px;
     width: 72px;
     padding: 9px;
