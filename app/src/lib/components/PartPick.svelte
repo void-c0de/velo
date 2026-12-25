@@ -1,6 +1,7 @@
 <script lang="ts">
   // Teil antippen: Das Teil unter dem Zeiger bekommt Rahmen und Namen, ein Klick wählt seinen Baustein.
   // Alle Ereignisse werden ganz außen abgefangen, damit nichts pausiert, gelöscht oder geschlossen wird.
+  import { inField, isTyping, onButton } from "$lib/focus";
   import { tr } from "$lib/i18n.svelte";
   import { IGNORE, partOf, PARTS, type Part } from "$lib/themes/parts";
   import { pick } from "$lib/themes/pick.svelte";
@@ -18,7 +19,17 @@
   let down = false;
   let until = 0;
 
-  const ours = (e: Event) => e.target instanceof Element && !!e.target.closest(IGNORE);
+  /**
+   * Darf durch: alles mit der Maus in der Leiste. Von den Tasten dort nur, was ihre Felder und Knöpfe
+   * selbst brauchen, denn Entf träfe sonst den markierten Download.
+   */
+  function passes(e: Event) {
+    if (e instanceof KeyboardEvent && e.key === "Tab") return true;
+    if (!(e.target instanceof Element && e.target.closest(IGNORE))) return false;
+    if (MOUSE.includes(e.type) || e.type === "submit" || isTyping(e)) return true;
+    if (!(e instanceof KeyboardEvent) || e.ctrlKey || e.altKey || e.metaKey) return false;
+    return inField(e) || (onButton(e) && (e.key === "Enter" || e.key === " "));
+  }
 
   function find(x: number, y: number) {
     const under = document.elementFromPoint(x, y);
@@ -32,7 +43,7 @@
   function guard(e: Event) {
     if (!pick.active && performance.now() > until) return;
     if (e.type === "keydown" && (e as KeyboardEvent).key === "Escape" && pick.active) pick.stop();
-    else if (ours(e) || (e as KeyboardEvent).key === "Tab") return;
+    else if (passes(e)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     if (!pick.active || !(e instanceof PointerEvent) || e.button !== 0) return;
